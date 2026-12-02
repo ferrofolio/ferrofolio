@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
 # Rust workspace of the Ferrofolio backend. The backend is ported from Python
-# incrementally (docs/roadmap.md, section 5): the `server` binary is the entry point
+# incrementally (docs/rust-backend.md): the `server` binary is the entry point
 # of the container and forwards every route that has not been ported yet to the
 # Python process.
 
@@ -10,9 +10,9 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.11.0"
+version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "AGPL-3.0-only"
 repository = "https://github.com/ferrofolio/ferrofolio"
 publish = false
@@ -21,6 +21,9 @@ publish = false
 core-domain = { path = "crates/core-domain" }
 core-app = { path = "crates/core-app" }
 infra-db = { path = "crates/infra-db" }
+infra-http = { path = "crates/infra-http" }
+infra-market = { path = "crates/infra-market" }
+connector-psd2 = { path = "crates/connector-psd2" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

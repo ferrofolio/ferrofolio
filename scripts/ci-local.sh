@@ -22,14 +22,14 @@
 
 set -euo pipefail
 
-ACT_VERSION="0.2.96"
+ACT_VERSION="0.2.99"
 # SHA-256 digests of the release archives, from the release's checksums.txt.
 act_sha256() {
   case "$1" in
-    Linux_x86_64) echo "b861e901c9062d841c6e8ecd36cdf27e0ce39ea0124cfd93de6efcebea0e16e7" ;;
-    Linux_arm64) echo "158a16eee7394c266ee87dee9f15ca5f219d47193f7a1df9bad9093774e340c4" ;;
-    Darwin_x86_64) echo "84a95ddc407e66a5bb84e8debfe27b50fb83f009487a4be84e17f90a82b05992" ;;
-    Darwin_arm64) echo "fba2638fb6e1def14fbbb704b27888c7b697d041da5b08cac7d06d055ef9d690" ;;
+    Linux_x86_64) echo "244abf6b011257ae959be907d618a8243863991020190c9107e151b545e32cdd" ;;
+    Linux_arm64) echo "e7544abd0d74a06fd63a158a45c0f935c54a3f8759bf4c615034b1eb66d3a950" ;;
+    Darwin_x86_64) echo "67129cc527906cad2cbfe90fbae73d0fc9c077d481c8fea2da874c94e0500203" ;;
+    Darwin_arm64) echo "53e650238211e6af86458c252e896dac30497eb16fecf08dd7fef4d9ce6eec5b" ;;
   esac
 }
 

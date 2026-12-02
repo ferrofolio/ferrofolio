@@ -26,7 +26,6 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       docker: ${{ steps.filter.outputs.docker }}
       frontend: ${{ steps.filter.outputs.frontend }}
-      e2e: ${{ steps.filter.outputs.e2e }}
 
     steps:
       - name: Checkout Code
@@ -46,7 +45,7 @@ jobs:
           # Directories the filters below rely on. If one is moved or renamed the
           # filters would stop matching it and its jobs would be skipped silently,
           # so the job fails until this list and the filters are updated.
-          for dir in finanze tests crates frontend/app e2e/standard; do
+          for dir in ferrofolio tests crates frontend/app; do
             if [[ ! -d "$dir" ]]; then
               echo "::error::$dir no longer exists; update the path filters in ci.yml."
               exit 1
@@ -81,10 +80,7 @@ jobs:
           rust_config='^(crates/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|clippy\.toml$|deny\.toml$)'
           # Files generated from Python, which the backend job checks are current, and
           # the list of ported routes, which a Python test checks against the backend.
-          parity_fixtures='^(crates/server/tests/fixtures/|crates/core-domain/tests/fixtures/|crates/core-domain/src/unicode_digits\.rs$|crates/core-domain/src/python_printable\.rs$|crates/server/ported_routes\.json$|crates/infra-db/tests/fixtures/)'
-
-          # Workflows whose scripts the Python tests run.
-          tested_workflows='^\.github/workflows/upstream-review\.yml$'
+          parity_fixtures='^(crates/server/tests/fixtures/|crates/core-domain/tests/fixtures/|crates/core-domain/src/unicode_digits\.rs$|crates/core-domain/src/python_printable\.rs$|crates/core-domain/src/python_text\.rs$|crates/server/ported_routes\.json$|crates/infra-db/tests/fixtures/)'
 
           match() {
             local file
@@ -98,12 +94,11 @@ jobs:
           }
 
           {
-            echo "backend=$(match "^(finanze|tests)/|$python_config|$parity_fixtures|$tested_workflows")"
+            echo "backend=$(match "^(ferrofolio|tests)/|$python_config|$parity_fixtures")"
             echo "python=$(match "\.(py|pyi|ipynb)$|$python_config")"
             echo "rust=$(match "$rust_config")"
-            echo "docker=$(match "^(Dockerfile|\.dockerignore|requirements(-selenium)?\.txt|finanze/)|$rust_config")"
+            echo "docker=$(match "^(Dockerfile|\.dockerignore|requirements\.txt|ferrofolio/)|$rust_config")"
             echo "frontend=$(match '^frontend/app/')"
-            echo "e2e=$(match "^(finanze|frontend/app|e2e/standard)/|$python_config")"
           } | tee -a "$GITHUB_OUTPUT"
 
   # Runs on every pull request, whatever changed: a secret can be added in any file,
@@ -229,7 +224,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14.10'
+          python-version: '3.15.2'
 
       - name: Install dependencies
         run: |
@@ -259,7 +254,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14.10'
+          python-version: '3.15.2'
 
       - name: Install dependencies
         run: |
@@ -269,6 +264,9 @@ jobs:
 
       - name: Check the Rust parity fixtures against the Python backend
         run: python tests/parity/generate_calculation_fixtures.py --check crates/server/tests/fixtures/calculations_parity.json
+
+      - name: Check the gains timeline fixtures against the Python unit tests
+        run: python tests/parity/generate_timeline_fixtures.py --check crates/server/tests/fixtures/gains_timeline_functions.json
 
       - name: Check the Rust Unicode tables against Python
         run: python tests/parity/generate_unicode_tables.py --check
@@ -310,7 +308,7 @@ jobs:
         run: cargo test --workspace --locked
 
       - name: Check licences, advisories and sources
-        uses: EmbarkStudios/cargo-deny-action@70f81531115945ba6eb6b941ec9d39d063438eb9 # v2.1.2
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
 
   # The server image starts the Rust server, which starts the Python backend; both
   # have to work inside the image, not only in their own jobs.
@@ -328,7 +326,7 @@ jobs:
           persist-credentials: false
 
       - name: Build the server image
-        run: docker build --build-arg SELENIUM_SUPPORT=false --tag ferrofolio-server:ci .
+        run: docker build --tag ferrofolio-server:ci .
 
       - name: Call a forwarded and a ported route in the running image
         run: |
@@ -408,7 +406,7 @@ jobs:
             local name="$1" port="$2"
             shift 2
             docker run --detach --name "$name" --publish "127.0.0.1:$port:7592" \
-              --env FINANZE_API_SESSION=false --volume ferrofolio-ci-data:/data "$@" \
+              --env FERROFOLIO_API_SESSION=false --volume ferrofolio-ci-data:/data "$@" \
               ferrofolio-server:ci --port 7592 --data-dir /data --log-dir /data/logs
             for _ in $(seq 1 90); do
               if curl --silent --fail --max-time 10 --output /dev/null "http://127.0.0.1:$port/api/v1/status"; then
@@ -476,7 +474,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: '3.14.10'
+          python-version: '3.15.2'
 
       - name: Install Python linting dependencies
         run: |
@@ -510,81 +508,6 @@ jobs:
       - name: Check frontend formatting with prettier
         working-directory: frontend/app
         run: pnpm exec prettier --check .
-
-  e2e:
-    name: E2E Tests
-    needs: changes
-    # Temporarily disabled while the repository is being rewritten. A skipped job
-    # counts as passed, so the required check does not block pull requests.
-    # To re-enable, restore the condition below.
-    # if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.e2e == 'true') }}
-    if: false
-    runs-on: ubuntu-latest
-
-    steps:
-      - name: Checkout Code
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.14.10'
-
-      - name: Install Python dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          package_json_file: frontend/app/package.json
-
-      - name: Setup Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version-file: frontend/app/.nvmrc
-
-      - name: Install frontend dependencies
-        working-directory: frontend/app
-        run: pnpm install --frozen-lockfile
-
-      - name: Install E2E dependencies
-        working-directory: e2e/standard
-        run: pnpm install --frozen-lockfile
-
-      - name: Cache Playwright browsers
-        id: playwright-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.cache/ms-playwright
-          key: playwright-${{ runner.os }}-${{ hashFiles('e2e/standard/pnpm-lock.yaml') }}
-
-      - name: Install Playwright browsers
-        working-directory: e2e/standard
-        if: steps.playwright-cache.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        env:
-          PLAYWRIGHT_DOWNLOAD_CONNECTION_TIMEOUT: 60000
-        run: pnpm exec playwright install chromium
-
-      - name: Install Playwright system dependencies
-        working-directory: e2e/standard
-        run: pnpm exec playwright install-deps chromium
-
-      - name: Run E2E tests
-        working-directory: e2e/standard
-        run: pnpm test
-
-      - name: Upload test results
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: playwright-report
-          path: e2e/standard/test-results/
-          retention-days: 7
 
   frontend-test:
     name: Frontend Tests

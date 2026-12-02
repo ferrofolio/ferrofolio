@@ -52,26 +52,26 @@ reviews:
       - enabled: false
         paths:
           # Authentication, sessions, CORS
-          - "finanze/infrastructure/controller/api_session_guard.py"
-          - "finanze/infrastructure/controller/config.py"
-          - "finanze/infrastructure/api_session/**"
-          - "finanze/application/use_cases/user_login.py"
-          - "finanze/application/use_cases/register_user.py"
-          - "finanze/application/use_cases/change_user_password.py"
+          - "ferrofolio/infrastructure/controller/api_session_guard.py"
+          - "ferrofolio/infrastructure/controller/config.py"
+          - "ferrofolio/infrastructure/api_session/**"
+          - "ferrofolio/application/use_cases/user_login.py"
+          - "ferrofolio/application/use_cases/register_user.py"
+          - "ferrofolio/application/use_cases/change_user_password.py"
           # Backup encryption, key derivation, credentials
-          - "finanze/infrastructure/cloud/**"
-          - "finanze/infrastructure/crypto/**"
-          - "finanze/infrastructure/keychain/**"
-          - "finanze/infrastructure/repository/credentials/**"
-          - "finanze/infrastructure/repository/sessions/**"
+          - "ferrofolio/infrastructure/cloud/**"
+          - "ferrofolio/infrastructure/crypto/**"
+          - "ferrofolio/infrastructure/keychain/**"
+          - "ferrofolio/infrastructure/repository/credentials/**"
+          - "ferrofolio/infrastructure/repository/sessions/**"
           # Database schema
-          - "finanze/infrastructure/repository/db/**"
+          - "ferrofolio/infrastructure/repository/db/**"
           # Bank and broker connectors
-          - "finanze/infrastructure/client/entity/**"
-          - "finanze/infrastructure/client/financial/**"
+          - "ferrofolio/infrastructure/client/entity/**"
+          - "ferrofolio/infrastructure/client/financial/**"
           # Money arithmetic
-          - "finanze/domain/dezimal.py"
-          - "finanze/infrastructure/calculations/**"
+          - "ferrofolio/domain/dezimal.py"
+          - "ferrofolio/infrastructure/calculations/**"
           - "crates/core-domain/src/dezimal.rs"
           - "crates/core-domain/src/unicode_digits.rs"
           - "crates/core-domain/src/loan_calculator.rs"
@@ -89,7 +89,6 @@ reviews:
           - "frontend/Dockerfile"
           - "docker-compose.yml"
           - ".coderabbit.yaml"
-          - "AGENTS.md"
           - "LICENSE"
           - "NOTICE"
 
@@ -168,9 +167,8 @@ reviews:
         mode: error
         instructions: |
           Fail if the change stores, computes or compares a monetary amount using a
-          binary floating point type. Python uses Dezimal, Rust uses core_domain::Dezimal,
-          Swift and Kotlin use their decimal types. Converting to a float only to
-          serialise a response at the API boundary passes.
+          binary floating point type. Python uses Dezimal, Rust uses core_domain::Dezimal.
+          Converting to a float only to serialise a response at the API boundary passes.
       - name: API stays compatible
         mode: error
         instructions: |
@@ -198,8 +196,9 @@ reviews:
         mode: error
         instructions: |
           Fail if the change edits or deletes an existing file under
-          finanze/infrastructure/repository/db/versions or crates/infra-db/migrations.
-          Adding a new migration file passes.
+          ferrofolio/infrastructure/repository/db/versions or crates/infra-db/migrations.
+          Adding a new migration named ferrofolio:<n>_<topic>, appended in
+          ferrofolio/infrastructure/repository/db/version_registry.py, passes.
 
   # ---------------------------------------------------------------------------
   # 4. Tools
@@ -233,24 +232,24 @@ reviews:
     - "!resources/**"
 
   path_instructions:
-    - path: "finanze/**/*.py"
+    - path: "ferrofolio/**/*.py"
       instructions: |
         Money is never a float. Amounts use the Dezimal type from domain/dezimal.py.
         SQL uses bound parameters only, never string formatting.
         Credentials, tokens, session payloads and IBANs must not appear in logs or error messages.
         The layering is domain -> application -> infrastructure; domain and application code
         must not import from infrastructure.
-    - path: "finanze/infrastructure/controller/**"
+    - path: "ferrofolio/infrastructure/controller/**"
       instructions: |
         Every new route must be covered by the API session guard unless it is deliberately public.
         A route added to PUBLIC_PATHS needs a justification in the pull request.
         Redirect targets taken from request data must be validated; flag open redirects.
         Changes to /api/v1 must be additive: no removed fields, no changed types.
-    - path: "finanze/infrastructure/repository/db/versions/**"
+    - path: "ferrofolio/infrastructure/repository/db/versions/**"
       instructions: |
         Migrations are immutable once merged. Flag any edit to an existing migration.
         A new migration needs a test that upgrades a database from the previous version.
-    - path: "finanze/infrastructure/client/**"
+    - path: "ferrofolio/infrastructure/client/**"
       instructions: |
         Responses from banks, brokers and other remote services are untrusted input.
         Parsing failures must become typed errors and must not crash a fetch.
@@ -269,12 +268,12 @@ reviews:
         No credentials, tokens or IBANs in logs.
     - path: "crates/core-app/src/{services,use_cases}/**/*.rs"
       instructions: |
-        This code ports Python use cases and must produce the same results (AGENTS.md: ported routes keep
-        their behaviour; money arithmetic changes need a maintainer). Report every difference from the
+        This code ports Python use cases and must produce the same results: ported routes keep their
+        behaviour, and changes to money arithmetic need a maintainer. Report every difference from the
         Python implementation it names. A weakness the Python code shares is fixed in Python and Rust
         together, never in Rust alone; report it as an addition to "Weaknesses of the Python reference" in
         docs/rust-backend.md.
-    - path: "{tests,e2e}/**"
+    - path: "tests/**"
       instructions: |
         Flag deleted tests and weakened or removed assertions explicitly.
     - path: "frontend/app/test/**"
@@ -292,9 +291,12 @@ reviews:
 knowledge_base:
   web_search:
     enabled: true
-  # AGENTS.md is read as a coding guideline by default.
+  # The contribution rules are read as coding guidelines, in addition to the
+  # default guideline files.
   code_guidelines:
     enabled: true
+    filePatterns:
+      - ".github/CONTRIBUTING.md"
   # Review decisions recorded in one repository apply across the organisation.
   learnings:
     scope: global

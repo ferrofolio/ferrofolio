@@ -1,10 +1,10 @@
 [project]
-name = "finanze"
+name = "ferrofolio"
 authors = [{ name = "Ferrofolio contributors" }]
-version = "0.11.0"
+version = "0.1.0"
 description = "Self-hosted personal finance and net worth tracker that aggregates assets and investments across banks, brokers, crypto and real estate."
 readme = "README.md"
-requires-python = ">=3.13"
+requires-python = ">=3.15"
 dynamic = ["dependencies", "version"]
 
 [tool.setuptools.dynamic]
@@ -15,13 +15,13 @@ testpaths = ["tests"]
 python_files = ["test_*.py"]
 python_classes = ["Test*"]
 python_functions = ["test_*"]
-addopts = "-v --tb=short --ignore=tests/e2e"
-pythonpath = ["finanze"]
+addopts = "-v --tb=short"
+pythonpath = ["ferrofolio"]
 asyncio_default_fixture_loop_scope = "function"
 
 [tool.coverage.run]
-source = ["finanze"]
-omit = ["finanze/__pycache__/*", "tests/*"]
+source = ["ferrofolio"]
+omit = ["ferrofolio/__pycache__/*", "tests/*"]
 
 [tool.coverage.report]
 exclude_lines = [

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 #
-# cargo-deny configuration (docs/roadmap.md, section 3): every Rust dependency,
+# cargo-deny configuration: every Rust dependency,
 # test dependencies included, must be licensed compatibly with AGPL-3.0 and have no
 # known security advisory. Registry and Git dependencies must come from crates.io.
 # cargo-deny does not check where path dependencies point; they are meant to be the
@@ -42,8 +42,15 @@ allow = [
 # of a licence, and of libtomcrypt, which is public domain or, where that is not
 # recognised, WTFPL; the build uses OpenSSL instead of libtomcrypt. Both are
 # permissive and compatible with AGPL-3.0.
+#
+# webpki-roots carries Mozilla's list of trusted root certificates as data, under
+# the Community Data License Agreement Permissive 2.0, which lets anyone use,
+# modify and share the data, asking only that the agreement's text goes with
+# shared data (it is in the crate). It is data, not code, and permissive, so
+# compatible with AGPL-3.0 (docs/rust-backend.md, "Dependencies").
 exceptions = [
     { crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] },
+    { crate = "webpki-roots", allow = ["CDLA-Permissive-2.0"] },
 ]
 
 [licenses.private]
