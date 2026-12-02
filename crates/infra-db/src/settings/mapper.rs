@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Port of the reading half of
-//! `finanze/infrastructure/repository/settings/settings_mapper.py`: a stored
+//! `ferrofolio/infrastructure/repository/settings/settings_mapper.py`: a stored
 //! section becomes the domain type as `SECTION_TYPES[key](**value)` makes it, with
 //! the coercion of pydantic in lax mode, or the section's default when it is not
 //! valid.
@@ -15,11 +15,9 @@
 use core_domain::settings::{
     AccountAssetConfig, AccountExclusion, AiConfig, AiImportConfig, AiProviderEntry, AssetConfig,
     AutoRefresh, AutoRefreshEntityEntry, AutoRefreshMaxOutdatedTime, AutoRefreshMode,
-    CryptoAssetConfig, DataConfig, EditMode, ExportConfig, ExportSheetConfig,
-    ExternalLabelingConfig, ExternalLabelingExamplesConfig, FilterConfig, FilterValues,
-    GeneralConfig, ImportConfig, ImportSheetConfig, InvalidSettings, LabelOrigin, LabelingConfig,
-    SectionConfig, SettingsSection, SheetsExportConfig, SheetsGlobalConfig, SheetsImportConfig,
-    TemplateConfig, validate_ai_providers, validate_exclusions,
+    CryptoAssetConfig, DataConfig, EditMode, ExternalLabelingConfig,
+    ExternalLabelingExamplesConfig, GeneralConfig, ImportConfig, InvalidSettings, LabelOrigin,
+    LabelingConfig, SectionConfig, SettingsSection, validate_ai_providers, validate_exclusions,
 };
 use serde_json::{Map, Value};
 
@@ -47,12 +45,9 @@ pub fn parse_section(section: SettingsSection, value: &Value) -> Result<SectionC
     Ok(match section {
         SettingsSection::General => SectionConfig::General(general(value, path)?),
         SettingsSection::Data => SectionConfig::Data(data(value, path)?),
-        SettingsSection::Export => SectionConfig::Export(export(value, path)?),
         SettingsSection::Importing => SectionConfig::Importing(importing(value, path)?),
         SettingsSection::Assets => SectionConfig::Assets(assets(value, path)?),
-        SettingsSection::Labeling => {
-            SectionConfig::Labeling(labeling(&with_provider_list(value), path)?)
-        }
+        SettingsSection::Labeling => SectionConfig::Labeling(labeling(value, path)?),
         SettingsSection::Ai => SectionConfig::Ai(AiConfig {
             providers: Object::new(value, path)?.get("providers", Vec::new(), ai_providers)?,
         }),
@@ -221,19 +216,6 @@ fn integer_literal(text: &str) -> Option<i64> {
     format!("{sign}{}", digits.replace('_', "")).parse().ok()
 }
 
-/// Python's truth value of a JSON value.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(flag) => *flag,
-        // Beyond the float range Python reads infinity, which is true.
-        Value::Number(number) => number.as_f64().is_none_or(|float| float != 0.0),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(items) => !items.is_empty(),
-        Value::Object(fields) => !fields.is_empty(),
-    }
-}
-
 fn general(value: &Value, path: &str) -> Result<GeneralConfig> {
     let object = Object::new(value, path)?;
     let defaults = GeneralConfig::default();
@@ -284,83 +266,6 @@ fn data(value: &Value, path: &str) -> Result<DataConfig> {
     })
 }
 
-fn sheets_globals(value: &Value, path: &str) -> Result<SheetsGlobalConfig> {
-    let object = Object::new(value, path)?;
-    Ok(SheetsGlobalConfig {
-        spreadsheet_id: object.require("spreadsheetId", string)?,
-        datetime_format: object.get("datetimeFormat", None, optional(string))?,
-        date_format: object.get("dateFormat", None, optional(string))?,
-    })
-}
-
-fn template(value: &Value, path: &str) -> Result<TemplateConfig> {
-    let object = Object::new(value, path)?;
-    let params = |value: &Value, path: &str| match value {
-        Value::Object(fields) => Ok(fields.clone()),
-        _ => Err(invalid(path, "should be a valid dictionary")),
-    };
-    Ok(TemplateConfig {
-        id: object.require("id", string)?,
-        params: object.get("params", None, optional(params))?,
-    })
-}
-
-fn filter(value: &Value, path: &str) -> Result<FilterConfig> {
-    let object = Object::new(value, path)?;
-    // `str | list[str]`.
-    let values = |value: &Value, path: &str| match value {
-        Value::String(text) => Ok(FilterValues::One(text.clone())),
-        _ => list(string)(value, path).map(FilterValues::Many),
-    };
-    Ok(FilterConfig {
-        field: object.require("field", string)?,
-        values: object.require("values", values)?,
-    })
-}
-
-fn export_sheet(value: &Value, path: &str) -> Result<ExportSheetConfig> {
-    let object = Object::new(value, path)?;
-    Ok(ExportSheetConfig {
-        range: object.require("range", string)?,
-        spreadsheet_id: object.get("spreadsheetId", None, optional(string))?,
-        datetime_format: object.get("datetimeFormat", None, optional(string))?,
-        date_format: object.get("dateFormat", None, optional(string))?,
-        last_update: object.get("lastUpdate", None, optional(boolean))?,
-        data: object.get("data", Vec::new(), list(string))?,
-        filters: object.get("filters", None, optional(list(filter)))?,
-        template: object.get("template", None, optional(template))?,
-    })
-}
-
-fn export(value: &Value, path: &str) -> Result<ExportConfig> {
-    let sheets = |value: &Value, path: &str| {
-        let object = Object::new(value, path)?;
-        Ok(SheetsExportConfig {
-            globals: object.get("globals", None, optional(sheets_globals))?,
-            position: object.get("position", Vec::new(), list(export_sheet))?,
-            contributions: object.get("contributions", Vec::new(), list(export_sheet))?,
-            transactions: object.get("transactions", Vec::new(), list(export_sheet))?,
-            historic: object.get("historic", Vec::new(), list(export_sheet))?,
-        })
-    };
-    Ok(ExportConfig {
-        sheets: Object::new(value, path)?.get("sheets", None, optional(sheets))?,
-    })
-}
-
-fn import_sheet(value: &Value, path: &str) -> Result<ImportSheetConfig> {
-    let object = Object::new(value, path)?;
-    Ok(ImportSheetConfig {
-        range: object.require("range", string)?,
-        spreadsheet_id: object.get("spreadsheetId", None, optional(string))?,
-        datetime_format: object.get("datetimeFormat", None, optional(string))?,
-        date_format: object.get("dateFormat", None, optional(string))?,
-        last_update: object.get("lastUpdate", None, optional(boolean))?,
-        template: object.get("template", None, optional(template))?,
-        data: object.get("data", String::new(), string)?,
-    })
-}
-
 /// `AIProviderEntry`, with its validators.
 fn ai_provider(value: &Value, path: &str) -> Result<AiProviderEntry> {
     let object = Object::new(value, path)?;
@@ -379,14 +284,6 @@ fn ai_providers(value: &Value, path: &str) -> Result<Vec<AiProviderEntry>> {
 
 fn importing(value: &Value, path: &str) -> Result<ImportConfig> {
     let object = Object::new(value, path)?;
-    let sheets = |value: &Value, path: &str| {
-        let object = Object::new(value, path)?;
-        Ok(SheetsImportConfig {
-            globals: object.get("globals", None, optional(sheets_globals))?,
-            position: object.get("position", None, optional(list(import_sheet)))?,
-            transactions: object.get("transactions", None, optional(list(import_sheet)))?,
-        })
-    };
     let ai = |value: &Value, path: &str| {
         let object = Object::new(value, path)?;
         Ok(AiImportConfig {
@@ -395,7 +292,6 @@ fn importing(value: &Value, path: &str) -> Result<ImportConfig> {
         })
     };
     Ok(ImportConfig {
-        sheets: object.get("sheets", None, optional(sheets))?,
         ai: object.get("ai", AiImportConfig::default(), ai)?,
     })
 }
@@ -434,37 +330,6 @@ fn assets(value: &Value, path: &str) -> Result<AssetConfig> {
         crypto: object.require("crypto", crypto)?,
         accounts: object.get("accounts", AccountAssetConfig::default(), accounts)?,
     })
-}
-
-/// Settings of older versions name one provider of the external labeling with
-/// `provider`, `model` and `upstreamProvider`; `parse_section` turns them into
-/// the list `providers`, unless the section has one already. The three fields
-/// are dropped either way.
-fn with_provider_list(value: &Value) -> Value {
-    let mut value = value.clone();
-    let Some(Value::Object(external)) = value.get_mut("external") else {
-        return value;
-    };
-    let provider = external.remove("provider");
-    let model = external.remove("model");
-    let upstream = external.remove("upstreamProvider");
-    if !external.contains_key("providers") {
-        let providers = match (provider, model) {
-            (Some(provider), Some(model)) if truthy(&provider) && truthy(&model) => {
-                let mut entry = Map::new();
-                entry.insert("provider".to_owned(), provider);
-                entry.insert("model".to_owned(), model);
-                entry.insert(
-                    "upstreamProvider".to_owned(),
-                    upstream.unwrap_or(Value::Null),
-                );
-                vec![Value::Object(entry)]
-            }
-            _ => Vec::new(),
-        };
-        external.insert("providers".to_owned(), Value::Array(providers));
-    }
-    value
 }
 
 fn labeling(value: &Value, path: &str) -> Result<LabelingConfig> {
@@ -550,14 +415,13 @@ mod tests {
     }
 
     #[test]
-    fn older_labeling_sections_get_a_provider_list() {
-        let stored = json!({"external": {"provider": " openai ", "model": "gpt"}});
-        let Ok(SectionConfig::Labeling(labeling)) =
-            parse_section(SettingsSection::Labeling, &stored)
+    fn unknown_fields_are_ignored() {
+        let stored = json!({"unknown": {"position": "A"}, "ai": {"instructions": "x"}});
+        let Ok(SectionConfig::Importing(importing)) =
+            parse_section(SettingsSection::Importing, &stored)
         else {
             panic!("not read");
         };
-        assert_eq!(labeling.external.providers.len(), 1);
-        assert_eq!(labeling.external.providers[0].provider, "openai");
+        assert_eq!(importing.ai.instructions.as_deref(), Some("x"));
     }
 }

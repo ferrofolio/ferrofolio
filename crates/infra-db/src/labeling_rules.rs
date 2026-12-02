@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The labeling rule repository, the reading half of
-//! `finanze/infrastructure/repository/labeling/labeling_rule_repository.py`.
+//! The labeling rule repository,
+//! `ferrofolio/infrastructure/repository/labeling/labeling_rule_repository.py`.
 //!
 //! Python reads a rule's stored values through `json.loads`, `Dezimal`,
 //! `date.fromisoformat` and pydantic, which coerce many forms its own writer,
@@ -13,8 +13,7 @@
 
 use std::collections::HashMap;
 
-use core_app::ports::{LabelingRulePort, PortError, ReadError};
-use core_domain::Dezimal;
+use core_app::ports::{LabelingRulePort, LabelingRuleStore, PortError, ReadError};
 use core_domain::dates::Date;
 use core_domain::labeling::{
     LabelingRule, LabelingRuleConditions, LabelingRuleKind, TextCondition, TextMatchField,
@@ -22,10 +21,49 @@ use core_domain::labeling::{
 };
 use core_domain::pyuuid;
 use core_domain::transactions::TxType;
+use core_domain::{Dezimal, Uuid};
 use rusqlite::types::ValueRef;
 use serde_json::{Map, Value};
 
 use crate::Database;
+use crate::pyjson::{PyJson, dumps};
+
+/// `LabelingRuleQueries.GET_ENABLED`.
+const GET_ENABLED: &str = "
+    SELECT r.id, r.name, r.enabled, r.kind, r.conditions, rl.label_id
+    FROM labeling_rules r
+        LEFT JOIN labeling_rule_labels rl ON rl.rule_id = r.id
+    WHERE r.enabled = TRUE
+    ORDER BY r.created_at, r.id
+";
+
+/// `LabelingRuleQueries.GET_BY_ID`.
+const GET_BY_ID: &str = "
+    SELECT r.id, r.name, r.enabled, r.kind, r.conditions, rl.label_id
+    FROM labeling_rules r
+        LEFT JOIN labeling_rule_labels rl ON rl.rule_id = r.id
+    WHERE r.id = ?
+";
+
+/// `LabelingRuleQueries.INSERT`.
+const INSERT: &str = "
+    INSERT INTO labeling_rules (id, name, enabled, kind, conditions, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+";
+
+/// `LabelingRuleQueries.UPDATE`.
+const UPDATE: &str = "
+    UPDATE labeling_rules
+    SET name = ?, enabled = ?, conditions = ?, updated_at = ?
+    WHERE id = ?
+";
+
+/// `LabelingRuleQueries.INSERT_LABEL`.
+const INSERT_LABEL: &str = "INSERT INTO labeling_rule_labels (rule_id, label_id) VALUES (?, ?)";
+/// `LabelingRuleQueries.DELETE_LABELS`.
+const DELETE_LABELS: &str = "DELETE FROM labeling_rule_labels WHERE rule_id = ?";
+/// `LabelingRuleQueries.DELETE`.
+const DELETE: &str = "DELETE FROM labeling_rules WHERE id = ?";
 
 /// `LabelingRuleQueries.GET_ALL`.
 const GET_ALL: &str = "
@@ -43,12 +81,114 @@ const NUMBER_TOKEN: &str = "$serde_json::private::Number";
 #[derive(Debug)]
 pub struct LabelingRuleRepository<'a> {
     database: &'a Database,
+    /// The time the rows it writes are stamped with.
+    now: String,
 }
 
 impl<'a> LabelingRuleRepository<'a> {
     pub fn new(database: &'a Database) -> Self {
-        LabelingRuleRepository { database }
+        LabelingRuleRepository {
+            database,
+            now: String::new(),
+        }
     }
+
+    /// The repository for a write at `now`, `datetime.now(tzlocal()).isoformat()`.
+    pub fn at(database: &'a Database, now: &str) -> Self {
+        LabelingRuleRepository {
+            database,
+            now: now.to_owned(),
+        }
+    }
+
+    fn query(
+        &self,
+        sql: &str,
+        params: impl rusqlite::Params,
+    ) -> Result<Vec<LabelingRule>, ReadError> {
+        let mut statement = self.database.connection.prepare(sql).map_err(failed)?;
+        let rows = statement.query_map(params, read_row).map_err(failed)?;
+        let mut read = Vec::new();
+        for row in rows {
+            read.push(row.map_err(failed)?.map_err(ReadError::Unreadable)?);
+        }
+        group_rows(read).map_err(ReadError::Unreadable)
+    }
+
+    /// `INSERT_LABEL` for each label, once each.
+    fn insert_labels(&self, rule: &LabelingRule) -> Result<(), ReadError> {
+        let mut inserted: Vec<&String> = Vec::new();
+        for label_id in &rule.label_ids {
+            if inserted.contains(&label_id) {
+                continue;
+            }
+            inserted.push(label_id);
+            self.database
+                .execute(INSERT_LABEL, [&rule.id, label_id])
+                .map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
+fn failed(error: rusqlite::Error) -> ReadError {
+    ReadError::Failed(PortError(error.to_string()))
+}
+
+/// `_serialize_group(conditions)`: the conditions that are set, in Python's order.
+/// An amount is written as `str(Dezimal)`, which is the text Rust writes for the
+/// amounts the routes accept (`server::routes::labeling_rules`).
+fn serialize_group(conditions: &LabelingRuleConditions) -> PyJson {
+    let mut data: Vec<(&str, PyJson)> = Vec::new();
+    if let Some(types) = conditions.types.as_ref().filter(|types| !types.is_empty()) {
+        data.push(("types", PyJson::strings(types.iter().map(|t| t.as_str()))));
+    }
+    if let Some(amount) = conditions.min_amount {
+        data.push(("min_amount", PyJson::str(amount.to_string())));
+    }
+    if let Some(amount) = conditions.max_amount {
+        data.push(("max_amount", PyJson::str(amount.to_string())));
+    }
+    if let Some(currency) = conditions.currency.as_ref().filter(|c| !c.is_empty()) {
+        data.push(("currency", PyJson::str(currency.as_str())));
+    }
+    if let Some(date) = conditions.from_date {
+        data.push(("from_date", PyJson::str(date.to_string())));
+    }
+    if let Some(date) = conditions.to_date {
+        data.push(("to_date", PyJson::str(date.to_string())));
+    }
+    if let Some(day) = conditions.day_from {
+        data.push(("day_from", PyJson::Int(day)));
+    }
+    if let Some(day) = conditions.day_to {
+        data.push(("day_to", PyJson::Int(day)));
+    }
+    if let Some(entities) = conditions.entities.as_ref().filter(|e| !e.is_empty()) {
+        data.push(("entities", PyJson::strings(entities)));
+    }
+    if let Some(text) = &conditions.text {
+        data.push((
+            "text",
+            PyJson::object([
+                ("values", PyJson::strings(&text.values)),
+                ("operator", PyJson::str(text.operator.value())),
+                ("field", PyJson::str(text.field.value())),
+            ]),
+        ));
+    }
+    if let Some(days) = conditions.max_days {
+        data.push(("max_days", PyJson::Int(days)));
+    }
+    if let Some(ibans) = conditions.ibans.as_ref().filter(|ibans| !ibans.is_empty()) {
+        data.push(("ibans", PyJson::strings(ibans)));
+    }
+    PyJson::object(data)
+}
+
+/// `serialize_conditions(groups)`.
+pub fn serialize_conditions(groups: &[LabelingRuleConditions]) -> String {
+    dumps(&PyJson::List(groups.iter().map(serialize_group).collect()))
 }
 
 type Read<T> = Result<T, String>;
@@ -234,7 +374,7 @@ fn group(value: &Value) -> Read<LabelingRuleConditions> {
         return unreadable("condition group");
     };
     Ok(LabelingRuleConditions {
-        types: strings(group, "types", TxType::parse)?,
+        types: strings(group, "types", TxType::from_value)?,
         min_amount: amount(group, "min_amount")?,
         max_amount: amount(group, "max_amount")?,
         currency: optional_string(group, "currency")?,
@@ -337,14 +477,64 @@ fn group_rows(rows: Vec<Row>) -> Read<Vec<LabelingRule>> {
 
 impl LabelingRulePort for LabelingRuleRepository<'_> {
     fn get_all(&self) -> Result<Vec<LabelingRule>, ReadError> {
-        let sqlite = |error: rusqlite::Error| ReadError::Failed(PortError(error.to_string()));
-        let mut statement = self.database.connection.prepare(GET_ALL).map_err(sqlite)?;
-        let rows = statement.query_map([], read_row).map_err(sqlite)?;
-        let mut read = Vec::new();
-        for row in rows {
-            read.push(row.map_err(sqlite)?.map_err(ReadError::Unreadable)?);
-        }
-        group_rows(read).map_err(ReadError::Unreadable)
+        self.query(GET_ALL, [])
+    }
+}
+
+impl LabelingRuleStore for LabelingRuleRepository<'_> {
+    fn get_enabled(&self) -> Result<Vec<LabelingRule>, ReadError> {
+        self.query(GET_ENABLED, [])
+    }
+
+    fn get_by_id(&self, rule_id: Uuid) -> Result<Option<LabelingRule>, ReadError> {
+        Ok(self
+            .query(GET_BY_ID, [rule_id.to_string()])?
+            .into_iter()
+            .next())
+    }
+
+    fn save(&self, rule: &LabelingRule) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                INSERT,
+                rusqlite::params![
+                    rule.id,
+                    rule.name,
+                    rule.enabled,
+                    rule.kind.value(),
+                    serialize_conditions(&rule.conditions),
+                    self.now,
+                    self.now,
+                ],
+            )
+            .map_err(failed)?;
+        self.insert_labels(rule)
+    }
+
+    fn update(&self, rule: &LabelingRule) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                UPDATE,
+                rusqlite::params![
+                    rule.name,
+                    rule.enabled,
+                    serialize_conditions(&rule.conditions),
+                    self.now,
+                    rule.id,
+                ],
+            )
+            .map_err(failed)?;
+        self.database
+            .execute(DELETE_LABELS, [&rule.id])
+            .map_err(failed)?;
+        self.insert_labels(rule)
+    }
+
+    fn delete(&self, rule_id: Uuid) -> Result<(), ReadError> {
+        self.database
+            .execute(DELETE, [rule_id.to_string()])
+            .map_err(failed)?;
+        Ok(())
     }
 }
 
@@ -384,7 +574,10 @@ mod tests {
                 )
                 .unwrap();
         }
-        Database { connection }
+        Database {
+            connection,
+            writable: false,
+        }
     }
 
     fn t(value: &str) -> Sql {

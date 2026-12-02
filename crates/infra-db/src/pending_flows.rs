@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The pending flow repository, the reading half of
-//! `finanze/infrastructure/repository/earnings_expenses/pending_flow_repository.py`.
+//! `ferrofolio/infrastructure/repository/earnings_expenses/pending_flow_repository.py`.
 //!
 //! As for the periodic flows, Python maps each row into a pydantic dataclass,
 //! which coerces forms the writer never stores, such as a number of seconds as the
@@ -9,7 +9,8 @@
 //! and reports any other as [`ReadError::Unreadable`], upon which the route passes
 //! the request on to Python.
 
-use core_app::ports::{PendingFlowPort, PortError, ReadError};
+use core_app::ports::{PendingFlowPort, PendingFlowStore, PortError, ReadError};
+use core_domain::Uuid;
 use core_domain::datetime::DateTime;
 use core_domain::earnings_expenses::{FlowStatus, FlowType, PendingFlow};
 use core_domain::pyuuid;
@@ -17,10 +18,27 @@ pub use rusqlite::types::ValueRef;
 
 use crate::Database;
 use crate::read::{Read, amount, date, required, text};
+use crate::write::failed;
 
 /// `PendingFlowsQueries.GET_ALL`, word for word: without an `ORDER BY` the flows
 /// come in the order SQLite reads them, the same for Rust on the same file.
 const GET_ALL: &str = "SELECT * FROM pending_flows";
+
+/// `PendingFlowsQueries.GET_BY_ID`.
+const GET_BY_ID: &str = "SELECT * FROM pending_flows WHERE id = ?";
+
+const INSERT: &str = "
+        INSERT INTO pending_flows (id, name, amount, currency, flow_type, category, status, status_changed_at, date, icon)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ";
+
+const UPDATE: &str = "
+        UPDATE pending_flows
+        SET name = ?, amount = ?, currency = ?, flow_type = ?, category = ?, status = ?, status_changed_at = ?, date = ?, icon = ?
+        WHERE id = ?
+    ";
+
+const DELETE_BY_ID: &str = "DELETE FROM pending_flows WHERE id = ?";
 
 /// `PendingFlowRepository`, for one request on the database a login opened.
 #[derive(Debug)]
@@ -104,6 +122,75 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Read<PendingFlow>> {
     Ok(map_row(&stored))
 }
 
+impl PendingFlowStore for PendingFlowRepository<'_> {
+    fn get_by_id(&self, flow_id: Uuid) -> Result<Option<PendingFlow>, ReadError> {
+        let mut statement = self
+            .database
+            .connection
+            .prepare(GET_BY_ID)
+            .map_err(failed)?;
+        let mut rows = statement
+            .query_map([flow_id.to_string()], read_row)
+            .map_err(failed)?;
+        match rows.next() {
+            None => Ok(None),
+            Some(row) => row
+                .map_err(failed)?
+                .map(Some)
+                .map_err(ReadError::Unreadable),
+        }
+    }
+
+    fn save(&self, flow: &PendingFlow) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                INSERT,
+                rusqlite::params![
+                    flow.id,
+                    flow.name,
+                    flow.amount.to_string(),
+                    flow.currency,
+                    flow.flow_type.value(),
+                    flow.category,
+                    flow.status.value(),
+                    flow.status_changed_at.as_ref().map(DateTime::isoformat),
+                    flow.date.map(|date| date.to_string()),
+                    flow.icon,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn update(&self, flow: &PendingFlow) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                UPDATE,
+                rusqlite::params![
+                    flow.name,
+                    flow.amount.to_string(),
+                    flow.currency,
+                    flow.flow_type.value(),
+                    flow.category,
+                    flow.status.value(),
+                    flow.status_changed_at.as_ref().map(DateTime::isoformat),
+                    flow.date.map(|date| date.to_string()),
+                    flow.icon,
+                    flow.id,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn delete(&self, flow_id: Uuid) -> Result<(), ReadError> {
+        self.database
+            .execute(DELETE_BY_ID, [flow_id.to_string()])
+            .map_err(failed)?;
+        Ok(())
+    }
+}
+
 impl PendingFlowPort for PendingFlowRepository<'_> {
     fn get_all(&self) -> Result<Vec<PendingFlow>, ReadError> {
         let sqlite = |error: rusqlite::Error| ReadError::Failed(PortError(error.to_string()));
@@ -172,7 +259,10 @@ mod tests {
                 )
                 .unwrap();
         }
-        Database { connection }
+        Database {
+            connection,
+            writable: false,
+        }
     }
 
     fn read(database: &Database) -> Result<Vec<PendingFlow>, ReadError> {

@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The label repository, the reading half of
-//! `finanze/infrastructure/repository/labeling/label_repository.py`.
+//! The label repository, `ferrofolio/infrastructure/repository/labeling/label_repository.py`.
 
 use std::collections::HashMap;
 
-use core_app::ports::{LabelPort, PortError};
+use core_app::ports::{LabelPort, LabelStore, PortError, ReadError};
 use core_domain::labeling::{Label, LabelCategory, LabelSubcategory};
-use core_domain::{pyrepr, pyuuid};
+use core_domain::{Uuid, pyrepr, pyuuid};
 use rusqlite::types::ValueRef;
 
 use crate::Database;
@@ -26,16 +25,56 @@ const GET_USAGE: &str = "
     GROUP BY label_id
 ";
 
+/// `LabelQueries.GET_BY_ID`.
+const GET_BY_ID: &str = "
+    SELECT id, key, name, description, color, icon, category, subcategory
+    FROM labels
+    WHERE id = ?
+";
+
+/// `LabelQueries.INSERT`.
+const INSERT: &str = "
+    INSERT INTO labels (id, key, name, description, color, icon, category, subcategory, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+";
+
+/// `LabelQueries.UPDATE`.
+const UPDATE: &str = "
+    UPDATE labels
+    SET name = ?, description = ?, color = ?, icon = ?, category = ?, subcategory = ?
+    WHERE id = ?
+";
+
+/// `LabelQueries.DELETE`.
+const DELETE: &str = "DELETE FROM labels WHERE id = ?";
+
 /// `LabelRepository`, for one request on the database a login opened.
 #[derive(Debug)]
 pub struct LabelRepository<'a> {
     database: &'a Database,
+    /// The time the rows it writes are stamped with.
+    now: String,
 }
 
 impl<'a> LabelRepository<'a> {
     pub fn new(database: &'a Database) -> Self {
-        LabelRepository { database }
+        LabelRepository {
+            database,
+            now: String::new(),
+        }
     }
+
+    /// The repository for a write at `now`, `datetime.now(tzlocal()).isoformat()`.
+    pub fn at(database: &'a Database, now: &str) -> Self {
+        LabelRepository {
+            database,
+            now: now.to_owned(),
+        }
+    }
+}
+
+fn failed(error: rusqlite::Error) -> ReadError {
+    ReadError::Failed(PortError(error.to_string()))
 }
 
 /// A text column of a label as Python's `sqlite3` returns it and pydantic reads it
@@ -156,6 +195,71 @@ impl LabelPort for LabelRepository<'_> {
     }
 }
 
+impl LabelStore for LabelRepository<'_> {
+    fn get_by_id(&self, label_id: Uuid) -> Result<Option<Label>, ReadError> {
+        let mut statement = self
+            .database
+            .connection
+            .prepare(GET_BY_ID)
+            .map_err(failed)?;
+        let mut rows = statement
+            .query_map([label_id.to_string()], map_label_row)
+            .map_err(failed)?;
+        match rows.next() {
+            None => Ok(None),
+            Some(row) => row
+                .map_err(failed)?
+                .map(Some)
+                .map_err(|_| ReadError::Unreadable("a label".to_owned())),
+        }
+    }
+
+    fn save(&self, label: &Label) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                INSERT,
+                rusqlite::params![
+                    label.id,
+                    label.key,
+                    label.name,
+                    label.description,
+                    label.color,
+                    label.icon,
+                    label.category.value(),
+                    label.subcategory.value(),
+                    self.now,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn update(&self, label: &Label) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                UPDATE,
+                rusqlite::params![
+                    label.name,
+                    label.description,
+                    label.color,
+                    label.icon,
+                    label.category.value(),
+                    label.subcategory.value(),
+                    label.id,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn delete(&self, label_id: Uuid) -> Result<(), ReadError> {
+        self.database
+            .execute(DELETE, [label_id.to_string()])
+            .map_err(failed)?;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use rusqlite::Connection;
@@ -180,7 +284,10 @@ mod tests {
                 rusqlite::params![id, category, subcategory],
             )
             .unwrap();
-        Database { connection }
+        Database {
+            connection,
+            writable: false,
+        }
     }
 
     fn error(database: &Database) -> String {
@@ -191,7 +298,7 @@ mod tests {
 
     #[test]
     fn blobs_fail_as_bytes_fail_in_python() {
-        // Messages recorded from Python 3.14.
+        // Messages recorded from Python 3.15.
         let text = |value: &str| Value::Text(value.to_owned());
         let blob = |value: &[u8]| Value::Blob(value.to_vec());
         let database = with_label(blob(ID.as_bytes()), text("INCOME"), text("NONE"));

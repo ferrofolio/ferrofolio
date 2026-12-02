@@ -1,13 +1,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The periodic contributions repository, the reading half of
-//! `finanze/infrastructure/repository/auto_contributions/auto_contributions_repository.py`.
+//! `ferrofolio/infrastructure/repository/auto_contributions/auto_contributions_repository.py`.
 //!
 //! Python maps each row into a pydantic dataclass, which coerces forms the writer
 //! never stores. Rust reads exactly the forms the writer stores and reports any
 //! other as [`ReadError::Unreadable`], so the route passes the request on to Python.
 
-use core_app::ports::{AutoContributionsPort, ReadError};
+use core_app::ports::{
+    AutoContributionsPort, AutoContributionsStore, NewManualContribution, ReadError,
+};
 use core_domain::Uuid;
 use core_domain::auto_contributions::{
     AutoContributions, ContributionFrequency, ContributionQueryRequest, ContributionTargetSubtype,
@@ -42,11 +44,23 @@ const GET_ALL: &str = "
 #[derive(Debug)]
 pub struct AutoContributionsRepository<'a> {
     database: &'a Database,
+    now: String,
 }
 
 impl<'a> AutoContributionsRepository<'a> {
     pub fn new(database: &'a Database) -> Self {
-        AutoContributionsRepository { database }
+        AutoContributionsRepository {
+            database,
+            now: String::new(),
+        }
+    }
+
+    /// The repository for a write at `now`, `datetime.now(tzlocal()).isoformat()`.
+    pub fn at(database: &'a Database, now: &str) -> Self {
+        AutoContributionsRepository {
+            database,
+            now: now.to_owned(),
+        }
     }
 }
 
@@ -129,9 +143,9 @@ fn map_row(row: &rusqlite::Row<'_>) -> Result<(Uuid, Entity, PeriodicContributio
         target: required(get("target")?, "target")
             .map_err(|_| unreadable("target"))?
             .to_owned(),
-        target_name: required(get("target_name")?, "target name")
+        target_name: text(get("target_name")?, "target name")
             .map_err(|_| unreadable("target name"))?
-            .to_owned(),
+            .map(str::to_owned),
         target_type: ContributionTargetType::from_value(
             required(get("target_type")?, "target type").map_err(|_| unreadable("target type"))?,
         )
@@ -173,6 +187,70 @@ fn map_row(row: &rusqlite::Row<'_>) -> Result<(Uuid, Entity, PeriodicContributio
     Ok((entity_id, entity, contribution))
 }
 
+const INSERT_PERIODIC_CONTRIBUTION: &str = "
+        INSERT INTO periodic_contributions (
+            id, entity_id, target, target_type, target_subtype, alias,
+            target_name, amount, currency,
+            since, until, frequency, active, is_real, source, created_at,
+            entity_account_id
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ";
+
+impl AutoContributionsStore for AutoContributionsRepository<'_> {
+    fn delete_manual(&self) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                "DELETE FROM periodic_contributions WHERE source = ?",
+                [DataSource::Manual.as_str()],
+            )
+            .map_err(crate::write::failed)?;
+        Ok(())
+    }
+
+    fn save_manual(
+        &self,
+        entity_id: Uuid,
+        periodic: &[NewManualContribution],
+    ) -> Result<(), ReadError> {
+        let entity = entity_id.to_string();
+        let source = DataSource::Manual.as_str();
+        self.database
+            .execute(
+                "DELETE FROM periodic_contributions WHERE entity_id = ? AND source = ?",
+                [entity.as_str(), source],
+            )
+            .map_err(crate::write::failed)?;
+        for NewManualContribution { id, contribution } in periodic {
+            self.database
+                .execute(
+                    INSERT_PERIODIC_CONTRIBUTION,
+                    rusqlite::params![
+                        id.to_string(),
+                        entity,
+                        contribution.target,
+                        contribution.target_type.as_str(),
+                        contribution.target_subtype.map(|subtype| subtype.as_str()),
+                        contribution.name,
+                        contribution.target_name,
+                        contribution.amount.to_string(),
+                        contribution.currency,
+                        contribution.since.to_string(),
+                        contribution.until.map(|until| until.to_string()),
+                        contribution.frequency.as_str(),
+                        true,
+                        false,
+                        source,
+                        self.now,
+                        None::<String>,
+                    ],
+                )
+                .map_err(crate::write::failed)?;
+        }
+        Ok(())
+    }
+}
+
 impl AutoContributionsPort for AutoContributionsRepository<'_> {
     fn get_all_grouped_by_entity(
         &self,
@@ -184,7 +262,7 @@ impl AutoContributionsPort for AutoContributionsRepository<'_> {
             if real {
                 conditions.push("pc.source = 'REAL'".to_owned());
             } else {
-                conditions.push("pc.source IN ('MANUAL', 'SHEETS')".to_owned());
+                conditions.push("pc.source = 'MANUAL'".to_owned());
             }
         }
         if let Some(entities) = &query.entities
@@ -194,7 +272,7 @@ impl AutoContributionsPort for AutoContributionsRepository<'_> {
                 "pc.entity_id IN ({})",
                 vec!["?"; entities.len()].join(", ")
             ));
-            values.extend(entities.iter().map(|id| Value::Text(id.clone())));
+            values.extend(entities.iter().map(|id| Value::Text(id.to_string())));
         }
         if let Some(excluded) = &query.excluded_entities
             && !excluded.is_empty()

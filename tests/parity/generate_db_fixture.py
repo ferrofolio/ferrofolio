@@ -24,7 +24,7 @@ from pathlib import Path
 from ci_python import require_ci_python
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "finanze"))
+sys.path.insert(0, str(ROOT / "ferrofolio"))
 
 from domain.data_init import DatasourceInitParams  # noqa: E402
 from domain.user import User  # noqa: E402

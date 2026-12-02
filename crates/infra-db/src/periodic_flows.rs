@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The periodic flow repository, the reading half of
-//! `finanze/infrastructure/repository/earnings_expenses/periodic_flow_repository.py`.
+//! `ferrofolio/infrastructure/repository/earnings_expenses/periodic_flow_repository.py`.
 //!
 //! Python maps each row into a pydantic dataclass, which in lax mode coerces many
 //! forms the repository's writer never stores: `"true"` or `2` as a flag, an
@@ -9,13 +9,17 @@
 //! writer stores, and reports any other as [`ReadError::Unreadable`], upon which
 //! the route passes the request on to Python, which answers from the same data.
 
-use core_app::ports::{PeriodicFlowPort, PortError, ReadError};
+use core_app::ports::{
+    PeriodicFlowPort, PeriodicFlowStore, PortError, ReadError, StoredPeriodicFlow,
+};
+use core_domain::Uuid;
 use core_domain::earnings_expenses::{FlowFrequency, FlowType, PeriodicFlow, RealEstateFlowInfo};
 use core_domain::pyuuid;
 pub use rusqlite::types::ValueRef;
 
 use crate::Database;
 use crate::read::{Read, amount, date, flag, required, text};
+use crate::write::{canonical, failed};
 
 /// `PeriodicFlowsQueries.GET_ALL`, word for word: it has no `ORDER BY`, so the
 /// flows come in the order SQLite reads them, which the same query on the same
@@ -27,6 +31,29 @@ const GET_ALL: &str = "
         FROM periodic_flows f
             LEFT JOIN real_estate_flows rf ON f.id = rf.periodic_flow_id
     ";
+
+/// `PeriodicFlowsQueries.GET_BY_ID`, word for word.
+const GET_BY_ID: &str = "
+        SELECT f.*, rf.real_estate_id IS NOT NULL AS linked,
+            rf.extra_reference AS linked_loan_hash,
+            rf.flow_subtype AS re_flow_subtype
+        FROM periodic_flows f
+            LEFT JOIN real_estate_flows rf ON f.id = rf.periodic_flow_id
+        WHERE id = ?
+    ";
+
+const INSERT: &str = "
+        INSERT INTO periodic_flows (id, name, amount, currency, flow_type, frequency, category, enabled, since, until, icon, max_amount, label_id)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ";
+
+const UPDATE: &str = "
+        UPDATE periodic_flows
+        SET name = ?, amount = ?, currency = ?, flow_type = ?, frequency = ?, category = ?, enabled = ?, since = ?, until = ?, icon = ?, max_amount = ?, label_id = ?
+        WHERE id = ?
+    ";
+
+const DELETE_BY_ID: &str = "DELETE FROM periodic_flows WHERE id = ?";
 
 /// `PeriodicFlowRepository`, for one request on the database a login opened.
 #[derive(Debug)]
@@ -128,6 +155,99 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Read<PeriodicFlow>> {
     Ok(map_row(&stored))
 }
 
+/// `str(flow.max_amount) if flow.max_amount else None`: a `Dezimal` is always
+/// true, so a maximum of zero is stored as `0`.
+fn max_amount_column(flow: &PeriodicFlow) -> Option<String> {
+    flow.max_amount.map(|amount| amount.to_string())
+}
+
+/// A row read for a write, with whether its amount is written back unchanged.
+fn read_row_for_write(row: &rusqlite::Row<'_>) -> rusqlite::Result<Read<StoredPeriodicFlow>> {
+    let stored: Option<String> = match row.get_ref("amount")? {
+        ValueRef::Text(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        _ => None,
+    };
+    Ok(read_row(row)?.map(|flow| StoredPeriodicFlow {
+        amount_kept: stored.is_some_and(|stored| canonical(flow.amount, &stored, "amount").is_ok()),
+        flow,
+    }))
+}
+
+impl PeriodicFlowStore for PeriodicFlowRepository<'_> {
+    fn get_by_id(&self, flow_id: Uuid) -> Result<Option<StoredPeriodicFlow>, ReadError> {
+        let mut statement = self
+            .database
+            .connection
+            .prepare(GET_BY_ID)
+            .map_err(failed)?;
+        let mut rows = statement
+            .query_map([flow_id.to_string()], read_row_for_write)
+            .map_err(failed)?;
+        match rows.next() {
+            None => Ok(None),
+            Some(row) => row
+                .map_err(failed)?
+                .map(Some)
+                .map_err(ReadError::Unreadable),
+        }
+    }
+
+    fn save(&self, flow: &PeriodicFlow) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                INSERT,
+                rusqlite::params![
+                    flow.id,
+                    flow.name,
+                    flow.amount.to_string(),
+                    flow.currency,
+                    flow.flow_type.value(),
+                    flow.frequency.as_str(),
+                    flow.category,
+                    flow.enabled,
+                    flow.since.to_string(),
+                    flow.until.map(|until| until.to_string()),
+                    flow.icon,
+                    max_amount_column(flow),
+                    flow.label_id,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn update(&self, flow: &PeriodicFlow) -> Result<(), ReadError> {
+        self.database
+            .execute(
+                UPDATE,
+                rusqlite::params![
+                    flow.name,
+                    flow.amount.to_string(),
+                    flow.currency,
+                    flow.flow_type.value(),
+                    flow.frequency.as_str(),
+                    flow.category,
+                    flow.enabled,
+                    flow.since.to_string(),
+                    flow.until.map(|until| until.to_string()),
+                    flow.icon,
+                    max_amount_column(flow),
+                    flow.label_id,
+                    flow.id,
+                ],
+            )
+            .map_err(failed)?;
+        Ok(())
+    }
+
+    fn delete(&self, flow_id: Uuid) -> Result<(), ReadError> {
+        self.database
+            .execute(DELETE_BY_ID, [flow_id.to_string()])
+            .map_err(failed)?;
+        Ok(())
+    }
+}
+
 impl PeriodicFlowPort for PeriodicFlowRepository<'_> {
     fn get_all(&self) -> Result<Vec<PeriodicFlow>, ReadError> {
         let sqlite = |error: rusqlite::Error| ReadError::Failed(PortError(error.to_string()));
@@ -167,7 +287,10 @@ mod tests {
         for row in rows {
             connection.execute_batch(row).unwrap();
         }
-        Database { connection }
+        Database {
+            connection,
+            writable: false,
+        }
     }
 
     fn read(database: &Database) -> Result<Vec<PeriodicFlow>, ReadError> {

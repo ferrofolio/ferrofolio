@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/infrastructure/config/base_config.py`: the default sections.
+//! Port of `ferrofolio/infrastructure/config/base_config.py`: the default sections.
 
 use core_domain::settings::{
-    AccountAssetConfig, AiConfig, AssetConfig, CryptoAssetConfig, DataConfig, ExportConfig,
-    GeneralConfig, ImportConfig, LabelingConfig, SectionConfig, SettingsSection,
+    AccountAssetConfig, AiConfig, AssetConfig, CryptoAssetConfig, DataConfig, GeneralConfig,
+    ImportConfig, LabelingConfig, SectionConfig, SettingsSection,
 };
 
 /// `DEFAULT_STABLECOINS`.
@@ -37,7 +37,6 @@ impl BaseConfig {
         match section {
             SettingsSection::General => SectionConfig::General(GeneralConfig::default()),
             SettingsSection::Data => SectionConfig::Data(DataConfig::default()),
-            SettingsSection::Export => SectionConfig::Export(ExportConfig::default()),
             SettingsSection::Importing => SectionConfig::Importing(ImportConfig::default()),
             SettingsSection::Assets => SectionConfig::Assets(AssetConfig {
                 crypto: CryptoAssetConfig {

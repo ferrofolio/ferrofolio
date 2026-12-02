@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The settings repository, the reading half of
-//! `finanze/infrastructure/repository/settings`: one row per section in the
-//! `settings` table, its value the section as JSON, with the time it was written.
+//! The settings repository, `ferrofolio/infrastructure/repository/settings`: one
+//! row per section in the `settings` table, its value the section as JSON, with
+//! the time it was written. The writing half is `writer`.
 
 pub mod base_config;
 pub mod mapper;
+pub mod writer;
 
 use std::collections::BTreeSet;
 
@@ -20,11 +21,11 @@ use serde_json::Value;
 use crate::Database;
 use base_config::BaseConfig;
 
-const SECTION_COUNT: usize = 7;
+const SECTION_COUNT: usize = 6;
 
 /// `SettingsQueries.get_by_keys` for every section at once.
 const GET_BY_KEYS: &str =
-    r#"SELECT "key", value, updated_at FROM settings WHERE "key" IN (?, ?, ?, ?, ?, ?, ?)"#;
+    r#"SELECT "key", value, updated_at FROM settings WHERE "key" IN (?, ?, ?, ?, ?, ?)"#;
 
 /// A stored row: its value and its `updated_at`, each as SQLite holds it.
 #[derive(Debug, Clone, PartialEq)]
