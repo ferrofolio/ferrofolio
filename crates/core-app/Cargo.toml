@@ -14,3 +14,4 @@ workspace = true
 
 [dependencies]
 core-domain.workspace = true
+indexmap = "2.14.2"

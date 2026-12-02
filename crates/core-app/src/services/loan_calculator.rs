@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/infrastructure/calculations/loan_calculator.py`.
+//! Port of `ferrofolio/infrastructure/calculations/loan_calculator.py`.
 //!
 //! Supports FIXED, VARIABLE and MIXED interest:
 //!
@@ -335,6 +335,17 @@ impl LoanCalculatorPort for LoanCalculator {
         params: &LoanCalculationParams,
     ) -> Result<LoanCalculationResult, CalculationError> {
         self.calculate_at(params, self.clock.today())
+    }
+
+    fn next_installment_date(
+        &self,
+        start: Date,
+        end: Date,
+        frequency: InstallmentFrequency,
+        today: Date,
+    ) -> Result<Date, CalculationError> {
+        let schedule = Schedule::new(start, end, frequency)?;
+        Ok(schedule.date(schedule.next_index(today)?))
     }
 }
 

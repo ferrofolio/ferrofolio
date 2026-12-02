@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/application/use_cases/calculate_savings.py`.
+//! Port of `ferrofolio/application/use_cases/calculate_savings.py`.
 //!
 //! Projects savings scenarios period by period: contributions are added first, then
 //! the period return is applied and rounded to cents. Optionally a retirement phase

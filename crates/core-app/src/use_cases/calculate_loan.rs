@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/application/use_cases/calculate_loan.py`.
+//! Port of `ferrofolio/application/use_cases/calculate_loan.py`.
 
 use std::sync::Arc;
 

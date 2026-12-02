@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/application/use_cases/get_periodic_flows.py`.
+//! Port of `ferrofolio/application/use_cases/get_periodic_flows.py`.
 
 use core_domain::dates::{Date, add_days, add_months, add_years};
 use core_domain::earnings_expenses::{FlowFrequency, PeriodicFlow};

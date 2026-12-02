@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/application/use_cases/get_contributions.py`.
+//! Port of `ferrofolio/application/use_cases/get_contributions.py`.
 
 use core_domain::auto_contributions::{
     ContributionFrequency, ContributionQueryRequest, EntityContributions, PeriodicContribution,
@@ -132,7 +132,7 @@ mod tests {
             id: "550e8400-e29b-41d4-a716-446655440000".parse().unwrap(),
             alias: None,
             target: "t".to_owned(),
-            target_name: "Target".to_owned(),
+            target_name: Some("Target".to_owned()),
             target_type: core_domain::auto_contributions::ContributionTargetType::Fund,
             target_subtype: None,
             amount: Dezimal::from_python_str("1").unwrap(),

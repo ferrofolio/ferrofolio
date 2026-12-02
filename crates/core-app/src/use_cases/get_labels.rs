@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/application/use_cases/get_labels.py`.
+//! Port of `ferrofolio/application/use_cases/get_labels.py`.
 
 use core_domain::labeling::Label;
 

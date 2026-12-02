@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Port of `finanze/application/use_cases/get_settings.py`.
+//! Port of `ferrofolio/application/use_cases/get_settings.py`.
 
 use std::collections::BTreeSet;
 
