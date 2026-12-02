@@ -8,11 +8,9 @@
 //! the common cases, so that ported routes answer like the Python ones.
 
 use core_domain::Dezimal;
-use core_domain::dates::Date;
 use core_domain::unicode_digits::to_ascii_digits;
 
 pub use core_domain::pyrepr::{repr_str, repr_str_limited};
-use jiff::civil::{ISOWeekDate, Weekday};
 use serde_json::{Map, Value};
 
 /// Python's truthiness of a JSON value.
@@ -76,22 +74,6 @@ pub fn repr(value: &Value) -> String {
                 .collect();
             format!("{{{}}}", fields.join(", "))
         }
-    }
-}
-
-/// `repr()` of a Python float: the shortest round-trip digits, with an exponent of
-/// at least two digits and an explicit sign (`1e+16`, `1e-05`).
-fn repr_float(float: f64) -> String {
-    let debug = format!("{float:?}");
-    match debug.split_once('e') {
-        Some((mantissa, exponent)) => {
-            let (sign, digits) = match exponent.strip_prefix('-') {
-                Some(digits) => ('-', digits),
-                None => ('+', exponent),
-            };
-            format!("{mantissa}e{sign}{digits:0>2}")
-        }
-        None => debug,
     }
 }
 
@@ -279,106 +261,7 @@ fn parse_int_str(text: &str) -> Option<i64> {
     format!("{sign}{}", digits.replace('_', "")).parse().ok()
 }
 
-/// `date.fromisoformat(text)` for the formats Python accepts for dates:
-/// `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-Www`, `YYYYWww`, `YYYY-Www-D` and `YYYYWwwD`.
-///
-/// A well-formed calendar date that does not exist fails with the message of
-/// Python's `date` constructor, everything else as an invalid isoformat string.
-pub fn iso_date(text: &str) -> Result<Date, String> {
-    let invalid = || format!("Invalid isoformat string: {}", repr_str(text));
-    let bytes = text.as_bytes();
-    let number = |range: std::ops::Range<usize>| -> Option<u32> {
-        let part = text.get(range)?;
-        part.bytes()
-            .all(|byte| byte.is_ascii_digit())
-            .then(|| part.parse().ok())?
-    };
-    let dash = |index: usize| bytes.get(index) == Some(&b'-');
-    let week_marker = |index: usize| bytes.get(index) == Some(&b'W');
-    match bytes.len() {
-        10 if dash(4) && dash(7) => {
-            calendar_date(number(0..4), number(5..7), number(8..10)).ok_or_else(invalid)?
-        }
-        // CPython 3.14 reads a ten-character compact date from its first eight
-        // characters and ignores the rest ("20240101xx" is 1 January 2024).
-        8 | 10 if !dash(4) && !week_marker(4) => {
-            calendar_date(number(0..4), number(4..6), number(6..8)).ok_or_else(invalid)?
-        }
-        10 if dash(4) && week_marker(5) && dash(8) => {
-            week_date(number(0..4), number(6..8), number(9..10)).ok_or_else(invalid)?
-        }
-        8 if dash(4) && week_marker(5) => {
-            week_date(number(0..4), number(6..8), Some(1)).ok_or_else(invalid)?
-        }
-        // The same quirk for compact week dates: "2025W011xx" is 30 December 2024.
-        // CPython counts the UTF-8 bytes, so "2025W011é" has ten as well.
-        8 | 10 if week_marker(4) => {
-            week_date(number(0..4), number(5..7), number(7..8)).ok_or_else(invalid)?
-        }
-        7 if week_marker(4) => {
-            week_date(number(0..4), number(5..7), Some(1)).ok_or_else(invalid)?
-        }
-        _ => Err(invalid()),
-    }
-}
-
-/// A calendar date with the range checks of Python's `date(year, month, day)`.
-/// `None` when a component is not a number.
-fn calendar_date(
-    year: Option<u32>,
-    month: Option<u32>,
-    day: Option<u32>,
-) -> Option<Result<Date, String>> {
-    let (year, month, day) = (year?, month?, day?);
-    if !(1..=9999).contains(&year) {
-        return Some(Err(format!("year must be in 1..9999, not {year}")));
-    }
-    if !(1..=12).contains(&month) {
-        return Some(Err(format!("month must be in 1..12, not {month}")));
-    }
-    let year_number = i16::try_from(year).ok()?;
-    let month_number = i8::try_from(month).ok()?;
-    let days_in_month = Date::new(year_number, month_number, 1)
-        .ok()?
-        .days_in_month();
-    let date = i8::try_from(day)
-        .ok()
-        .and_then(|day| Date::new(year_number, month_number, day).ok());
-    Some(date.ok_or_else(|| {
-        format!("day {day} must be in range 1..{days_in_month} for month {month} in year {year}")
-    }))
-}
-
-/// An ISO week date; `None` when the week or weekday does not exist or a part is not
-/// a number. A date after 9999-12-31 fails like Python's `date` constructor.
-fn week_date(
-    year: Option<u32>,
-    week: Option<u32>,
-    weekday: Option<u32>,
-) -> Option<Result<Date, String>> {
-    let weekday = match weekday? {
-        1 => Weekday::Monday,
-        2 => Weekday::Tuesday,
-        3 => Weekday::Wednesday,
-        4 => Weekday::Thursday,
-        5 => Weekday::Friday,
-        6 => Weekday::Saturday,
-        7 => Weekday::Sunday,
-        _ => return None,
-    };
-    let year = i16::try_from(year?).ok()?;
-    let week = i8::try_from(week?).ok()?;
-    match ISOWeekDate::new(year, week, weekday) {
-        Ok(date) => {
-            Some(Ok(date.date())).filter(|date| date.as_ref().is_ok_and(|date| date.year() >= 1))
-        }
-        // The week exists, but this day of it falls into year 10000.
-        Err(_) if year == 9999 && ISOWeekDate::new(year, week, Weekday::Monday).is_ok() => {
-            Some(Err("year must be in 1..9999, not 10000".to_owned()))
-        }
-        Err(_) => None,
-    }
-}
+pub use core_domain::dates::iso_date;
 
 /// The values of `name` in a query string as Quart's `request.args.getlist(name)`
 /// reads them: `parse_qsl(query, keep_blank_values=True,
@@ -392,6 +275,18 @@ pub fn query_values(query: &str, name: &str) -> Vec<String> {
         .filter_map(|field| {
             let (key, value) = field.split_once('=').unwrap_or((field, ""));
             (unquote_plus(key) == name).then(|| unquote_plus(value))
+        })
+        .collect()
+}
+
+/// Every field of a query string as `request.args` reads it, in order.
+pub fn query_pairs(query: &str) -> Vec<(String, String)> {
+    query
+        .split('&')
+        .filter(|field| !field.is_empty())
+        .map(|field| {
+            let (key, value) = field.split_once('=').unwrap_or((field, ""));
+            (unquote_plus(key), unquote_plus(value))
         })
         .collect()
 }
@@ -442,65 +337,9 @@ fn unquote_plus(text: &str) -> String {
     }
 }
 
-/// What `int(text)` gives for a text.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PyInt {
-    /// An integer in the range of `i64`.
-    Value(i64),
-    /// Python fails with a `ValueError`.
-    Invalid,
-    /// An integer outside the range of `i64`, which Python reads exactly, or fails
-    /// to read when it has more than 4300 digits.
-    OutOfRange,
-}
+pub use core_domain::pyrepr::{PyInt, py_int, repr_float};
 
-/// `int(text)`: whitespace around, a sign, and decimal digits of any script with
-/// single underscores between them. CPython keeps ASCII characters as they are
-/// and strips only ASCII whitespace among them, so unlike `str.strip()` it keeps
-/// the separators U+001C to U+001F, as Rust's `trim` does.
-pub fn py_int(text: &str) -> PyInt {
-    let stripped = text.trim();
-    let (negative, digits) = match stripped.chars().next() {
-        Some('-') => (true, stripped.get(1..).unwrap_or_default()),
-        Some('+') => (false, stripped.get(1..).unwrap_or_default()),
-        _ => (false, stripped),
-    };
-    let mut value: i128 = 0;
-    let mut out_of_range = false;
-    let mut previous_digit = false;
-    let mut any = false;
-    // CPython refuses more than 4300 digits, leading zeros included; Rust leaves
-    // such a text to Python as one out of range.
-    let mut count: usize = 0;
-    for character in digits.chars() {
-        if character == '_' {
-            if !previous_digit {
-                return PyInt::Invalid;
-            }
-            previous_digit = false;
-            continue;
-        }
-        let Some(digit) = core_domain::unicode_digits::decimal_digit(character) else {
-            return PyInt::Invalid;
-        };
-        previous_digit = true;
-        any = true;
-        count += 1;
-        out_of_range |= count > 4300;
-        if !out_of_range {
-            value = value * 10 + i128::from(digit);
-            out_of_range = value > i128::from(i64::MAX) + 1;
-        }
-    }
-    if !any || !previous_digit {
-        return PyInt::Invalid;
-    }
-    let signed = if negative { -value } else { value };
-    match i64::try_from(signed) {
-        Ok(value) if !out_of_range => PyInt::Value(value),
-        _ => PyInt::OutOfRange,
-    }
-}
+pub use core_domain::datetime::pydantic_datetime;
 
 /// `Enum(value)` failure message: `'X' is not a valid InterestType`.
 pub fn invalid_enum(value: &Value, enum_name: &str) -> String {
@@ -512,6 +351,50 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn reads_datetimes_like_pydantic() {
+        let read = |text: &str| pydantic_datetime(text);
+        assert_eq!(read("2026-01-01").as_deref(), Some("2026-01-01T00:00:00"));
+        assert_eq!(
+            read("2026-01-01T10:20").as_deref(),
+            Some("2026-01-01T10:20:00")
+        );
+        assert_eq!(
+            read("2026-01-01 10:20:30,5").as_deref(),
+            Some("2026-01-01T10:20:30.500000")
+        );
+        assert_eq!(
+            read("2026-01-01_10:20:30.000000z").as_deref(),
+            Some("2026-01-01T10:20:30+00:00")
+        );
+        assert_eq!(
+            read("2026-01-01T10:20:30-0130").as_deref(),
+            Some("2026-01-01T10:20:30-01:30")
+        );
+        assert_eq!(
+            read("2026-01-01T10:20:30-00:00").as_deref(),
+            Some("2026-01-01T10:20:30+00:00")
+        );
+        // pydantic rejects these, or reads them as a time since 1970.
+        for text in [
+            "",
+            "20260101",
+            "1700000000",
+            "2026-02-30",
+            "2026-01-01T24:00:00",
+            "2026-01-01T10:20:60",
+            "2026-01-01T10",
+            "2026-01-01T10:20:30.",
+            "2026-01-01T10:20:30.1234567",
+            "2026-01-01T10:20:30+01",
+            "2026-01-01T10:20:30+24:00",
+            " 2026-01-01",
+            "0000-01-01",
+        ] {
+            assert_eq!(read(text), None, "{text:?}");
+        }
+    }
 
     #[test]
     fn reads_integers_like_python() {
@@ -737,7 +620,7 @@ mod tests {
 
     #[test]
     fn iso_dates_match_python() {
-        let date = |y, m, d| Date::new(y, m, d).unwrap();
+        let date = |y, m, d| core_domain::dates::Date::new(y, m, d).unwrap();
         assert_eq!(iso_date("2024-02-29"), Ok(date(2024, 2, 29)));
         assert_eq!(iso_date("20240229"), Ok(date(2024, 2, 29)));
         assert_eq!(iso_date("2025-W01-1"), Ok(date(2024, 12, 30)));

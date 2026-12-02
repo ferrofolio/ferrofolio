@@ -187,7 +187,7 @@ fn is_status_line(head: &[u8]) -> bool {
         && status.iter().all(u8::is_ascii_digit)
 }
 
-/// Arguments for `finanze/args.py`. The backend serves the inherited socket, keeps
+/// Arguments for `ferrofolio/args.py`. The backend serves the inherited socket, keeps
 /// `--host` and `--port` for its messages, and learns the public port for the
 /// redirect URLs it builds.
 fn backend_args(cli: &Cli, port: u16, socket_fd: i32) -> Vec<OsString> {

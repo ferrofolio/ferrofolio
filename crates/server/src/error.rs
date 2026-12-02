@@ -17,6 +17,9 @@ pub enum ApiError {
     InvalidRequest(String),
     /// 400 with only a message, as the loan route reports missing fields.
     BadRequestMessage(String),
+    /// 400 with only an `error` field, as the transactions and the money events
+    /// report invalid parameters.
+    BadRequestError(String),
     /// 408 when a request body does not arrive in time.
     RequestTimeout,
     /// 413 when the body exceeds the size the backend accepts.
@@ -46,6 +49,9 @@ impl IntoResponse for ApiError {
             ),
             ApiError::BadRequestMessage(message) => {
                 (StatusCode::BAD_REQUEST, json!({"message": message}))
+            }
+            ApiError::BadRequestError(message) => {
+                (StatusCode::BAD_REQUEST, json!({"error": message}))
             }
             ApiError::RequestTimeout => (
                 StatusCode::REQUEST_TIMEOUT,

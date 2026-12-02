@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! `GET /api/v1/flows/periodic`, ported from
-//! `finanze/infrastructure/controller/routes/get_periodic_flows.py`.
+//! `ferrofolio/infrastructure/controller/routes/get_periodic_flows.py`.
 //!
 //! Python reads the flows from the database on every request, as Rust does, so a
 //! flow Python creates, changes or deletes is read by the next request to either.

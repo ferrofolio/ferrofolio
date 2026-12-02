@@ -14,19 +14,22 @@ workspace = true
 
 [dependencies]
 axum = "0.8.9"
-clap = { version = "4.6.8", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 core-app.workspace = true
 core-domain.workspace = true
 getrandom = "0.4.3"
+indexmap = "2.14.2"
 infra-db.workspace = true
+infra-http.workspace = true
+infra-market.workspace = true
 http-body-util = "0.1.5"
-hyper = { version = "1.12.0", features = ["http1", "client"] }
+hyper = { version = "1.13.0", features = ["http1", "client"] }
 hyper-util = { version = "0.1.21", features = ["client-legacy", "http1", "tokio"] }
-jiff = "1.0.1"
+jiff = "1.0.3"
 nix = { version = "0.32.0", default-features = false, features = ["fs", "signal"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["arbitrary_precision", "float_roundtrip"] }
-sha2 = "0.11.1"
+sha2 = "0.11.3"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "net", "process", "signal", "time", "sync", "io-util"] }
 tower = { version = "0.5.3", features = ["util"] }
@@ -35,6 +38,10 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 
 [dev-dependencies]
 futures-core = "0.3.34"
+infra-http = { workspace = true, features = ["fake-upstream"] }
+# The write tests read the fixture database as Python's dump does; the same crate
+# and features as infra-db, so nothing new is built.
+rusqlite = { version = "0.43.0", features = ["bundled-sqlcipher"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 tower = { version = "0.5.3", features = ["util"] }
 

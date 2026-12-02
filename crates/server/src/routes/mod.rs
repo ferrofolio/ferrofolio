@@ -8,14 +8,42 @@
 //! Other methods on a ported path, including CORS preflight requests, are still
 //! answered by the backend, which keeps the same route.
 
+pub mod ai_providers;
+pub mod assets;
 pub mod calculations;
+pub mod cashflow;
+pub mod contribution_writes;
 pub mod contributions;
+pub mod crypto_wallets;
 pub mod database;
+pub mod entities;
+pub mod flow_writes;
+pub mod forecast;
+pub mod historic;
+pub mod ignored_recurring;
+pub mod integrations;
 pub mod labeling_rules;
 pub mod labels;
+pub mod manual_data;
+pub mod manual_positions;
+pub mod market;
+pub mod mcp_config;
+pub mod money_events;
 pub mod pending_flows;
 pub mod periodic_flows;
+pub mod position_writes;
+pub mod positions;
+pub(crate) mod pyjson;
+pub mod real_estate;
+pub mod real_estate_writes;
 pub mod settings;
+pub mod telemetry;
+pub mod template_writes;
+pub mod templates;
+pub mod timelines;
+pub mod transaction_labels;
+pub mod transactions;
+pub(crate) mod writes;
 
 use std::sync::Arc;
 

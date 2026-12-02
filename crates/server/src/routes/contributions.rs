@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! `GET /api/v1/contributions`, ported from
-//! `finanze/infrastructure/controller/routes/contributions.py`.
+//! `ferrofolio/infrastructure/controller/routes/contributions.py`.
 //!
 //! Python reads the contributions from the database on every request, as Rust
 //! does. A stored contribution in a form the writer never produces goes to Python.
@@ -62,14 +62,17 @@ fn prepare(
     })
 }
 
-/// The query as the Python route reads it: a list of entity filters and a `real`
-/// flag that is `None` for any value other than `true` or `false`. `None` means an
-/// entity filter Python's UUID validation rejects, which is left to Python.
+/// The query as the Python route reads it: a list of entity filters, which
+/// pydantic reads as `UUID`s when it builds `ContributionQueryRequest`
+/// (`pyuuid::parse_pydantic`), and a `real` flag that is `None` for any value other
+/// than `true` or `false`. `None` means an entity filter pydantic rejects, which
+/// Python answers with `500` before it reads the database and which is left to
+/// Python.
 fn parse_query(query: &str) -> Option<ContributionQueryRequest> {
-    let entities = pycompat::query_values(query, "entity");
-    if entities.iter().any(|value| pyuuid::parse(value).is_err()) {
-        return None;
-    }
+    let entities = pycompat::query_values(query, "entity")
+        .iter()
+        .map(|value| pyuuid::parse_pydantic(value))
+        .collect::<Option<Vec<_>>>()?;
     let real = pycompat::query_values(query, "real")
         .first()
         .and_then(|value| match value.to_lowercase().as_str() {
@@ -151,11 +154,19 @@ mod tests {
     #[test]
     fn reads_the_query_like_the_python_route() {
         let id = "550e8400-e29b-41d4-a716-446655440000";
-        let query = parse_query(&format!("entity={id}&entity={id}&real=TRUE&real=false")).unwrap();
-        assert_eq!(query.entities, Some(vec![id.to_owned(), id.to_owned()]));
+        let uuid = core_domain::Uuid::parse_str(id).unwrap();
+        let query = parse_query(&format!(
+            "entity={}&entity=%7B{id}%7D&real=TRUE&real=false",
+            id.to_uppercase()
+        ))
+        .unwrap();
+        assert_eq!(query.entities, Some(vec![uuid, uuid]));
         assert_eq!(query.real, Some(true));
         assert_eq!(parse_query("real=maybe").unwrap().real, None);
         assert_eq!(parse_query("").unwrap().entities, None);
         assert!(parse_query("entity=not-a-uuid").is_none());
+        // `uuid.UUID` reads these, pydantic does not.
+        assert!(parse_query(&format!("entity=+{id}")).is_none());
+        assert!(parse_query(&format!("entity=URN:UUID:{id}")).is_none());
     }
 }

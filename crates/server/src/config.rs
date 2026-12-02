@@ -2,7 +2,7 @@
 
 //! Command line and environment configuration.
 //!
-//! The options of the Python server (`finanze/args.py`) are accepted unchanged, so
+//! The options of the Python server (`ferrofolio/args.py`) are accepted unchanged, so
 //! existing compose files keep working, and are passed on to the Python process.
 //! Options that only concern the Rust gateway start with `--backend` or `--python`.
 
@@ -57,7 +57,7 @@ pub struct Cli {
     pub data_dir: Option<PathBuf>,
 
     /// Host interface on which the server listens.
-    #[arg(long, env = "FINANZE_HOST", default_value = "127.0.0.1")]
+    #[arg(long, env = "FERROFOLIO_HOST", default_value = "127.0.0.1")]
     pub host: String,
 
     /// Port on which the server listens. The backend builds redirect URLs with it,
@@ -93,8 +93,8 @@ pub struct Cli {
     #[arg(long, env = "FERROFOLIO_PYTHON", default_value = "python3")]
     pub python: String,
 
-    /// Path of the Python backend package (the `finanze` directory).
-    #[arg(long, env = "FERROFOLIO_BACKEND_APP", default_value = "finanze")]
+    /// Path of the Python backend package (the `ferrofolio` directory).
+    #[arg(long, env = "FERROFOLIO_BACKEND_APP", default_value = "ferrofolio")]
     pub backend_app: PathBuf,
 }
 

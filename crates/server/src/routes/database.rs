@@ -14,19 +14,20 @@
 
 use std::sync::Arc;
 
+use axum::body::{Body, Bytes};
 use axum::extract::{Request, State};
 use axum::http::HeaderMap;
 use axum::http::header::{AUTHORIZATION, ORIGIN};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
-use infra_db::Database;
+use infra_db::{Database, Write};
 
 use crate::app::AppState;
 use crate::auth::backend_authorizes;
 use crate::error::ApiError;
 use crate::gateway::forward;
 use crate::proxy::BackendError;
-use crate::routes::apply_cors;
+use crate::routes::{apply_cors, budgeted_body, is_json};
 use crate::user_data::UnlockError;
 
 /// What the work on the database answers.
@@ -124,7 +125,10 @@ where
 /// with the `Authorization` the request reaches Python with, the backend token of
 /// a valid session or, without API sessions, the client's own header. With API
 /// sessions a request without a valid session goes to Python unasked.
-async fn python_authorizes(state: &AppState, headers: &HeaderMap) -> Result<bool, BackendError> {
+pub(crate) async fn python_authorizes(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<bool, BackendError> {
     if !state.sessions.enabled() {
         return backend_authorizes(&state.backend, headers).await;
     }
@@ -134,4 +138,181 @@ async fn python_authorizes(state: &AppState, headers: &HeaderMap) -> Result<bool
     let mut backend_headers = HeaderMap::new();
     backend_headers.insert(AUTHORIZATION, authorization);
     backend_authorizes(&state.backend, &backend_headers).await
+}
+
+/// What a request served by `serve_body` ends with.
+#[derive(Debug)]
+pub(crate) enum WriteReply {
+    /// Rust's answer, after a transaction Python commits as well: its changes
+    /// stay, with the time of the change (`Database::write`).
+    Commit(Response),
+    /// Rust's answer after a transaction Python commits without recording the
+    /// time of the change (`tx(skip_last_update=True)`).
+    CommitUnversioned(Response),
+    /// Rust's answer without a change, where Python opens no transaction, such as
+    /// an error it answers before it writes.
+    Answer(Response),
+    /// Python does the work: nothing Rust wrote stays, and the request goes to
+    /// Python. The reason is logged and never names stored values.
+    PassOn(String),
+}
+
+/// What reading the request gives a route that reads its body.
+pub(crate) enum Prepared<W> {
+    /// The work on the database.
+    Work(W),
+    /// The route's answer from the request alone, as Python's answers before it
+    /// touches the database.
+    Answer(Box<Response>),
+    /// A request Python answers in a way Rust does not reproduce, such as an error
+    /// message of a Python library.
+    PassOn(String),
+}
+
+impl<W> Prepared<W> {
+    pub(crate) fn answer(response: Response) -> Self {
+        Prepared::Answer(Box::new(response))
+    }
+}
+
+/// Whether the work only reads or writes too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Access {
+    Read,
+    Write,
+}
+
+/// The JSON body of a request as Quart's `get_json()` gives it: `None` without a
+/// JSON content type or body; `Err` for a body Python reads differently from
+/// serde_json, or not at all, which Rust leaves to Python (Quart answers malformed
+/// JSON with an HTML page).
+pub(crate) fn json_value(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Option<serde_json::Value>, String> {
+    if !is_json(headers) {
+        return Ok(None);
+    }
+    serde_json::from_slice(body)
+        .map(Some)
+        .map_err(|_| "a body serde_json does not read".to_owned())
+}
+
+/// Serves a request that carries a body with Rust's connection to the database,
+/// or passes it on: like `serve`, but the body is read first, and the work may
+/// write within one transaction (`Access::Write`).
+///
+/// `prepare` reads the request and its body; the work gets the database and the
+/// time of the request, `datetime.now(tzlocal()).isoformat()`, which stamps the
+/// rows it writes. Python stays the authority on the unlock state exactly as for
+/// reads. A write that cannot get SQLite's write lock in time, because Python
+/// holds it, changes nothing and goes to Python, which runs it after its own.
+pub(crate) async fn serve_body<P, W>(
+    state: &AppState,
+    request: Request,
+    access: Access,
+    prepare: P,
+) -> Response
+where
+    P: FnOnce(&AppState, &Parts, &[u8]) -> Prepared<W>,
+    W: FnOnce(&Database, &str) -> WriteReply + Send + 'static,
+{
+    let has_origin = request.headers().contains_key(ORIGIN);
+    let answer = |mut response: Response| {
+        apply_cors(response.headers_mut(), has_origin);
+        response
+    };
+    match python_authorizes(state, request.headers()).await {
+        Ok(true) => {}
+        Ok(false) => return forward(State(state.clone()), request).await,
+        Err(error) => return answer(error.into_response()),
+    }
+    if !state.sessions.may_read(request.headers()) {
+        return forward(State(state.clone()), request).await;
+    }
+    let (parts, body) = request.into_parts();
+    // Quart reads the body only for JSON; Rust reads it to pass it on as well.
+    let (bytes, budget) = match budgeted_body(state, &parts.headers, body).await {
+        Ok(read) => read,
+        Err(error) => return answer(error.into_response()),
+    };
+    let pass_on = |parts: Parts, bytes: Bytes| async move {
+        forward(
+            State(state.clone()),
+            Request::from_parts(parts, Body::from(bytes)),
+        )
+        .await
+    };
+    let work = match prepare(state, &parts, &bytes) {
+        Prepared::Work(work) => work,
+        Prepared::Answer(response) => return answer(*response),
+        Prepared::PassOn(reason) => {
+            tracing::info!(%reason, "passing a request on that Python answers");
+            drop(budget);
+            return pass_on(parts, bytes).await;
+        }
+    };
+    let wait = Arc::clone(&state.calculations).acquire_owned();
+    let permit = match tokio::time::timeout(state.calculation_wait, wait).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => {
+            return answer(ApiError::Unexpected("Request failed".to_owned()).into_response());
+        }
+        Err(_) if !state.sessions.may_read(&parts.headers) => {
+            drop(budget);
+            return pass_on(parts, bytes).await;
+        }
+        Err(_) => return answer(ApiError::Busy.into_response()),
+    };
+    let sessions = state.sessions.clone();
+    let clock = Arc::clone(&state.clock);
+    let headers = parts.headers.clone();
+    let done = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        let Some(now) = clock.now().map(|now| now.isoformat()) else {
+            return Ok(Ok(Err("a clock beyond the calendar".to_owned())));
+        };
+        sessions.with_database_of(&headers, |database| match access {
+            Access::Read => Ok::<_, infra_db::WriteError>(match work(database, &now) {
+                WriteReply::Commit(response)
+                | WriteReply::CommitUnversioned(response)
+                | WriteReply::Answer(response) => Ok(response),
+                WriteReply::PassOn(reason) => Err(reason),
+            }),
+            Access::Write => database.write(&now, |database| match work(database, &now) {
+                WriteReply::Commit(response) => Ok(Write::Commit(response)),
+                WriteReply::CommitUnversioned(response) => Ok(Write::CommitUnversioned(response)),
+                WriteReply::Answer(response) => Ok(Write::Discard(response)),
+                WriteReply::PassOn(reason) => Err(reason),
+            }),
+        })
+    })
+    .await;
+    drop(budget);
+    match done {
+        Ok(Ok(Ok(Ok(response)))) => answer(response),
+        Ok(Ok(Ok(Err(reason)))) => {
+            tracing::info!(%reason, "passing a request on that Python answers");
+            pass_on(parts, bytes).await
+        }
+        Ok(Ok(Err(error))) => {
+            // Python held the write lock, or the transaction failed: nothing
+            // changed, and Python runs the request.
+            tracing::info!(%error, "passing a write on that Rust could not run");
+            pass_on(parts, bytes).await
+        }
+        Ok(Err(error)) => {
+            match error {
+                UnlockError::Locked | UnlockError::Replacing => {
+                    tracing::debug!(%error, "passing a request on that Rust cannot read");
+                }
+                _ => tracing::warn!(%error, "passing a request on that Rust cannot read"),
+            }
+            pass_on(parts, bytes).await
+        }
+        Err(error) => {
+            tracing::error!(%error, "a write did not complete");
+            answer(ApiError::Unexpected("Request failed".to_owned()).into_response())
+        }
+    }
 }

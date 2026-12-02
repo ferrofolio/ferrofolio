@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The calculator routes, ported from
-//! `finanze/infrastructure/controller/routes/calculate_loan.py` and
+//! `ferrofolio/infrastructure/controller/routes/calculate_loan.py` and
 //! `calculate_savings.py`.
 
 use axum::http::header::CONTENT_TYPE;

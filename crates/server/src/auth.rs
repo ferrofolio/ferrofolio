@@ -7,7 +7,7 @@
 //! knows. It asks with the client's own `Authorization` header: `GET /api/v1/status`
 //! reports `UNLOCKED` exactly when the data is unlocked and the request is
 //! authorised, which without sessions is every request
-//! (`finanze/application/use_cases/get_status.py`).
+//! (`ferrofolio/application/use_cases/get_status.py`).
 
 use std::time::Duration;
 
@@ -52,7 +52,7 @@ pub async fn backend_authorizes(
 
 /// The name of the user whose data the backend has unlocked, or `None` while it
 /// is locked. Without API sessions every request is authorised, so the status
-/// names the user (`finanze/infrastructure/controller/routes/get_status.py`);
+/// names the user (`ferrofolio/infrastructure/controller/routes/get_status.py`);
 /// with them it names none without a backend token, and this answers `None`.
 pub async fn unlocked_username(backend: &Backend) -> Result<Option<String>, BackendError> {
     let status = status(backend, &HeaderMap::new()).await?;

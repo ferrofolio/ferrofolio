@@ -14,7 +14,7 @@
 //! Python unchanged, so Python's guard decides about it as it did before. Clients
 //! therefore never hold a token Python knows.
 //!
-//! A login Python accepts also unlocks the user's database for Rust, read-only, and
+//! A login Python accepts also unlocks the user's database for Rust, and
 //! the logout that ends the sessions closes it again.
 
 use std::collections::HashMap;
@@ -35,10 +35,10 @@ use crate::user_data::{UnlockError, UserDatabase};
 use infra_db::Database;
 use tokio::sync::{OwnedRwLockWriteGuard, RwLock};
 
-/// Whether clients need a session (`finanze/args.py`).
-pub const ENABLED_VARIABLE: &str = "FINANZE_API_SESSION";
-/// How many days a remembered session lasts (`finanze/args.py`).
-pub const REMEMBER_DAYS_VARIABLE: &str = "FINANZE_API_SESSION_REMEMBER_DAYS";
+/// Whether clients need a session (`ferrofolio/args.py`).
+pub const ENABLED_VARIABLE: &str = "FERROFOLIO_API_SESSION";
+/// How many days a remembered session lasts (`ferrofolio/args.py`).
+pub const REMEMBER_DAYS_VARIABLE: &str = "FERROFOLIO_API_SESSION_REMEMBER_DAYS";
 
 /// The wall-clock time remembered sessions expire by.
 pub trait SessionClock: Send + Sync + fmt::Debug {
@@ -91,7 +91,7 @@ impl SessionSettings {
     }
 }
 
-/// `FINANZE_API_SESSION`: on unless it is `0`, `false`, `no` or `off`, in any case
+/// `FERROFOLIO_API_SESSION`: on unless it is `0`, `false`, `no` or `off`, in any case
 /// and with whitespace around. Python reads a value that is not valid Unicode with
 /// escapes, which match none of these words.
 fn sessions_enabled(raw: Option<&OsStr>) -> bool {
@@ -104,7 +104,7 @@ fn sessions_enabled(raw: Option<&OsStr>) -> bool {
     )
 }
 
-/// `FINANZE_API_SESSION_REMEMBER_DAYS`: a positive number of days as `int()` reads
+/// `FERROFOLIO_API_SESSION_REMEMBER_DAYS`: a positive number of days as `int()` reads
 /// it; anything else means that remembered sessions do not expire. Python logs the
 /// warning about an invalid value.
 fn remember_ttl(raw: Option<&OsStr>) -> Option<Duration> {
@@ -175,7 +175,8 @@ struct Session {
     user: Option<String>,
 }
 
-/// A user's database, open read-only while the data is unlocked.
+/// A user's database, open while the data is unlocked; it refuses writes outside
+/// `Database::write`.
 type OpenDatabase = Arc<Mutex<UserDatabase>>;
 
 #[derive(Default)]
@@ -681,8 +682,14 @@ impl LoginBody {
 
 /// A new token: `secrets.token_urlsafe(32)` in Python.
 fn new_token() -> Result<String, SessionError> {
+    token_urlsafe().map_err(SessionError::Random)
+}
+
+/// `secrets.token_urlsafe(32)`: 32 bytes of the operating system's CSPRNG in
+/// URL-safe Base64 without padding, 43 characters.
+pub(crate) fn token_urlsafe() -> Result<String, getrandom::Error> {
     let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes).map_err(SessionError::Random)?;
+    getrandom::fill(&mut bytes)?;
     Ok(base64_url(&bytes))
 }
 

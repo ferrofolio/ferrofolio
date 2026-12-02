@@ -4,7 +4,7 @@
 //!
 //! It is the entry point of the container: it serves the routes that have been
 //! ported to Rust and forwards all others to the Python backend, which it runs as a
-//! child process on the loopback interface (docs/roadmap.md, section 5).
+//! child process on the loopback interface (docs/rust-backend.md).
 
 pub mod app;
 pub mod auth;
@@ -12,6 +12,7 @@ pub mod backend;
 pub mod clock;
 pub mod config;
 pub mod error;
+pub mod file_storage;
 pub mod gateway;
 pub mod proxy;
 pub mod pycompat;
@@ -36,6 +37,7 @@ use crate::config::{Cli, LogLevel};
 use crate::proxy::Backend;
 use crate::sessions::{Credentials, SessionSettings, Sessions, SystemSessionClock};
 use crate::user_data::{DataDir, default_data_dir};
+use infra_market::{Market, MarketSources};
 
 /// Time the server gets to finish open requests on shutdown. Together with
 /// `BACKEND_SHUTDOWN_GRACE` and `RUNTIME_SHUTDOWN_GRACE` it stays below Docker's
@@ -118,7 +120,7 @@ fn bind_without_listening(address: SocketAddr) -> std::io::Result<TcpSocket> {
     Ok(socket)
 }
 
-/// The credentials of Python's automatic login at startup (`finanze/server.py`,
+/// The credentials of Python's automatic login at startup (`ferrofolio/server.py`,
 /// `_init_user`): `USERNAME` and `PASSWORD`, both set and not empty. Python has
 /// logged in with them before it answers, or failed to start.
 fn startup_credentials() -> Option<Credentials> {
@@ -212,10 +214,27 @@ pub async fn run(mut cli: Cli) -> ExitCode {
     };
     let sessions = Sessions::new(SessionSettings::from_env(), Arc::new(SystemSessionClock));
     let mut state = AppState::new(backend, Arc::new(SystemClock), sessions);
+    // The market data stores its rates in the data directory, where Python's warm-up
+    // may just have saved them.
+    state.market = Arc::new(Market::new(
+        &infra_http::Client::new(infra_http::ClientConfig::default()),
+        &MarketSources::from_env(),
+        Some(data_dir.as_path()),
+        state.time_zone.clone(),
+    ));
     state.data_dir = Some(DataDir::new(data_dir));
-    if let Some(credentials) = startup_credentials() {
+    let credentials = startup_credentials();
+    let logged_in = credentials.is_some();
+    if let Some(credentials) = credentials {
         gateway::unlock_at_startup(&state, credentials).await;
     }
+    // Python refreshes the exchange rates before it serves; Rust serves meanwhile.
+    tokio::spawn(routes::market::warm_up(
+        Arc::clone(&state.market),
+        state.sessions.clone(),
+        logged_in,
+        state.clock.today(),
+    ));
     let app = router(state).into_make_service_with_connect_info::<SocketAddr>();
 
     let (stop_server, server_stopped) = oneshot::channel::<()>();
