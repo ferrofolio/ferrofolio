@@ -2,8 +2,8 @@
 """The settings: GET /api/v1/settings.
 
 The settings database holds one row per section, each showing another way a stored
-section is read: valid, partial, invalid, unreadable or in the shape of an older
-version, with timestamps in several forms. The route cases select sections with
+section is read: valid, partial, invalid or unreadable, with
+timestamps in several forms. The route cases select sections with
 `key`, so that each selection shows how its rows decide the answer and its
 lastUpdate. `functions` records the section mapper and the timestamp parsing for
 many more stored values than one row per section allows.
@@ -14,7 +14,6 @@ import json
 from dataclasses import asdict
 
 from infrastructure.config import base_config
-from infrastructure.config.file_legacy_config_source import FileLegacyConfigSource
 from infrastructure.controller.routes.get_settings import get_settings
 from infrastructure.repository.settings.queries import SettingsQueries
 from infrastructure.repository.settings.settings_mapper import (
@@ -34,42 +33,6 @@ PATH = "/api/v1/settings"
 # Python answers with the time it started when no stored section has a timestamp
 # (BASE_CONFIG.lastUpdate). The recording fixes it; the Rust test sets the same.
 DEFAULT_LAST_UPDATE = "2026-01-02T03:04:05.678901+01:00"
-
-EXPORT = {
-    "sheets": {
-        "globals": {
-            "spreadsheetId": "sheet-global",
-            "datetimeFormat": "%d/%m/%Y %H:%M:%S",
-            "dateFormat": None,
-        },
-        "position": [
-            {
-                "range": "Positions!A1",
-                "data": ["accounts", "stocks"],
-                "filters": [
-                    {"field": "type", "values": "STOCK"},
-                    {"field": "entity", "values": ["MyInvestor", "Trade Republic"]},
-                ],
-                "template": {
-                    "id": "template-1",
-                    "params": {
-                        "z": 1,
-                        "a": [1.5, "text", None, True],
-                        "ü": {"n": 1e16},
-                    },
-                },
-                "lastUpdate": True,
-            }
-        ],
-        "contributions": [
-            {"range": "Contributions!A1", "spreadsheetId": "other", "data": []}
-        ],
-        "transactions": [],
-        "historic": [
-            {"range": "Historic!B2", "data": ["historic"], "datetimeFormat": "%Y"}
-        ],
-    }
-}
 
 # key, stored value (a section as Python writes it, or the raw text), updated_at.
 ROWS = [
@@ -92,12 +55,18 @@ ROWS = [
         # A local time in the gap of the change to summer time.
         "2026-03-29 02:30:00",
     ),
-    # The same instant as the timestamp of general.
-    ("export", json.dumps(EXPORT), "2026-03-01T09:00:00Z"),
+    # A key that is no section; its row is ignored, also its timestamp.
+    (
+        "bogus",
+        json.dumps({"a": [1.5, "text", None, True], "ü": {"n": 1e16}}),
+        "2026-12-01T09:00:00Z",
+    ),
+    # Invalid; the unknown field is ignored. The same instant as the timestamp of
+    # general.
     (
         "importing",
-        json.dumps({"sheets": {"position": "Positions!A1"}, "ai": {"providers": []}}),
-        "2026-06-01T12:00:00.5+02:00",
+        json.dumps({"unknown": {"position": "Positions!A1"}, "ai": {"providers": "x"}}),
+        "2026-03-01T11:00:00.000+02:00",
     ),
     # Not JSON; a timestamp SQLite stores as an integer, which is ignored.
     ("assets", '{"crypto": {"stablecoins": ["USDT"]},', 20260101),
@@ -107,9 +76,7 @@ ROWS = [
             {
                 "external": {
                     "enabled": True,
-                    "provider": " openai ",
-                    "model": "gpt-5",
-                    "upstreamProvider": None,
+                    "providers": [{"provider": " openai ", "model": "gpt-5"}],
                     "minConfidence": "80",
                     "examples": {"origins": ["RULE"]},
                 }
@@ -131,9 +98,7 @@ SETTINGS = Scenario("settings", fill, {"settings": ()})
 
 def register(app, client):
     base_config.BASE_CONFIG.lastUpdate = DEFAULT_LAST_UPDATE
-    get_settings_uc = GetSettingsImpl(
-        SettingsRepository(client, FileLegacyConfigSource())
-    )
+    get_settings_uc = GetSettingsImpl(SettingsRepository(client))
 
     @app.route(PATH, methods=["GET"])
     async def settings_route():
@@ -150,11 +115,10 @@ def cases():
         get("every section", "settings"),
         get("partial section with an unknown field", "settings", "key=general"),
         get("local time in a gap", "settings", "key=data"),
-        get("full export", "settings", "key=export"),
-        get("same instant, first row wins", "settings", "key=general&key=export"),
+        get("same instant, first row wins", "settings", "key=general&key=importing"),
         get("invalid section, timestamp counts", "settings", "key=importing"),
         get("unreadable section, integer timestamp", "settings", "key=assets"),
-        get("section of an older version", "settings", "key=labeling"),
+        get("section with coerced values", "settings", "key=labeling"),
         get("no row", "settings", "key=ai"),
         get("no usable timestamp", "settings", "key=assets&key=labeling&key=ai"),
         get("order of keys", "settings", "key=ai&key=data&key=general"),
@@ -254,50 +218,8 @@ SECTIONS = (
         ("data", '{"autoRefresh": {"entities": {"id": "a"}}}'),
         ("data", '{"autoRefresh": null}'),
         ("data", '{"autoRefresh": []}'),
-        ("export", "{}"),
-        ("export", '{"sheets": null}'),
-        ("export", '{"sheets": {}}'),
-        ("export", json.dumps(EXPORT)),
-        ("export", '{"sheets": {"globals": {}}}'),
-        ("export", '{"sheets": {"globals": {"spreadsheetId": "s", "dateFormat": 5}}}'),
-        ("export", '{"sheets": {"position": [{"data": ["a"]}]}}'),
-        ("export", '{"sheets": {"position": "A"}}'),
-        ("export", '{"sheets": {"transactions": null}}'),
-        ("export", '{"sheets": {"position": [{"range": "A", "data": "accounts"}]}}'),
-        (
-            "export",
-            '{"sheets": {"position": [{"range": "A", '
-            '"filters": [{"field": "f", "values": 5}]}]}}',
-        ),
-        (
-            "export",
-            '{"sheets": {"position": [{"range": "A", '
-            '"filters": [{"field": "f", "values": ["a", 1]}]}]}}',
-        ),
-        (
-            "export",
-            '{"sheets": {"historic": [{"range": "A", "filters": [], "lastUpdate": "yes"}]}}',
-        ),
-        ("export", '{"sheets": {"historic": [{"range": "A", "lastUpdate": 2}]}}'),
-        (
-            "export",
-            '{"sheets": {"position": [{"range": "A", '
-            '"template": {"id": "t", "params": []}}]}}',
-        ),
-        (
-            "export",
-            '{"sheets": {"position": [{"range": "A", "template": {"id": "t", '
-            '"params": {"b": 1, "a": {"d": [1, 2.50, -0.0, 1e300, '
-            '12345678901234567890123, "\\u00fc"]}}}}]}}',
-        ),
         ("importing", "{}"),
-        (
-            "importing",
-            '{"sheets": {"position": null, "transactions": [{"range": "T", '
-            '"data": "transactions", "template": {"id": "x", "params": null}}]}}',
-        ),
-        ("importing", '{"sheets": {"position": [{"range": "P"}]}}'),
-        ("importing", '{"sheets": {"position": [{"range": "P", "data": ["x"]}]}}'),
+        ("importing", '{"unknown": 5, "ai": {"instructions": "x"}}'),
         (
             "importing",
             '{"ai": {"providers": [{"provider": "anthropic", "model": "claude"}], '
@@ -367,16 +289,6 @@ SECTIONS = (
     + [
         ("labeling", "{}"),
         ("labeling", '{"external": {}}'),
-        ("labeling", '{"external": {"provider": "openai", "model": "gpt"}}'),
-        (
-            "labeling",
-            '{"external": {"provider": "openrouter", "model": "m", "upstreamProvider": " groq "}}',
-        ),
-        ("labeling", '{"external": {"provider": "openai"}}'),
-        ("labeling", '{"external": {"provider": "", "model": "m"}}'),
-        ("labeling", '{"external": {"provider": 0, "model": "m"}}'),
-        ("labeling", '{"external": {"provider": 5, "model": "m"}}'),
-        ("labeling", '{"external": {"provider": [1], "model": {"a": 1}}}'),
         (
             "labeling",
             '{"external": {"provider": "x", "model": "y", '
@@ -632,7 +544,7 @@ def _timestamp(value):
 
 
 def _last_update(values):
-    repository = SettingsRepository(None, FileLegacyConfigSource())
+    repository = SettingsRepository(None)
     rows = {f"row{index}": ("{}", value) for index, value in enumerate(values)}
     try:
         return {"stored": values, "last_update": repository._last_update_value(rows)}

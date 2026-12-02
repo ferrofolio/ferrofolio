@@ -21,7 +21,7 @@ from uuid import UUID
 
 # The generator imports this slice before the harness, which sets up the path for
 # the backend, so set it up here as well.
-sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "finanze"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3] / "ferrofolio"))
 
 import application.use_cases.get_contributions as get_contributions_module  # noqa: E402
 from application.use_cases.get_contributions import (
@@ -95,7 +95,7 @@ def _contribution(
     target_type=ContributionTargetType.FUND,
     target_subtype=None,
     alias=None,
-    target_name=None,
+    target_name="",
     amount="100.005",
     entity_account_id=None,
 ):
@@ -103,7 +103,8 @@ def _contribution(
         id=UUID(f"c1000000-0000-4000-8000-{index:012d}"),
         alias=alias,
         target=f"target-{index}",
-        target_name=target_name or f"Target {index}",
+        # An empty `target_name` takes a default name; `None` stays missing.
+        target_name=f"Target {index}" if target_name == "" else target_name,
         target_type=target_type,
         target_subtype=target_subtype,
         amount=Dezimal(amount),
@@ -159,6 +160,14 @@ WRITTEN = [
                 amount="12345678901234.56789",
             ),
             _contribution(8, E1, ContributionFrequency.SEMIANNUAL, date(1, 1, 1)),
+            # Without a target name, as a manual contribution may be saved.
+            _contribution(
+                13,
+                E1,
+                ContributionFrequency.MONTHLY,
+                date(2026, 3, 5),
+                target_name=None,
+            ),
         ],
     ),
     (
@@ -181,7 +190,7 @@ WRITTEN = [
     ),
     (
         E4,
-        DataSource.SHEETS,
+        DataSource.MANUAL,
         [_contribution(11, E4, ContributionFrequency.YEARLY, date(2024, 2, 29))],
     ),
     (
@@ -319,6 +328,47 @@ def cases():
         get("a query is ignored", "contributions", query="stats=true"),
         get("one entity", "contributions", query=f"entity={E1}"),
         get("two entities", "contributions", query=f"entity={E2}&entity={E3}"),
+        # pydantic reads each id to a UUID and the repository binds str(UUID), so
+        # every spelling pydantic reads finds the stored, canonical id.
+        get("an id in upper case", "contributions", query=f"entity={str(E1).upper()}"),
+        get("an id in braces", "contributions", query=f"entity=%7B{E1}%7D"),
+        get(
+            "an id in braces and upper case",
+            "contributions",
+            query=f"entity=%7B{str(E1).upper()}%7D",
+        ),
+        get("an id as a URN", "contributions", query=f"entity=urn:uuid:{E1}"),
+        get(
+            "an id without hyphens",
+            "contributions",
+            query=f"entity={str(E1).replace('-', '')}",
+        ),
+        get(
+            "two entities in different spellings",
+            "contributions",
+            query=f"entity={str(E2).upper()}&entity=%7B{E3}%7D",
+        ),
+        get(
+            "an entity id uuid.UUID reads but pydantic rejects",
+            "contributions",
+            query=f"entity=+{E1}",
+            compare="forwarded",
+            passed_on=True,
+        ),
+        get(
+            "an entity id as an upper-case URN",
+            "contributions",
+            query=f"entity=URN:UUID:{E1}",
+            compare="forwarded",
+            passed_on=True,
+        ),
+        get(
+            "an empty entity id",
+            "contributions",
+            query="entity=",
+            compare="forwarded",
+            passed_on=True,
+        ),
         get(
             "an entity id Python rejects",
             "contributions",

@@ -1,0 +1,15 @@
+{
+  "generated_by": "tests/parity/generate_db_route_fixtures.py",
+  "time_zone": "CET-1CEST,M3.5.0,M10.5.0/3",
+  "context": {"upstream": {"/ecb/service/data/FM/M.U2.EUR.RT.MM.EURIBOR1YD_.HSTA?detail=dataonly&format=jsondata&lastNObservations=14": {"status": 200, "text": "{\"header\": {\"id\": \"x\"}, \"dataSets\": [{\"action\": \"Replace\", \"series\": {\"0:0:0:0:0:0:0\": {\"observations\": {\"0\": [2.469], \"1\": [2.513], \"2\": [], \"3\": [2.6], \"4\": [2.172, 0, null], \"9\": [9.9]}}}}], \"structure\": {\"dimensions\": {\"observation\": [{\"id\": \"TIME_PERIOD\", \"values\": [{\"id\": \"2026-06\", \"name\": \"2026-06\"}, {\"id\": \"2026-07\", \"name\": \"2026-07\"}, {\"id\": \"2026-08\", \"name\": \"2026-08\"}, {\"id\": \"2026-09\", \"name\": \"2026-09\"}, {\"id\": \"2026-10\", \"name\": \"2026-10\"}]}]}}}"}}},
+  "functions": {},
+  "cases": [
+    {"compare": "full", "database": "empty", "method": "GET", "name": "the last observations", "path": "/api/v1/rates/euribor", "response": {"body": {"rates": [{"period": "2026-10", "rate": 2.172}, {"period": "2026-09", "rate": 2.6}, {"period": "2026-07", "rate": 2.513}, {"period": "2026-06", "rate": 2.469}]}, "status": 200}},
+    {"compare": "full", "database": "empty", "method": "GET", "name": "again, from the cache", "path": "/api/v1/rates/euribor", "response": {"body": {"rates": [{"period": "2026-10", "rate": 2.172}, {"period": "2026-09", "rate": 2.6}, {"period": "2026-07", "rate": 2.513}, {"period": "2026-06", "rate": 2.469}]}, "status": 200}},
+    {"compare": "full", "database": "empty", "method": "GET", "name": "a query is ignored", "path": "/api/v1/rates/euribor", "query": "months=3", "response": {"body": {"rates": [{"period": "2026-10", "rate": 2.172}, {"period": "2026-09", "rate": 2.6}, {"period": "2026-07", "rate": 2.513}, {"period": "2026-06", "rate": 2.469}]}, "status": 200}},
+    {"compare": "forwarded", "database": "empty", "method": "GET", "name": "no session while unlocked", "path": "/api/v1/rates/euribor", "response": {"body": {"code": "NOT_LOGGED", "message": "Session required"}, "status": 401}, "session": "none"},
+    {"compare": "forwarded", "database": "empty", "method": "GET", "name": "unknown session while unlocked", "path": "/api/v1/rates/euribor", "response": {"body": {"code": "NOT_LOGGED", "message": "Session required"}, "status": 401}, "session": "unknown"},
+    {"compare": "forwarded", "database": "empty", "method": "GET", "name": "unknown session while locked", "path": "/api/v1/rates/euribor", "response": {"body": {"rates": [{"period": "2026-10", "rate": 2.172}, {"period": "2026-09", "rate": 2.6}, {"period": "2026-07", "rate": 2.513}, {"period": "2026-06", "rate": 2.469}]}, "status": 200}, "session": "unknown", "unlocked": false},
+    {"compare": "forwarded", "database": "empty", "method": "GET", "name": "no session while locked", "path": "/api/v1/rates/euribor", "response": {"body": {"rates": [{"period": "2026-10", "rate": 2.172}, {"period": "2026-09", "rate": 2.6}, {"period": "2026-07", "rate": 2.513}, {"period": "2026-06", "rate": 2.469}]}, "status": 200}, "session": "none", "unlocked": false}
+  ]
+}

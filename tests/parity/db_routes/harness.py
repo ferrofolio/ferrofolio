@@ -17,6 +17,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -38,7 +39,7 @@ time.tzset()
 logging.disable(logging.WARNING)
 
 ROOT = Path(__file__).resolve().parents[3]
-sys.path.insert(0, str(ROOT / "finanze"))
+sys.path.insert(0, str(ROOT / "ferrofolio"))
 
 from application.use_cases.authorize_api_access import (  # noqa: E402
     AuthorizeApiAccessImpl,
@@ -100,6 +101,9 @@ class Slice:
     cases: Callable[[], list[dict]] = list
     context: dict = field(default_factory=dict)
     functions: Callable[[], dict] = dict
+    # The routes write: each case runs against a fresh copy of its database, and
+    # the fixtures record what the request changed in it (see `changes`).
+    writes: bool = False
 
 
 EMPTY = Scenario("empty")
@@ -117,6 +121,9 @@ def case(
     compare="full",
     deviation=None,
     passed_on=False,
+    body=None,
+    raw_body=None,
+    content_type=None,
 ):
     """A request against a scenario's database and how Rust's answer is compared.
 
@@ -153,6 +160,12 @@ def case(
     }
     if query is not None:
         entry["query"] = query
+    if body is not None:
+        entry["body"] = body
+    if raw_body is not None:
+        entry["raw_body"] = raw_body
+    if content_type is not None:
+        entry["content_type"] = content_type
     if session != "valid":
         entry["session"] = session
     if not unlocked:
@@ -255,6 +268,158 @@ def _dump_or_none(path: Path, scenario: Scenario) -> Optional[dict]:
         return None
 
 
+# Placeholders in the path or body of a case, resolved against the database the
+# case runs on, for ids the migrations generate anew in every database: the label
+# with a key, and the rule that gives the label with a key.
+_PLACEHOLDER = re.compile(r"<<(label|rule-of):([a-z_]+)>>")
+
+
+def _resolve(value, connection):
+    if isinstance(value, str):
+
+        def lookup(match):
+            kind, key = match.groups()
+            if kind == "label":
+                sql = "SELECT id FROM labels WHERE key = ?"
+            else:
+                sql = (
+                    "SELECT rl.rule_id FROM labeling_rule_labels rl "
+                    "JOIN labels l ON l.id = rl.label_id WHERE l.key = ?"
+                )
+            row = connection.execute(sql, (key,)).fetchone()
+            if row is None:
+                raise SystemExit(f"no {kind} for {key}")
+            return row[0]
+
+        return _PLACEHOLDER.sub(lookup, value)
+    if isinstance(value, list):
+        return [_resolve(item, connection) for item in value]
+    if isinstance(value, dict):
+        return {key: _resolve(item, connection) for key, item in value.items()}
+    return value
+
+
+def snapshot(connection) -> dict[str, list[dict]]:
+    """Every row of every table, each as a dict of its columns."""
+    names = [
+        row[0]
+        for row in connection.execute(
+            "SELECT name FROM sqlite_master WHERE type = ? ORDER BY name", ("table",)
+        )
+        if not row[0].startswith("sqlite_")
+    ]
+    tables = {}
+    for name in names:
+        identifier = '"' + name.replace('"', '""') + '"'
+        cursor = connection.execute(f"SELECT * FROM {identifier}")
+        columns = [description[0] for description in cursor.description]
+        tables[name] = [
+            {column: _value(value) for column, value in zip(columns, row)}
+            for row in cursor.fetchall()
+        ]
+    return tables
+
+
+UUID_TEXT = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+# `secrets.token_urlsafe(32)`, the tokens of the MCP server: never recorded in clear.
+TOKEN_TEXT = re.compile(r"[A-Za-z0-9_-]{43}")
+AWARE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{6})?[+-]\d{2}:\d{2}")
+# The refs of the manual investments' transactions, `manual-{uuid4().hex}` and
+# `manual-settlement-{uuid4().hex}`.
+MANUAL_REF = re.compile(r"(manual-(?:settlement-)?)[0-9a-f]{32}")
+
+
+def _strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
+    elif isinstance(value, dict):
+        for key in sorted(value):
+            yield from _strings(value[key])
+
+
+def _replace(value, mapping):
+    if isinstance(value, str):
+        return mapping.get(value, value)
+    if isinstance(value, list):
+        return [_replace(item, mapping) for item in value]
+    if isinstance(value, dict):
+        return {key: _replace(item, mapping) for key, item in value.items()}
+    return value
+
+
+def changes(before: dict, after: dict, body) -> tuple[dict, object]:
+    """What a request changed, per table: the rows it added and removed, and the
+    response body, with what differs between runs replaced. An id that is not in
+    the database before is `<id:N>`, numbered by its first appearance in the body
+    (keys sorted) or `<id:?>` if the body does not name it; a new token is
+    `<token:N>` or `<token:?>` the same way, so that no generated token is recorded
+    in clear; an aware time, as `isoformat()` writes it, that is not in the
+    database before is `<now>`, and the hex part of a new manual transaction's ref
+    `<hex>`. The Rust test normalises its own results the same
+    way (crates/server/tests/common/writes.rs)."""
+    known = {text for rows in before.values() for row in rows for text in _strings(row)}
+    ids = {}
+    tokens = 0
+    for text in _strings(body):
+        if text in known or text in ids:
+            continue
+        if UUID_TEXT.fullmatch(text):
+            ids[text] = f"<id:{len(ids) - tokens + 1}>"
+        elif TOKEN_TEXT.fullmatch(text):
+            tokens += 1
+            ids[text] = f"<token:{tokens}>"
+
+    def normalise(text):
+        if text in ids:
+            return ids[text]
+        if text in known:
+            return text
+        if UUID_TEXT.fullmatch(text):
+            return "<id:?>"
+        if TOKEN_TEXT.fullmatch(text):
+            return "<token:?>"
+        if AWARE_TIME.fullmatch(text):
+            return "<now>"
+        ref = MANUAL_REF.fullmatch(text)
+        if ref:
+            return f"{ref.group(1)}<hex>"
+        return text
+
+    changed = {}
+    for table in sorted(set(before) | set(after)):
+        old = [json.dumps(row, sort_keys=True) for row in before.get(table, [])]
+        new = [json.dumps(row, sort_keys=True) for row in after.get(table, [])]
+        removed = list(old)
+        added = []
+        for row in new:
+            if row in removed:
+                removed.remove(row)
+            else:
+                added.append(row)
+        if not added and not removed:
+            continue
+        added_rows = [
+            {
+                column: normalise(value) if isinstance(value, str) else value
+                for column, value in json.loads(row).items()
+            }
+            for row in added
+        ]
+        changed[table] = {
+            "added": sorted(
+                added_rows, key=lambda row: json.dumps(row, sort_keys=True)
+            ),
+            "removed": sorted(
+                (json.loads(row) for row in removed),
+                key=lambda row: json.dumps(row, sort_keys=True),
+            ),
+        }
+    return changed, _replace(body, ids)
+
+
 class DataState:
     """What the session guard asks the datasource: whether the data is unlocked."""
 
@@ -277,7 +442,14 @@ async def _send(http, entry, token):
     path = entry["path"]
     if "query" in entry:
         path = f"{path}?{entry['query']}"
-    response = await http.open(path, method=entry["method"], headers=headers)
+    options = {}
+    if "body" in entry:
+        options["json"] = entry["body"]
+    elif "raw_body" in entry:
+        options["data"] = entry["raw_body"].encode("utf-8")
+    if "content_type" in entry:
+        headers["Content-Type"] = entry["content_type"]
+    response = await http.open(path, method=entry["method"], headers=headers, **options)
     data = await response.get_data()
     try:
         body = json.loads(data, parse_constant=_reject_constant)
@@ -310,17 +482,34 @@ async def record(slice_: Slice, directory: Path) -> dict:
         http = app.test_client()
         connections = {}
         try:
-            for entry in cases:
+            for number, entry in enumerate(cases):
                 database = entry["database"]
                 if database not in known:
                     raise SystemExit(f"{entry['name']}: unknown database {database}")
-                if database not in connections:
+                if slice_.writes:
+                    # A fresh copy for every case, closed after it.
+                    for connection in connections.values():
+                        connection.close()
+                    connections = {}
+                    copy = Path(scratch) / f"{database}-{number}.db"
+                    shutil.copyfile(directory / f"{database}.db", copy)
+                    connections[database] = open_database(copy)
+                elif database not in connections:
                     copy = Path(scratch) / f"{database}.db"
                     shutil.copyfile(directory / f"{database}.db", copy)
                     connections[database] = open_database(copy)
+                connection = connections[database]
+                for key in ("path", "body"):
+                    if key in entry:
+                        entry[key] = _resolve(entry[key], connection)
                 state.unlocked = entry.get("unlocked", True)
-                client.set_connection(connections[database] if state.unlocked else None)
+                client.set_connection(connection if state.unlocked else None)
+                before = snapshot(connection) if slice_.writes else None
                 entry["response"], raw = await _send(http, entry, token)
+                if slice_.writes:
+                    entry["changes"], entry["response"]["body"] = changes(
+                        before, snapshot(connection), entry["response"]["body"]
+                    )
                 if entry["compare"] == "status_code" and "code" not in (
                     entry["response"]["body"] or {}
                 ):

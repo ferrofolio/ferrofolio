@@ -23,7 +23,7 @@ from infrastructure.repository.labeling.label_repository import LabelRepository
 from db_routes.harness import EMPTY, Scenario, Slice, case
 
 PATH = "/api/v1/labels"
-ENTITY = "e0000000-0000-0000-0000-000000000001"
+ENTITY = "e0000000-0000-0000-0000-000000000003"
 CREATED = "2026-02-01T10:00:00+01:00"
 
 # id as stored, key, name, category, subcategory, created_at.

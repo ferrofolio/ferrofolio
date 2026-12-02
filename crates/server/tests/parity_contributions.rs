@@ -79,7 +79,7 @@ fn next_dates_are_computed_like_python_computes_them() {
             id: "550e8400-e29b-41d4-a716-446655440000".parse().unwrap(),
             alias: None,
             target: "target".to_owned(),
-            target_name: "Target".to_owned(),
+            target_name: Some("Target".to_owned()),
             target_type: ContributionTargetType::Fund,
             target_subtype: None,
             amount: Dezimal::from_python_str("1").unwrap(),

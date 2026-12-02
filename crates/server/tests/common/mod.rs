@@ -13,6 +13,8 @@
 )]
 
 pub mod database;
+pub mod market;
+pub mod writes;
 
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};

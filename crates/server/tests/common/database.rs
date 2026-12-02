@@ -37,7 +37,7 @@ pub const PASSWORD: &str = "parity pass'word ü";
 pub const UNKNOWN_TOKEN: &str = "parity-unknown-session-token";
 /// The token the stand-in for Python issues at a login.
 pub const BACKEND_TOKEN: &str = "parity-backend-token";
-const PROFILE_ID: &str = "0d3e7c1a-5b2f-4c8e-9a1b-2c3d4e5f6a7b";
+pub const PROFILE_ID: &str = "0d3e7c1a-5b2f-4c8e-9a1b-2c3d4e5f6a7b";
 
 /// A fixture file read as JSON.
 pub fn fixture(name: &str) -> Value {
@@ -47,7 +47,7 @@ pub fn fixture(name: &str) -> Value {
 
 /// A temporary directory, removed with everything in it when dropped.
 #[derive(Debug)]
-pub struct TempDirectory(PathBuf);
+pub struct TempDirectory(pub PathBuf);
 
 impl TempDirectory {
     /// Creates a new, empty directory that belongs to this test alone: a name
@@ -277,6 +277,17 @@ pub async fn replay(
     sessions: bool,
     configure: impl Fn(&mut AppState),
 ) -> (usize, Vec<String>) {
+    replay_with(fixtures, sessions, configure, |_, _| {}).await
+}
+
+/// [`replay`] with `prepare` run before each case, given the state of the server
+/// the case goes to, for a route that reads more than the database.
+pub async fn replay_with(
+    fixtures: &Value,
+    sessions: bool,
+    configure: impl Fn(&mut AppState),
+    prepare: impl Fn(&AppState, &Value),
+) -> (usize, Vec<String>) {
     let cases = fixtures["cases"].as_array().unwrap();
     let mut harnesses: HashMap<(String, bool), (Harness, Option<String>)> = HashMap::new();
     let mut failures = Vec::new();
@@ -300,6 +311,7 @@ pub async fn replay(
             harnesses.insert(key.clone(), (harness, token));
         }
         let (harness, token) = &harnesses[&key];
+        prepare(&harness.state, case);
         let sent = request(case, token.as_deref());
         let mut expected_forward = forwarded(&sent);
         // A valid session reaches Python with the backend token of its login.

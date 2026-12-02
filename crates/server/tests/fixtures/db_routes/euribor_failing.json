@@ -1,0 +1,10 @@
+{
+  "generated_by": "tests/parity/generate_db_route_fixtures.py",
+  "time_zone": "CET-1CEST,M3.5.0,M10.5.0/3",
+  "context": {"upstream": {"/ecb/service/data/FM/M.U2.EUR.RT.MM.EURIBOR1YD_.HSTA?detail=dataonly&format=jsondata&lastNObservations=14": {"status": 503, "text": "{\"error\": \"maintenance\"}"}}},
+  "functions": {},
+  "cases": [
+    {"compare": "status_code", "database": "empty", "method": "GET", "name": "the ECB answers with an error", "path": "/api/v1/rates/euribor", "response": {"body": {"code": "UNEXPECTED_ERROR", "message": "Server error '503 Service Unavailable' for url '<upstream>/ecb/service/data/FM/M.U2.EUR.RT.MM.EURIBOR1YD_.HSTA?lastNObservations=14&detail=dataonly&format=jsondata'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503"}, "status": 500}},
+    {"compare": "status_code", "database": "empty", "method": "GET", "name": "an error is not cached", "path": "/api/v1/rates/euribor", "response": {"body": {"code": "UNEXPECTED_ERROR", "message": "Server error '503 Service Unavailable' for url '<upstream>/ecb/service/data/FM/M.U2.EUR.RT.MM.EURIBOR1YD_.HSTA?lastNObservations=14&detail=dataonly&format=jsondata'\nFor more information check: https://developer.mozilla.org/en-US/docs/Web/HTTP/Status/503"}, "status": 500}}
+  ]
+}
