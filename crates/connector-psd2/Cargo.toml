@@ -1,0 +1,33 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "connector-psd2"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+core-app.workspace = true
+core-domain.workspace = true
+http = "1.6.0"
+bytes = "1.12.2"
+indexmap = "2.14.2"
+infra-http.workspace = true
+infra-market.workspace = true
+jiff = "1.0.3"
+# RS256 for Enable Banking's JWT and HMAC-SHA256 for the signed callback state,
+# with the `ring` that rustls already builds (docs/rust-backend.md, "Dependencies").
+ring = "0.17.14"
+serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
+tokio = { version = "1.54.1", features = ["sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread"] }
+infra-http = { workspace = true, features = ["fake-upstream"] }
