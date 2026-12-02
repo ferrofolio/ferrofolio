@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+
+[package]
+name = "infra-market"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+core-app.workspace = true
+core-domain.workspace = true
+http = "1.6.0"
+indexmap = "2.14.2"
+infra-http.workspace = true
+# The time zone database compiled in (`jiff-tzdb`), for the exchanges' zones of
+# Yahoo's prices when the image has no /usr/share/zoneinfo; a system copy still
+# comes first (docs/rust-backend.md, "Dependencies").
+jiff = { version = "1.0.3", features = ["tzdb-bundle-always"] }
+serde = "1.0.229"
+serde_json = { version = "1.0.154", features = ["arbitrary_precision"] }
+tokio = { version = "1.54.1", features = ["rt", "sync", "time"] }
+tracing = "0.1.44"
+
+[dev-dependencies]
+infra-http = { workspace = true, features = ["fake-upstream"] }
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
