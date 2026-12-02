@@ -44,7 +44,7 @@ not affiliated with or endorsed by the Finanze project.
 - 🎯 **Stay on budget.** Set monthly targets for needs, wants and investments and see what is left.
 - 📈 **Plan ahead.** Forecast your net worth and try out savings and retirement scenarios.
 - 📥 **Bring your own data.** Import statements from Excel, CSV or PDF, or let AI read them for you. Export to Excel
-  or Google Sheets.
+  or CSV.
 
 More in the [feature guide](docs/features.md).
 
@@ -57,7 +57,7 @@ More in the [feature guide](docs/features.md).
 
 ## Supported services
 
-✅ implemented · ⚠️ planned · ❌ not available
+✅ implemented · ⚠️ planned or incomplete
 
 So far only European banks connected through open banking have been verified with Ferrofolio. Everything else
 marked ✅ was taken over from Finanze and has not been verified since the fork.
@@ -68,23 +68,9 @@ marked ✅ was taken over from Finanze and has not been verified since the fork.
 |---|---|---|---|
 | **Open banking** via Enable Banking | European banks | ✅ Verified | For banks without their own connector |
 | **Open banking** via GoCardless | EU and UK banks | ✅ | Only with an existing GoCardless account |
-| B100 | Bank | ❌ | Removed, its sign-in depended on a Finanze service |
-| Crescenta | Investment platform | ✅ | |
-| DEGIRO | Broker | ✅ | Sign-in needs a confirmation in the DEGIRO app |
-| Freedom24 | Broker | ✅ | |
-| Grupo Cajamar | Bank | ✅ | |
-| Indexa Capital | Robo-advisor | ✅ | |
-| ING | Bank | ❌ | Its sign-in only worked in the removed desktop app |
-| Interactive Brokers | Broker | ❌ | Its sign-in only worked in the removed desktop app |
-| Mintos | P2P lending | ✅ | Needs the optional Selenium service |
-| MyInvestor | Bank | ❌ | Removed, its sign-in depended on a Finanze service |
-| Scalable Capital | Broker | ⚠️ | New connector |
-| SEGO | Crowdfunding | ❌ | Removed, its sign-in depended on a Finanze service |
+| ING Germany | Securities account | ⚠️ | Planned; ING current accounts work through open banking |
+| Scalable Capital | Broker | ⚠️ | Planned |
 | Trade Republic | Broker | ⚠️ | Cannot sign in on a server yet, a new sign-in is planned |
-| Trading 212 | Broker | ✅ | Beta |
-| Unicaja | Bank | ✅ | Needs the `UNICAJA_ABCK` setting |
-| Urbanitae | Real estate crowdfunding | ❌ | Removed, its sign-in depended on a Finanze service |
-| Wecity | Real estate crowdfunding | ✅ | Sign-in needs a code by SMS |
 
 ### Crypto and more
 
@@ -96,10 +82,11 @@ marked ✅ was taken over from Finanze and has not been verified since the fork.
 | Ethereum | Crypto wallet | ✅ | Including ERC-20 tokens |
 | Gold, silver, platinum, palladium | Precious metals | ✅ | Entered by hand, valued at the market price |
 | Litecoin | Crypto wallet | ✅ | Address or xpub |
-| Polymarket | Prediction market | ✅ | |
 | Tron | Crypto wallet | ✅ | Including TRC-20 tokens |
 | Zerion | Crypto portfolio | ✅ | More crypto assets and DeFi, with a free API key |
 | Transactions of crypto wallets | Crypto wallet | ⚠️ | Wallets show their balance only for now |
+
+Anything else, such as real estate, can be entered by hand.
 
 What each service provides, such as accounts, funds or transactions, is listed in the
 [details](docs/supported-institutions.md).
@@ -125,13 +112,16 @@ server or a NAS.
 To use Ferrofolio from your phone or another computer, to update it, or to back up your data, see the
 [setup guide](docs/self-hosting.md).
 
+Ferrofolio starts with a database of its own and cannot open data from Finanze, see
+[Coming from Finanze](docs/self-hosting.md#coming-from-finanze).
+
 ## Learn more
 
 - [Features](docs/features.md): budgets, labels, AI, import and export, and more
 - [Supported banks, brokers and wallets](docs/supported-institutions.md)
 - [Setup guide](docs/self-hosting.md): other devices, updates, backups and settings
 - [Contributing](.github/CONTRIBUTING.md) and the [developer guide](docs/development.md)
-- [Roadmap](docs/roadmap.md): where the project is heading
+- [Issues](https://github.com/ferrofolio/ferrofolio/issues): where the project is heading
 
 ## License
 
@@ -151,6 +141,3 @@ Ferrofolio is derived from [Finanze](https://github.com/finanze/finanze). See [N
   its [brand usage policy](https://github.com/ggml-org/llama.brand/blob/master/BRAND-USAGE.md) (CC BY-NC 4.0).
 - Trade Republic client is based on project [pytr-org/pytr](https://github.com/pytr-org/pytr), although it has been
   heavily modified, this library has been vital for the entity integration.
-- Selenium reCAPTCHA resolution is based
-  on [sarperavci/GoogleRecaptchaBypass](https://github.com/sarperavci/GoogleRecaptchaBypass/tree/selenium)
-  project, using a slightly modified version of Selenium version.

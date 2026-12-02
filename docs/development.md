@@ -1,24 +1,23 @@
 # Developer guide
 
 How to run Ferrofolio from source, format the code and run the tests. Read [CONTRIBUTING](../.github/CONTRIBUTING.md)
-and [AGENTS.md](../AGENTS.md) for the rules of the project, and the [roadmap](roadmap.md) before work that touches the
-architecture.
+for the rules of the project. Planned and open work is tracked in the
+[GitHub issues](https://github.com/ferrofolio/ferrofolio/issues).
 
 ## Repository layout
 
 | Path | Content |
 |---|---|
-| `finanze/` | Python backend: `domain`, `application` and `infrastructure` layers |
+| `ferrofolio/` | Python backend: `domain`, `application` and `infrastructure` layers |
 | `crates/` | Rust backend, which replaces the Python backend route by route, see [rust-backend.md](rust-backend.md) |
 | `frontend/app/` | React web app |
 | `tests/` | Python unit and integration tests, and the generators of the Rust parity fixtures |
-| `e2e/standard/` | Playwright end-to-end tests against the web app |
 
 ## Requirements
 
-- Python 3.14
+- Python 3.15
 - Rust; `rustup` installs the version pinned in `rust-toolchain.toml`
-- Node 24 and `pnpm` for the frontend
+- Node 26 and `pnpm` 12 for the frontend (`frontend/app/.nvmrc` and the `packageManager` field pin the versions)
 
 ## Setup
 
@@ -40,7 +39,6 @@ architecture.
 
    ```sh
    pip install -r requirements.txt -r requirements-dev.txt -r requirements-lint.txt
-   pip install -r requirements-selenium.txt  # only for Mintos, which needs Selenium for its reCAPTCHA
    pre-commit install
    ```
 
@@ -57,7 +55,7 @@ architecture.
 Start the backend. It stays in the foreground:
 
 ```sh
-python ./finanze --port 7592 --data-dir .storage --log-dir .storage/logs --log-level DEBUG --third-party-log-level DEBUG
+python ./ferrofolio --port 7592 --data-dir .storage --log-dir .storage/logs --log-level DEBUG --third-party-log-level DEBUG
 ```
 
 In a second terminal, start the web app and point it at the backend. It is served at <http://localhost:5173>:
@@ -93,8 +91,8 @@ a `gitleaks:allow` comment at the end of its line with a word on why, written in
 gitleaks:allow` in Python, `// gitleaks:allow` in TypeScript). A file without comments, such as JSON, lists the
 finding's fingerprint in `.gitleaksignore` instead; the log of the job shows it with the finding. The comment only
 covers the line it is on: the scan of the pull request's commits still finds the value in the commit that added it
-without the comment, so the comment goes into that commit (amend it or rebase). The rules that hadolint and actionlint
-skip, and why, are in `.hadolint.yaml` and `.github/actionlint.yaml`.
+without the comment, so the comment goes into that commit (amend it or rebase). The rules that hadolint skips, and
+why, are in `.hadolint.yaml`.
 
 ## Test
 
@@ -104,21 +102,27 @@ cargo test --workspace   # Rust backend
 
 cd frontend/app
 pnpm test                # Frontend
-
-cd e2e/standard
-pnpm test                # End-to-end tests in the browser
 ```
+
+## Database migrations
+
+The schema starts with a single genesis migration, `ferrofolio:0_genesis` in
+`ferrofolio/infrastructure/repository/db/versions/genesis.py`. Ferrofolio does not open databases from Finanze or from
+earlier Ferrofolio builds. A schema change is a new migration named `ferrofolio:<n>_<topic>`, with `n` counting on from
+the genesis, appended in `ferrofolio/infrastructure/repository/db/version_registry.py` and covered by a test. A migration
+is never edited once it is merged. After adding one, regenerate the Rust database fixtures, see
+[Database](rust-backend.md#database) in the Rust backend guide.
 
 ## API capabilities
 
 `GET /api/v1/status` lists in `server.capabilities` the API features the running server offers, next to
 `server.version`. A client checks this list, not the version, to tell whether a server is too old for it. A feature
-that a client may need to detect gets a value in `Capability` (`finanze/domain/status.py`). Values are only added,
+that a client may need to detect gets a value in `Capability` (`ferrofolio/domain/status.py`). Values are only added,
 never renamed or removed, like everything else under `/api/v1`.
 
 | Capability | Listed when |
 |---|---|
-| `apiSessions` | Login and non-guest signup return a bearer token, which the session guard (`finanze/infrastructure/controller/api_session_guard.py`) requires once the data is unlocked, except on the paths and methods it exempts; not listed with `FINANZE_API_SESSION=false` |
+| `apiSessions` | Login and non-guest signup return a bearer token, which the session guard (`ferrofolio/infrastructure/controller/api_session_guard.py`) requires once the data is unlocked, except on the paths and methods it exempts; not listed with `FERROFOLIO_API_SESSION=false` |
 
 ## CI checks
 

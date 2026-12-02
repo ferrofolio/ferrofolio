@@ -2,12 +2,14 @@
 
 Thanks for your interest in contributing to **Ferrofolio**, the self-hosted personal finance and net worth tracker!
 
-Ferrofolio is an independent fork of [Finanze](https://github.com/finanze/finanze). All project communication, code comments, commit messages and documentation are written in English.
+Ferrofolio is an independent fork of [Finanze](https://github.com/finanze/finanze). All project communication, code
+comments, identifiers, commit messages, pull requests and documentation are written in English. Only the locale files
+under `frontend/app/src/i18n/locales` are in other languages.
 
 ## Getting Started
 
-See the [developer guide](../docs/development.md) for complete setup instructions (backend and frontend), and the
-[agent guide](../AGENTS.md) for the rules every change follows.
+See the [developer guide](../docs/development.md) for complete setup instructions (backend and frontend), and
+[rust-backend.md](../docs/rust-backend.md) before you port a route to Rust.
 
 ## Ways to Contribute
 
@@ -15,9 +17,8 @@ See the [developer guide](../docs/development.md) for complete setup instruction
 - **Request features:** Use the [feature request template](ISSUE_TEMPLATE/feature_request.md).
 - **Add connectors:** Add support for new banks, financial entities, crypto exchanges, or blockchain networks.
 - **Improve codebase:** Submit fixes, refactors, and performance improvements via Pull Requests.
-- **Help with the roadmap:** The [roadmap](../docs/roadmap.md) holds the plan, and the issues labelled
-  [`roadmap`](https://github.com/ferrofolio/ferrofolio/issues?q=is%3Aissue+label%3Aroadmap) show what is open in each
-  part of it.
+- **Pick up open work:** Planned and open work is tracked in the
+  [GitHub issues](https://github.com/ferrofolio/ferrofolio/issues).
 
 ---
 
@@ -33,18 +34,51 @@ grant nobody the right to relicense it.
 
 ## Pull Request Guidelines
 
-1. **Branching:** Fork the repository and create a descriptive branch from `develop` (e.g., `feature/super-cool` or `bugfix/sync-error`).
-2. **Code Style & Formatting:**
+1. **Branching:** Fork the repository and create a descriptive branch from `develop` (e.g., `feat/super-cool` or
+   `fix/sync-error`). Keep each pull request to one concern.
+2. **Commits:** Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`,
+   `chore:`, `ci:`, `refactor:`, `test:`, with an optional scope such as `feat(i18n):`). The subject is in the
+   imperative, without a trailing period. Commits and pull request descriptions carry no trailers such as
+   `Co-authored-by` or `Signed-off-by`, and no line crediting a tool.
+3. **Code Style & Formatting:**
    - **Backend:** Run `ruff format` and `ruff check`.
    - **Rust:** Run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
    - **Frontend:** Run `pnpm format` and `pnpm lint`.
    - More on this in the [developer guide](../docs/development.md#format-and-lint).
-3. **Testing:**
-   - Add unit tests or integration tests for new features and infrastructure adapters in `tests/` and `e2e/` if possible.
+4. **Testing:**
+   - Add unit or integration tests in `tests/` (Python), next to the Rust code, or in `frontend/app` for new features
+     and infrastructure adapters.
    - Ensure all tests pass: `pytest` (Python backend), `cargo test --workspace` (Rust backend) and `pnpm test` (frontend).
-   - `scripts/ci-local.sh` runs the CI checks that apply to your change locally in containers, `--all` runs every one (needs Docker or Podman).
-   - More on this in the [developer guide](../docs/development.md#test).
-4. **Submit:** Open the Pull Request against the `develop` branch with a clear title and description of your changes.
+   - Run `scripts/ci-local.sh` before opening a pull request. It runs the CI checks that apply to your change in
+     containers, `--all` runs every one (needs Docker or Podman). If a job fails only because of your local
+     environment, name it in the pull request with the reason.
+   - More on this in the [developer guide](../docs/development.md#ci-checks).
+5. **Submit:** Open the Pull Request against the `develop` branch with a description of what changed and why, and
+   address every review comment by fixing it or explaining why not. A maintainer merges.
+
+## Rules for Every Change
+
+- **Money is never a float.** Use `Dezimal` (`ferrofolio/domain/dezimal.py`, in Rust `core_domain::Dezimal`). Amounts
+  become JSON numbers only when a response is serialised.
+- **Rust code does not panic.** No `unwrap`, `expect`, `panic!` or `unsafe` outside tests.
+- **SQL uses bound parameters.** Never build statements with string formatting.
+- **No secrets in output.** Credentials, tokens, session payloads and IBANs must not appear in logs, error messages,
+  test fixtures or commits.
+- **Connectors are read-only.** No call that could move money or place an order.
+- **Ported routes keep their behaviour,** proven by parity fixtures recorded from the Python route, see
+  [rust-backend.md](../docs/rust-backend.md).
+- **The API stays compatible.** Changes under `/api/v1` are additive.
+- **Merged migrations are immutable.** Never edit a migration once it is merged; add a new
+  `ferrofolio:<n>_<topic>` migration with a test instead, see the
+  [developer guide](../docs/development.md#database-migrations).
+- **Tests are not weakened.** Do not delete tests or loosen assertions to make a change pass.
+- **Layers are respected.** `domain` and `application` do not import from `infrastructure`.
+- **User-facing text goes through i18n.** A new key is added to every locale file.
+- **New dependencies need a reason,** stated in the pull request. No new requests to services under `finanze.me`.
+
+Changes to authentication, sessions, CORS, cryptography and the backup format, database migrations, money arithmetic
+and rounding, the handling of bank or broker credentials, or licensing and attributions need a maintainer's decision.
+Point them out in the pull request.
 
 ---
 

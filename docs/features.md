@@ -16,7 +16,7 @@ A tour of what Ferrofolio does. Which banks, brokers and wallets it connects to 
 
 ## Your whole net worth
 
-Ferrofolio fetches your positions from banks, brokers, crowdfunding platforms, crypto exchanges and wallets, or you
+Ferrofolio fetches your positions from banks, brokers, crypto exchanges and wallets, or you
 enter and import them yourself. It supports accounts, cards, stocks, ETFs, funds, deposits, loans and mortgages,
 bonds, crypto, real estate, crowdfunding and commodities, in any currency: exchange rates are fetched automatically.
 
@@ -77,16 +77,12 @@ Gold, silver, platinum and palladium are entered by hand and valued at the curre
 - **Files.** Export to CSV, TSV and Excel. Import from CSV, TSV, Excel (XLS and XLSX), HTML tables and text-based
   PDFs. Columns are detected automatically, or mapped by hand or with a saved template, with a preview before saving.
 - **AI import.** An [AI provider](#ai-providers) extracts positions and transactions without a template from the
-  formats above, from plain text and from images (PNG, JPEG, WebP, GIF, plus HEIC on mobile), including scanned PDFs.
+  formats above, from plain text and from images (PNG, JPEG, WebP, GIF), including scanned PDFs.
   You can add instructions and fallback providers. Images and scanned PDFs need a model that can read images.
   Results are previewed before saving.
-- **Google Sheets.** Export and import by connecting a Google account under **Integrations > Providers**. Imported
-  spreadsheet data is its own source, so each import replaces the previous Google Sheets data without touching data
-  from your banks or entered by hand. Google only accepts certain server addresses, see
-  [Public address](self-hosting.md#public-address).
 
 Templates define the structure of the tables, the formatting of the data, filters and more. They are optional for
-file imports and define Google Sheets imports.
+file imports.
 
 <p align="center"><img src="../resources/exporttemplates.png" alt="Export and import templates" width="80%" /></p>
 
