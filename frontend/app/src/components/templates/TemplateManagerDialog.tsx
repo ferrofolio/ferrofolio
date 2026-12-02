@@ -1854,14 +1854,14 @@ export function TemplateManagerDialog({
                     : "border-border/60 bg-muted/30",
                   dragIndex === index
                     ? cn(
-                        "outline outline-2 outline-primary/60 bg-primary/10 scale-[1.015]",
+                        "outline-solid outline-2 outline-primary/60 bg-primary/10 scale-[1.015]",
                         isTouchDragging
                           ? "shadow-none"
                           : "shadow-md shadow-primary/10",
                       )
                     : undefined,
                   isDragTarget
-                    ? "outline outline-2 outline-primary/50"
+                    ? "outline-solid outline-2 outline-primary/50"
                     : undefined,
                 )}
                 layout
@@ -1878,7 +1878,7 @@ export function TemplateManagerDialog({
                 onDrop={() => handleFieldDrop(index)}
               >
                 {isDragTarget ? (
-                  <span className="pointer-events-none absolute inset-x-4 -top-1 h-1 rounded-full bg-gradient-to-r from-primary/60 via-primary to-primary/60 opacity-95" />
+                  <span className="pointer-events-none absolute inset-x-4 -top-1 h-1 rounded-full bg-linear-to-r from-primary/60 via-primary to-primary/60 opacity-95" />
                 ) : null}
                 <div className="flex flex-1 flex-col gap-2">
                   <div className="flex items-start justify-between gap-2">
@@ -2242,7 +2242,7 @@ export function TemplateManagerDialog({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 z-[10010] flex items-center justify-center bg-black/60 p-2 sm:p-6"
+            className="fixed inset-0 z-10010 flex items-center justify-center bg-black/60 p-2 sm:p-6"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}

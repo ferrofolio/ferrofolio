@@ -151,7 +151,7 @@ export function TransactionLabelsDialog({
           <div className="-mx-4 border-y border-border bg-muted/40 px-4 py-3 sm:mx-0 sm:rounded-md sm:border sm:px-3">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0 flex-1">
-                <div className="break-words text-sm font-medium text-foreground">
+                <div className="wrap-break-word text-sm font-medium text-foreground">
                   {tx.name}
                 </div>
                 <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">

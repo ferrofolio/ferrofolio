@@ -274,7 +274,7 @@ export function BudgetPerformance({
                                             {t.cashflow.budget.savingsMovements}
                                           </dt>
                                           <dd
-                                            className="min-w-0 break-words text-right font-medium tabular-nums"
+                                            className="min-w-0 wrap-break-word text-right font-medium tabular-nums"
                                             data-testid="budget-invested-savings"
                                           >
                                             <Sensitive>
@@ -297,7 +297,7 @@ export function BudgetPerformance({
                                             }
                                           </dt>
                                           <dd
-                                            className="min-w-0 break-words text-right font-medium tabular-nums"
+                                            className="min-w-0 wrap-break-word text-right font-medium tabular-nums"
                                             data-testid="budget-invested-transactions"
                                           >
                                             <Sensitive>
@@ -338,7 +338,7 @@ export function BudgetPerformance({
                                       {"/ "}
                                       <button
                                         type="button"
-                                        className="rounded-sm underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                        className="rounded-sm underline-offset-2 hover:text-foreground hover:underline focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                                         onClick={() =>
                                           onTargetClick(targetSection)
                                         }
@@ -388,7 +388,7 @@ export function BudgetPerformance({
                               <div className="text-xs text-muted-foreground">
                                 {t.cashflow.budget.actual}
                               </div>
-                              <div className="break-words text-base font-semibold tabular-nums">
+                              <div className="wrap-break-word text-base font-semibold tabular-nums">
                                 <Sensitive>
                                   {comparison.actual !== null
                                     ? money(comparison.actual)
@@ -403,7 +403,7 @@ export function BudgetPerformance({
                                 </div>
                                 <div
                                   className={cn(
-                                    "break-words text-base font-medium tabular-nums",
+                                    "wrap-break-word text-base font-medium tabular-nums",
                                     !privateMode &&
                                       overSpent &&
                                       "text-red-600 dark:text-red-400",
@@ -562,7 +562,7 @@ export function BudgetPerformance({
                                       )}
                                     </div>
                                     <div className="flex min-w-0 flex-wrap items-center justify-end gap-x-3 gap-y-0.5 text-xs tabular-nums">
-                                      <span className="break-words text-muted-foreground">
+                                      <span className="wrap-break-word text-muted-foreground">
                                         <Sensitive>
                                           {comparison.actual !== null
                                             ? money(comparison.actual)

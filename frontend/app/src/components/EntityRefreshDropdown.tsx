@@ -67,8 +67,7 @@ export function EntityRefreshDropdown({
   const financialEntities = connectedEntities.filter(
     entity =>
       entity.type === EntityType.FINANCIAL_INSTITUTION ||
-      entity.type === EntityType.CRYPTO_EXCHANGE ||
-      entity.type === EntityType.MARKET_FORECAST_PLATFORM,
+      entity.type === EntityType.CRYPTO_EXCHANGE,
   )
   // Only include crypto entities that have connected wallets
   const cryptoEntities = connectedEntities.filter(
@@ -330,7 +329,7 @@ export function EntityRefreshDropdown({
                         src={entityImages[entity.id]}
                         alt={entity.name}
                         fallbackSrc="entities/entity_placeholder.png"
-                        className="h-5 w-5 flex-shrink-0 overflow-hidden rounded flex items-center justify-center"
+                        className="h-5 w-5 shrink-0 overflow-hidden rounded flex items-center justify-center"
                         imgClassName="h-full w-full object-contain"
                         lightBgClassName="bg-white p-0.5"
                       />
@@ -423,7 +422,7 @@ export function EntityRefreshDropdown({
                     className="pl-3 pr-4 py-1.5 text-sm flex items-center justify-between hover:bg-neutral-100 dark:hover:bg-neutral-800"
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex -space-x-2 flex-shrink-0 w-5">
+                      <div className="flex -space-x-2 shrink-0 w-5">
                         {activeCryptoEntities.slice(0, 3).map(cryptoEntity => (
                           <AdaptiveLogo
                             key={cryptoEntity.id}

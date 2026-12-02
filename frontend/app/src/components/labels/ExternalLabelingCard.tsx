@@ -112,7 +112,7 @@ export function ExternalLabelingCard({ className }: { className?: string }) {
   return (
     <ExternalSuggestionsSurface
       className={cn(
-        "p-4 shadow-sm transition-shadow",
+        "p-4 shadow-xs transition-shadow",
         !draft.enabled && "hover:shadow-md hover:shadow-violet-500/10",
         className,
       )}
@@ -127,7 +127,7 @@ export function ExternalLabelingCard({ className }: { className?: string }) {
             }
             aria-expanded={draft.enabled}
             disabled={saving}
-            className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             <ExternalSuggestionsIcon />
             <span className="min-w-0 flex-1">
@@ -156,7 +156,7 @@ export function ExternalLabelingCard({ className }: { className?: string }) {
               override={draft.providers}
               onOverrideChange={providers => update({ providers })}
               notices={{
-                priority: t.labels.external.platformPriorityNotice,
+                priority: t.labels.external.priorityNotice,
                 customModel: t.labels.external.customModelNotice,
                 privacy: t.labels.external.privacyNotice,
                 smallModel: t.labels.external.smallModelWarning,
@@ -372,7 +372,7 @@ export function ExternalLabelingCard({ className }: { className?: string }) {
                             update({ instructions: event.target.value })
                           }
                           disabled={saving}
-                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
                         />
                       </div>
                     </div>

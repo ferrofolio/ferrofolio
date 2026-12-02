@@ -19,12 +19,9 @@ import {
   FetchResultCode,
   LoginResultCode,
   LoginConfirmationType,
-  ChallengeType,
   EntityStatus,
   EntityType,
   EntityOrigin,
-  FetchStage,
-  OldTxsRequirement,
 } from "@/types"
 import {
   loginEntity,
@@ -42,17 +39,13 @@ import {
 } from "@/services/autoRefreshService"
 import { AutoRefreshMode } from "@/types"
 import { getExternalLoginAPI } from "@/lib/externalLogin"
-import { getChallengeWindowAPI } from "@/lib/challengeWindow"
 import { getConnectedAccountIds } from "@/utils/entityUtils"
 
 export interface FetchOptions {
   deep?: boolean
   avoidNewLogin?: boolean
   code?: string
-  token?: string
   silent?: boolean
-  twoFactorOldTxs?: boolean
-  stage?: FetchStage
 }
 
 interface ResetStateOptions {
@@ -77,7 +70,6 @@ export interface PendingScrapeParams {
   confirmationType?: LoginConfirmationType
   currentAction: "scrape" | "login"
   entityAccountId?: string
-  message?: string | null
 }
 
 interface EntityWorkflowContextValue {
@@ -91,13 +83,7 @@ interface EntityWorkflowContextValue {
   pinError: boolean
   clearPinError: () => void
   inAppConfirmation: boolean
-  inAppOldTxsConfirmation: boolean
   cancelInAppConfirmation: () => void
-  challengeRequired: boolean
-  challengeProcessId: string | null
-  challengeType: ChallengeType | null
-  submitChallengeToken: (token: string) => void
-  cancelChallenge: () => void
   selectedFeatures: Feature[]
   setSelectedFeatures: (features: Feature[]) => void
   fetchOptions: FetchOptions
@@ -151,8 +137,6 @@ const DEFAULT_FETCH_OPTIONS: FetchOptions = {
   deep: false,
 }
 
-const OLD_TXS_REQUIREMENT_TOAST_DURATION_MS = 15000
-
 const formatEntityError = (
   message: string | undefined,
   entityName: string,
@@ -181,29 +165,8 @@ const featuresToStampLastFetch = (
   requestedFeatures: Feature[],
 ): Feature[] => completedFeatures ?? requestedFeatures
 
-const getDefaultAccountName = (
-  entity: Entity,
-  credentials: Record<string, string>,
-  accountName?: string,
-): string | undefined => {
-  const explicitName = accountName?.trim()
-  if (explicitName) return explicitName
-
-  for (const [credentialName, credentialType] of Object.entries(
-    entity.credentials_template ?? {},
-  )) {
-    if (
-      credentialType !== CredentialType.USER &&
-      credentialType !== CredentialType.EMAIL
-    ) {
-      continue
-    }
-    const credentialValue = credentials[credentialName]?.trim()
-    if (credentialValue) return credentialValue
-  }
-
-  return undefined
-}
+const getDefaultAccountName = (accountName?: string): string | undefined =>
+  accountName?.trim() || undefined
 
 const getNewAccountName = (
   entity: Entity,
@@ -256,12 +219,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
   >("entities")
   const [pinError, setPinError] = useState(false)
   const [inAppConfirmation, setInAppConfirmation] = useState(false)
-  const [inAppOldTxsConfirmation, setInAppOldTxsConfirmation] = useState(false)
-  const [challengeRequired, setChallengeRequired] = useState(false)
-  const [challengeProcessId, setChallengeProcessId] = useState<string | null>(
-    null,
-  )
-  const [challengeType, setChallengeType] = useState<ChallengeType | null>(null)
   const [fetchingEntityState, setFetchingEntityState] =
     useState<FetchingEntityState>({
       fetchingEntityIds: [],
@@ -292,8 +249,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
         ...current,
         deep: pending.options.deep ?? DEFAULT_FETCH_OPTIONS.deep,
         avoidNewLogin: pending.options.avoidNewLogin,
-        twoFactorOldTxs: pending.options.twoFactorOldTxs,
-        stage: pending.options.stage,
       }))
       setProcessId(pending.processId)
       setPinLength(pending.pinLength)
@@ -327,10 +282,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
     setPinConfirmationType(null)
     setActivePinEntityId(null)
     setInAppConfirmation(false)
-    setInAppOldTxsConfirmation(false)
-    setChallengeRequired(false)
-    setChallengeProcessId(null)
-    setChallengeType(null)
 
     if (!preserveSelectedFeatures) {
       setSelectedFeatures([])
@@ -395,48 +346,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
     setView("entities")
   }, [selectedEntity, resetState, setView])
 
-  const cancelChallenge = useCallback(() => {
-    if (challengeCleanupRef.current) {
-      challengeCleanupRef.current()
-      challengeCleanupRef.current = null
-    }
-    resetState()
-  }, [resetState])
-
-  const challengeCleanupRef = useRef<(() => void) | null>(null)
-
-  const openChallengeWindow = useCallback(
-    (siteKey: string, domain: string) => {
-      const challengeAPI = getChallengeWindowAPI()
-      if (!challengeAPI) return false
-
-      if (challengeCleanupRef.current) {
-        challengeCleanupRef.current()
-      }
-
-      const cleanup = challengeAPI.onChallengeCompleted(token => {
-        challengeCleanupRef.current = null
-        if (token) {
-          submitChallengeTokenRef.current(token)
-        } else {
-          resetState()
-        }
-      })
-      challengeCleanupRef.current = cleanup
-
-      challengeAPI.requestChallengeWindow(siteKey, domain).then(result => {
-        if (!result.success) {
-          resetState()
-        }
-      })
-
-      return true
-    },
-    [resetState],
-  )
-
-  const submitChallengeTokenRef = useRef<(token: string) => void>(() => {})
-
   const setOnScrapeCompleted = useCallback(
     (callback: ((entityId: string) => Promise<void>) | null) => {
       onScrapeCompletedRef.current = callback
@@ -468,7 +377,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
       const loginAPI = getExternalLoginAPI()
       if (!loginAPI) {
         console.error("External login API not available")
-        showToast(t.common.incompatibleLoginPlatform, "error", {
+        showToast(t.common.manualLoginUnavailable, "error", {
           reportable: false,
         })
         return
@@ -592,11 +501,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
         setIsLoggingIn(true)
         setPinError(false)
         if (pin === undefined) {
-          pendingAccountNameRef.current = getDefaultAccountName(
-            selectedEntity,
-            credentials,
-            accountName,
-          )
+          pendingAccountNameRef.current = getDefaultAccountName(accountName)
         }
 
         if (!storedCredentials) {
@@ -690,26 +595,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
             }
             return
           }
-          if (response.confirmationType === LoginConfirmationType.CHALLENGE) {
-            if (
-              response.challengeType === ChallengeType.RECAPTCHA &&
-              response.processId
-            ) {
-              const domain = response.details?.challengeDomain
-              if (domain && openChallengeWindow(response.processId, domain)) {
-                setChallengeProcessId(response.processId)
-                setChallengeType(ChallengeType.RECAPTCHA)
-                setChallengeRequired(true)
-              } else {
-                showToast(t.common.incompatibleLoginPlatform, "error", {
-                  reportable: false,
-                })
-                resetState()
-                setView("entities")
-              }
-              return
-            }
-          }
           setPinConfirmationType(null)
           setPinRequired(true)
           setPinLength(selectedEntity.pin?.positions || 4)
@@ -771,7 +656,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
     },
     [
       formatCooldownTime,
-      openChallengeWindow,
       processId,
       requestAuthenticatorCode,
       resetState,
@@ -798,7 +682,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
       const notify = (
         message: string,
         type: "success" | "error" | "warning",
-        options?: { reportable?: boolean; duration?: number },
+        options?: { reportable?: boolean },
       ) => {
         if (!silent) {
           showToast(message, type, options)
@@ -829,7 +713,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
           options: {
             deep: options.deep,
             avoidNewLogin: options.avoidNewLogin,
-            twoFactorOldTxs: options.twoFactorOldTxs,
           },
           processId: requestedProcessId,
           pinLength: requestedLength,
@@ -912,8 +795,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
             }
           } else if (
             entity.type === EntityType.FINANCIAL_INSTITUTION ||
-            entity.type === EntityType.CRYPTO_EXCHANGE ||
-            entity.type === EntityType.MARKET_FORECAST_PLATFORM
+            entity.type === EntityType.CRYPTO_EXCHANGE
           ) {
             const accountId =
               entityAccountId ||
@@ -926,10 +808,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
               processId: processId || undefined,
               deep: options.deep,
               avoidNewLogin: options.avoidNewLogin,
-              twoFactorOldTxs: options.twoFactorOldTxs,
-              stage: options.stage,
               code: options.code,
-              token: options.token,
               entityAccountId: accountId,
               credentials: externalCredentials,
             })
@@ -953,151 +832,13 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
         }
 
         if (response.code === FetchResultCode.CODE_REQUESTED) {
-          const isOldTxsStage =
-            response.details?.stage === FetchStage.TWO_FACTOR_OLD_TXS
-          if (silent && !isOldTxsStage) {
+          if (silent) {
             if (entity) {
               recordAutoRefreshFailure(entity.id, response)
             }
             return
           }
-          if (response.confirmationType === LoginConfirmationType.CHALLENGE) {
-            const processIdValue = response.details?.processId || null
-            const challengeTypeValue = response.details?.challengeType || null
-            const challengeDomainValue =
-              response.details?.challengeDomain || null
-            if (processIdValue && entity) {
-              pendingScrapeParamsRef.current.set(entity.id, {
-                entity,
-                features,
-                options: {
-                  deep: options.deep,
-                  avoidNewLogin: options.avoidNewLogin,
-                  twoFactorOldTxs: options.twoFactorOldTxs,
-                },
-                processId: processIdValue,
-                pinLength: entity.pin?.positions || 4,
-                currentAction: "scrape",
-                entityAccountId,
-              })
-              const opened =
-                challengeDomainValue &&
-                openChallengeWindow(processIdValue, challengeDomainValue)
-              if (opened) {
-                setSelectedEntity(entity)
-                setSelectedFeatures(features)
-                setFetchOptions(current => ({
-                  ...current,
-                  deep: options.deep ?? DEFAULT_FETCH_OPTIONS.deep,
-                  avoidNewLogin: options.avoidNewLogin,
-                }))
-                setCurrentAction("scrape")
-                setChallengeProcessId(processIdValue)
-                setChallengeType(challengeTypeValue)
-                setChallengeRequired(true)
-              } else {
-                showToast(t.common.incompatibleLoginPlatform, "error", {
-                  reportable: false,
-                })
-                resetState()
-                setView("entities")
-              }
-            }
-          } else if (
-            response.confirmationType === LoginConfirmationType.IN_APP &&
-            entity &&
-            isOldTxsStage
-          ) {
-            const accountId =
-              entityAccountId ||
-              entity.accounts?.find(
-                account => account.status === EntityStatus.CONNECTED,
-              )?.id
-            const refreshAfterScrape = async () => {
-              if (!onScrapeCompletedRef.current) return
-              try {
-                await onScrapeCompletedRef.current(entity.id)
-              } catch (error) {
-                console.error(
-                  "Error refreshing financial data after scrape:",
-                  error,
-                )
-              }
-            }
-            setSelectedEntity(entity)
-            let stageResponse: FetchResponse | null = response
-            try {
-              while (
-                stageResponse?.code === FetchResultCode.CODE_REQUESTED &&
-                stageResponse.confirmationType ===
-                  LoginConfirmationType.IN_APP &&
-                stageResponse.details?.processId
-              ) {
-                if (stageResponse.details.failedFeatures?.length) {
-                  notify(
-                    formatPartialFetchMessage(
-                      t,
-                      entity.name,
-                      stageResponse.details.failedFeatures,
-                    ),
-                    "warning",
-                  )
-                }
-                updateEntityLastFetch(
-                  entity.id,
-                  featuresToStampLastFetch(
-                    stageResponse.details.completedFeatures,
-                    features,
-                  ),
-                )
-                await refreshAfterScrape()
-                setInAppOldTxsConfirmation(true)
-                setInAppConfirmation(true)
-                stageResponse = await fetchFinancialEntity({
-                  entity: entity.id,
-                  features: features,
-                  processId: stageResponse.details.processId,
-                  deep: options.deep,
-                  avoidNewLogin: options.avoidNewLogin,
-                  twoFactorOldTxs: true,
-                  stage: FetchStage.TWO_FACTOR_OLD_TXS,
-                  entityAccountId: accountId,
-                })
-              }
-            } catch {
-              stageResponse = null
-            } finally {
-              setInAppConfirmation(false)
-              setInAppOldTxsConfirmation(false)
-            }
-            if (
-              stageResponse?.code === FetchResultCode.COMPLETED ||
-              stageResponse?.code === FetchResultCode.PARTIALLY_COMPLETED
-            ) {
-              notify(
-                t.common.fetchSuccessEntity.replace("{entity}", entity.name),
-                "success",
-              )
-              updateEntityLastFetch(
-                entity.id,
-                featuresToStampLastFetch(
-                  stageResponse.details?.completedFeatures,
-                  features,
-                ),
-              )
-              await refreshAfterScrape()
-            } else {
-              notify(
-                t.features.twoFactorOldTxsSkipped.replace(
-                  "{entity}",
-                  entity.name,
-                ),
-                "warning",
-              )
-            }
-            resetState()
-            setView("entities")
-          } else if (
+          if (
             response.confirmationType === LoginConfirmationType.IN_APP &&
             entity
           ) {
@@ -1226,65 +967,25 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
               return
             }
             const processIdValue = response.details?.processId || null
-            const pinLen = isOldTxsStage
-              ? response.details?.pinLength || entity.pin?.positions || 4
-              : entity.pin?.positions || 4
             const pendingPayload: PendingScrapeParams = {
               entity,
               features,
               options: {
                 deep: options.deep,
                 avoidNewLogin: options.avoidNewLogin,
-                twoFactorOldTxs: options.twoFactorOldTxs,
-                stage: isOldTxsStage
-                  ? FetchStage.TWO_FACTOR_OLD_TXS
-                  : undefined,
               },
               processId: processIdValue,
-              pinLength: pinLen,
+              pinLength: entity.pin?.positions || 4,
               confirmationType: response.confirmationType,
               currentAction: "scrape",
               entityAccountId,
-              message: isOldTxsStage ? response.details?.message : undefined,
             }
 
             const hadPendingBefore = pendingScrapeParamsRef.current.size > 0
-            const replacesOwnPending =
-              isOldTxsStage && pendingScrapeParamsRef.current.has(entity.id)
             pendingScrapeParamsRef.current.set(entity.id, pendingPayload)
 
-            if (!hadPendingBefore || replacesOwnPending) {
+            if (!hadPendingBefore) {
               activatePendingEntry(pendingPayload)
-            }
-
-            if (isOldTxsStage) {
-              if (response.details?.failedFeatures?.length) {
-                notify(
-                  formatPartialFetchMessage(
-                    t,
-                    entity.name,
-                    response.details.failedFeatures,
-                  ),
-                  "warning",
-                )
-              }
-              updateEntityLastFetch(
-                entity.id,
-                featuresToStampLastFetch(
-                  response.details?.completedFeatures,
-                  features,
-                ),
-              )
-              if (onScrapeCompletedRef.current) {
-                try {
-                  await onScrapeCompletedRef.current(entity.id)
-                } catch (error) {
-                  console.error(
-                    "Error refreshing financial data after scrape:",
-                    error,
-                  )
-                }
-              }
             }
           }
         } else if (response.code === FetchResultCode.MANUAL_LOGIN) {
@@ -1350,20 +1051,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
             response.details?.failedFeatures,
           )
           notify(warningMessage, "warning")
-          if (
-            entity &&
-            response.details?.oldTxsRequirement ===
-              OldTxsRequirement.MAIN_DEVICE_SIGNATURE
-          ) {
-            notify(
-              t.errors.OLD_TXS_MAIN_DEVICE_SIGNATURE_REQUIRED.replace(
-                /\{entity\}/g,
-                entity.name,
-              ),
-              "warning",
-              { duration: OLD_TXS_REQUIREMENT_TOAST_DURATION_MS },
-            )
-          }
 
           let advancedToNext = false
 
@@ -1438,20 +1125,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
             successMessage = `${t.common.fetchSuccess}: ${t.common.crypto}`
           }
           notify(successMessage, "success")
-          if (
-            entity &&
-            response.details?.oldTxsRequirement ===
-              OldTxsRequirement.MAIN_DEVICE_SIGNATURE
-          ) {
-            notify(
-              t.errors.OLD_TXS_MAIN_DEVICE_SIGNATURE_REQUIRED.replace(
-                /\{entity\}/g,
-                entity.name,
-              ),
-              "warning",
-              { duration: OLD_TXS_REQUIREMENT_TOAST_DURATION_MS },
-            )
-          }
 
           if (onScrapeCompletedRef.current) {
             try {
@@ -1575,7 +1248,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
     [
       formatCooldownTime,
       navigate,
-      openChallengeWindow,
       processId,
       setSelectedEntity,
       setSelectedFeatures,
@@ -1596,130 +1268,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
 
   scrapeRef.current = scrape
 
-  const submitChallengeToken = useCallback(
-    (token: string) => {
-      if (!selectedEntity) return
-      setChallengeRequired(false)
-      setChallengeProcessId(null)
-      setChallengeType(null)
-      if (challengeCleanupRef.current) {
-        challengeCleanupRef.current()
-        challengeCleanupRef.current = null
-      }
-      if (currentAction === "login" && storedCredentials) {
-        loginEntity({
-          entity: selectedEntity.id,
-          credentials: storedCredentials,
-          token: token,
-          accountName: pendingAccountNameRef.current,
-        })
-          .then(response => {
-            if (response.code === "CREATED" || response.code === "RESUMED") {
-              updateEntityStatus(selectedEntity.id, EntityStatus.CONNECTED)
-              if (response.entityAccountId) {
-                updateEntityAccount(
-                  selectedEntity.id,
-                  response.entityAccountId,
-                  getNewAccountName(
-                    selectedEntity,
-                    response.entityAccountId,
-                    pendingAccountNameRef.current,
-                  ),
-                )
-              }
-              showToast(
-                t.common.loginSuccessEntity.replace(
-                  "{entity}",
-                  selectedEntity.name,
-                ),
-                "success",
-              )
-              resetState()
-              setView("entities")
-            } else if (response.code === "CODE_REQUESTED") {
-              setProcessId(response.processId || null)
-              if (
-                response.confirmationType ===
-                LoginConfirmationType.AUTHENTICATOR
-              ) {
-                requestAuthenticatorCode(
-                  response.processId,
-                  response.details?.pinLength,
-                )
-              } else {
-                setPinConfirmationType(null)
-                setPinRequired(true)
-                setPinLength(selectedEntity.pin?.positions || 4)
-              }
-            } else if (response.code === "COOLDOWN") {
-              const waitSeconds = response.details?.wait ?? null
-              const cooldownMessage = waitSeconds
-                ? t.errors.COOLDOWN_WITH_WAIT.replace(
-                    "{time}",
-                    formatCooldownTime(waitSeconds),
-                  ).replace("{entity}", selectedEntity.name)
-                : t.errors.COOLDOWN.replace("{entity}", selectedEntity.name)
-              showToast(cooldownMessage, "warning")
-              resetState()
-            } else {
-              showToast(
-                t.common.loginErrorEntity.replace(
-                  "{entity}",
-                  selectedEntity.name,
-                ),
-                "error",
-              )
-              resetState()
-            }
-          })
-          .catch(() => {
-            showToast(
-              t.common.loginErrorEntity.replace(
-                "{entity}",
-                selectedEntity.name,
-              ),
-              "error",
-            )
-            resetState()
-          })
-          .finally(() => {
-            setIsLoggingIn(false)
-          })
-      } else {
-        const pendingParams = pendingScrapeParamsRef.current.get(
-          selectedEntity.id,
-        )
-        scrape(
-          selectedEntity,
-          selectedFeatures,
-          {
-            ...fetchOptions,
-            token: token,
-          },
-          pendingParams?.entityAccountId,
-        )
-      }
-    },
-    [
-      currentAction,
-      formatCooldownTime,
-      requestAuthenticatorCode,
-      storedCredentials,
-      selectedEntity,
-      selectedFeatures,
-      fetchOptions,
-      scrape,
-      resetState,
-      setView,
-      showToast,
-      t,
-      updateEntityAccount,
-      updateEntityStatus,
-    ],
-  )
-
-  submitChallengeTokenRef.current = submitChallengeToken
-
   const handleScrapeManualLoginCompletion = useCallback(
     async (credentials: Record<string, string>) => {
       if (!selectedEntity) return
@@ -1729,7 +1277,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
 
         const accountName = scrapeManualLogin.current.entityAccountId
           ? undefined
-          : getDefaultAccountName(selectedEntity, credentials)
+          : undefined
         pendingAccountNameRef.current = accountName
 
         const loginResponse = await loginEntity({
@@ -1880,27 +1428,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
               resetState()
               setView("entities")
             }
-          } else if (
-            loginResponse.confirmationType ===
-              LoginConfirmationType.CHALLENGE &&
-            loginResponse.challengeType === ChallengeType.RECAPTCHA &&
-            loginResponse.processId
-          ) {
-            const domain = loginResponse.details?.challengeDomain
-            if (
-              domain &&
-              openChallengeWindow(loginResponse.processId, domain)
-            ) {
-              setChallengeProcessId(loginResponse.processId)
-              setChallengeType(ChallengeType.RECAPTCHA)
-              setChallengeRequired(true)
-            } else {
-              showToast(t.common.incompatibleLoginPlatform, "error", {
-                reportable: false,
-              })
-              resetState()
-              setView("entities")
-            }
           } else {
             setPinConfirmationType(null)
             setPinRequired(true)
@@ -1934,7 +1461,6 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
     },
     [
       formatCooldownTime,
-      openChallengeWindow,
       requestAuthenticatorCode,
       resetState,
       scrape,
@@ -2012,9 +1538,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
             } else {
               const visibleCredentials = Object.fromEntries(
                 Object.entries(selectedEntity.credentials_template!).filter(
-                  ([, type]) =>
-                    type !== CredentialType.INTERNAL &&
-                    type !== CredentialType.INTERNAL_TEMP,
+                  ([, type]) => type !== CredentialType.INTERNAL_TEMP,
                 ),
               )
 
@@ -2216,13 +1740,7 @@ export function EntityWorkflowProvider({ children }: { children: ReactNode }) {
         pinError,
         clearPinError,
         inAppConfirmation,
-        inAppOldTxsConfirmation,
         cancelInAppConfirmation,
-        challengeRequired,
-        challengeProcessId,
-        challengeType,
-        submitChallengeToken,
-        cancelChallenge,
         selectedFeatures,
         setSelectedFeatures,
         fetchOptions,

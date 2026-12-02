@@ -24,7 +24,7 @@ const ROOT_IDS = [
 export type BottomNavItemId = (typeof ROOT_IDS)[number] | PinnedShortcutId
 export const MIN_BAR_ITEMS = 4
 export const MAX_BAR_ITEMS = 6
-const STORAGE_KEY = "finanze-bottom-nav"
+const STORAGE_KEY = "ferrofolio-bottom-nav"
 const DEFAULT_BAR: BottomNavItemId[] = [...ROOT_IDS.slice(0, 6)]
 const DEFAULT_MENU: BottomNavItemId[] = ["settings", "export"]
 

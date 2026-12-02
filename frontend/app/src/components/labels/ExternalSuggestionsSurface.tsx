@@ -10,7 +10,7 @@ export function ExternalSuggestionsSurface({
   return (
     <div
       className={cn(
-        "relative overflow-hidden rounded-lg border border-violet-500/30 bg-gradient-to-br from-violet-500/10 via-card to-sky-500/10 text-card-foreground",
+        "relative overflow-hidden rounded-lg border border-violet-500/30 bg-linear-to-br from-violet-500/10 via-card to-sky-500/10 text-card-foreground",
         className,
       )}
       {...props}
@@ -32,7 +32,7 @@ export function ExternalSuggestionsIcon({ className }: { className?: string }) {
   return (
     <span
       className={cn(
-        "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 via-fuchsia-500 to-amber-400 text-white shadow-md shadow-fuchsia-500/25",
+        "flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-violet-500 via-fuchsia-500 to-amber-400 text-white shadow-md shadow-fuchsia-500/25",
         className,
       )}
     >

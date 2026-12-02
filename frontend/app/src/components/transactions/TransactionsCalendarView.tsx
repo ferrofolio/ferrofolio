@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from "react"
 import { motion, AnimatePresence } from "framer-motion"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { useI18n } from "@/i18n"
 import { useAppContext } from "@/context/AppContext"
 import {
@@ -14,7 +13,6 @@ import {
   type RealEstateCFTx,
   type DepositTx,
   type CryptoCurrencyTx,
-  type MarketForecastTx,
 } from "@/types/transactions"
 import { ProductType } from "@/types/position"
 import { DataSource } from "@/types"
@@ -93,11 +91,6 @@ export function TransactionsCalendarView({
   const { t, locale } = useI18n()
   const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(null)
   const [showYearPicker, setShowYearPicker] = useState(false)
-
-  useModalBackHandler(selectedDayIndex !== null, () =>
-    setSelectedDayIndex(null),
-  )
-  useModalBackHandler(showYearPicker, () => setShowYearPicker(false))
 
   const transactionsByDate = useMemo(() => {
     const map = new Map<string, TransactionItem[]>()
@@ -607,16 +600,6 @@ function DayDetailModal({
           (cryptoTx.retentions != null && cryptoTx.retentions > 0)
         )
       }
-      case ProductType.MARKET_FORECAST: {
-        const marketForecastTx = tx as MarketForecastTx
-        return !!(
-          marketForecastTx.symbol ||
-          marketForecastTx.size ||
-          Number(marketForecastTx.price || 0) !== 0 ||
-          (marketForecastTx.retentions != null &&
-            marketForecastTx.retentions > 0)
-        )
-      }
       default:
         return false
     }
@@ -1061,63 +1044,6 @@ function DayDetailModal({
         )
       }
 
-      case ProductType.MARKET_FORECAST: {
-        const marketForecastTx = tx as MarketForecastTx
-        return (
-          <div className="space-y-1 pt-2">
-            {marketForecastTx.symbol && (
-              <div className={detailRowClass}>
-                <span className={detailLabelClass}>
-                  {t.transactions.symbol}:
-                </span>{" "}
-                {marketForecastTx.symbol}
-              </div>
-            )}
-            {marketForecastTx.size !== undefined &&
-              marketForecastTx.size !== null && (
-                <div className={detailRowClass}>
-                  <span className={detailLabelClass}>
-                    {t.transactions.size}:
-                  </span>{" "}
-                  {marketForecastTx.size.toLocaleString()}
-                </div>
-              )}
-            {Number(marketForecastTx.price || 0) !== 0 && (
-              <div className={detailRowClass}>
-                <span className={detailLabelClass}>
-                  {t.transactions.price}:
-                </span>{" "}
-                <Sensitive>
-                  {formatCurrency(
-                    marketForecastTx.price,
-                    locale,
-                    settings.general.defaultCurrency,
-                    tx.currency,
-                  )}
-                </Sensitive>
-              </div>
-            )}
-            {grossAmountField}
-            {marketForecastTx.retentions != null &&
-              marketForecastTx.retentions > 0 && (
-                <div className={detailRowClass}>
-                  <span className={detailLabelClass}>
-                    {t.transactions.retentions}:
-                  </span>{" "}
-                  <Sensitive>
-                    {formatCurrency(
-                      marketForecastTx.retentions,
-                      locale,
-                      settings.general.defaultCurrency,
-                      tx.currency,
-                    )}
-                  </Sensitive>
-                </div>
-              )}
-          </div>
-        )
-      }
-
       default:
         return null
     }
@@ -1129,7 +1055,7 @@ function DayDetailModal({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/50"
+      className="fixed inset-0 z-70 flex items-center justify-center p-4 bg-black/50"
       onClick={e => {
         if (e.target === e.currentTarget) onClose()
       }}

@@ -3,7 +3,6 @@ import { createPortal } from "react-dom"
 import { type ReactNode } from "react"
 import { Button } from "@/components/ui/Button"
 import { AlertTriangle } from "lucide-react"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import {
   Card,
   CardHeader,
@@ -43,8 +42,6 @@ export function ConfirmationDialog({
 }: ConfirmationDialogProps) {
   const { t } = useI18n()
 
-  useModalBackHandler(isOpen, onCancel)
-
   const dialogContent = (
     <AnimatePresence>
       {isOpen && (
@@ -53,7 +50,7 @@ export function ConfirmationDialog({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[18000]"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-18000"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -74,7 +71,7 @@ export function ConfirmationDialog({
                 <p>{message}</p>
                 {warning && (
                   <div className="mt-3 flex items-start gap-2 pl-3 border-l-2 border-yellow-500/60 text-yellow-700 dark:text-yellow-400">
-                    <AlertTriangle className="h-4 w-4 mt-0.5 flex-shrink-0" />
+                    <AlertTriangle className="h-4 w-4 mt-0.5 shrink-0" />
                     <div>
                       <div className="font-medium">{t.common.warning}</div>
                       {typeof warning === "string" ? (

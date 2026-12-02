@@ -13,8 +13,6 @@
     "update": "Update",
     "reload": "Reload",
     "newVersionReady": "A new version of Ferrofolio is ready.",
-    "export": "Export",
-    "success": "Success",
     "error": "Error",
     "unexpectedError": "Unexpected error occurred",
     "somethingWentWrong": "Something went wrong",
@@ -25,16 +23,11 @@
     "fetchErrorEntity": "Failed to fetch data from {entity}",
     "loginError": "Login failed",
     "loginErrorEntity": "Login failed for {entity}",
-    "importSuccess": "User entered data imported successfully",
-    "importError": "Failed to import data",
-    "exportSuccess": "Data exported to Google Sheets",
-    "exportError": "Failed to export data",
     "logout": "Logout",
     "settings": "Settings",
     "dashboard": "Summary",
     "entities": "Integrations",
     "darkMode": "Dark Mode",
-    "lightMode": "Light Mode",
     "light": "Light",
     "dark": "Dark",
     "system": "System",
@@ -50,11 +43,8 @@
     "edit": "Edit",
     "editing": "Editing",
     "upload": "Upload",
-    "comingSoon": "Coming Soon",
     "confirm": "Confirm",
     "unlock": "Unlock",
-    "configuredInSettings": "Exports are configured in settings",
-    "configure": "Configure",
     "setup": "Setup",
     "disconnectSuccess": "Entity disconnected successfully",
     "disconnectError": "Failed to disconnect entity",
@@ -64,9 +54,7 @@
     "noDataAvailable": "No data available",
     "retry": "Retry",
     "viewDetails": "View details",
-    "integrations": "Integrations",
     "transactions": "Transactions",
-    "accounts": "Accounts",
     "investments": "Investments",
     "myAssets": "My Assets",
     "stocksEtfs": "Stocks & ETFs",
@@ -75,15 +63,10 @@
     "factoringInvestments": "Factoring",
     "realEstateCfInvestments": "Real Estate CF",
     "cryptoInvestments": "Crypto",
-    "marketForecast": "Market Forecast",
-    "distributionByEntity": "Distribution by Entity",
-    "distributionByAsset": "Distribution by Asset",
     "distribution": "Distribution",
-    "assets": "Assets",
     "crypto": "Crypto",
     "commodities": "Commodities",
     "stocks": "Stocks",
-    "all": "All",
     "funds": "Funds",
     "deposits": "Deposits",
     "factoring": "Factoring",
@@ -92,7 +75,7 @@
     "copy": "Copy",
     "copied": "Copied",
     "each": "each",
-    "incompatibleLoginPlatform": "Signing in to this entity is not available on the server yet.",
+    "manualLoginUnavailable": "Signing in to this entity is not available on the server yet.",
     "selectOptions": "Select options...",
     "searchOptions": "Search options...",
     "noOptionsFound": "No options found",
@@ -109,10 +92,9 @@
     "continueInBackground": "Continue in background",
     "connectingToServer": "Connecting to the server...",
     "serverCannotReach": "The server could not be reached. Please check the backend address in settings and make sure the server is running.",
-    "details": "Details",
     "optional": "Optional",
     "clear": "Clear",
-    "notAvailableOnPlatform": "Not available on this platform",
+    "notAvailableOnServer": "Not available on this server",
     "unknown": "Unknown",
     "unknownEntity": "Unknown Entity",
     "unknownToken": "Unknown Token"
@@ -123,31 +105,20 @@
     "latestVersion": "Latest Version",
     "publishedOn": "Published on",
     "whatsNew": "What's New",
-    "releaseNotes": "Release Notes",
     "skipThisVersion": "Skip version"
   },
   "investments": {
-    "type": "Type",
-    "status": "Status",
-    "state": "State",
-    "lastInvest": "Last Investment",
     "maturity": "Maturity",
-    "creation": "Created",
     "investment": "Investment",
     "interest": "Interest",
     "annually": "annually",
     "lateInterest": "late",
-    "lateInterestInfo": "This investment is past its maturity date and is generating interest at the late rate.",
     "expected": "Expected",
-    "expectedAtMaturity": "Expected at Maturity",
     "profit": "Profit",
-    "profitability": "profitability",
     "expectedProfit": "Expected Profit",
-    "pending": "Pending",
     "gross": "gross",
     "openInfoSheet": "View fund sheet",
     "issuer": "Issuer",
-    "symbol": "Symbol",
     "shares": "Shares",
     "price": "Price",
     "averageBuyPrice": "Avg. buy price",
@@ -157,12 +128,10 @@
     "portfolio": "Portfolio",
     "ofInvestmentType": "of {type}",
     "noPositionsFound": "No {type} positions found for selected entities",
-    "noPositionsAvailable": "No {type} available",
     "noInvestmentsRegistered": "No investments registered",
     "numberOfAssets": "Number of Assets",
     "asset": "asset",
     "assets": "assets",
-    "entry": "entry",
     "byAsset": "Per asset",
     "viewEvolution": "View evolution",
     "showAllFunds": "Show all funds",
@@ -200,7 +169,6 @@
       "title": "Derivatives",
       "singular": "derivative",
       "plural": "derivatives",
-      "includeDerivatives": "Include Derivatives",
       "size": "Size",
       "direction": {
         "LONG": "Long",
@@ -217,12 +185,8 @@
         "OTHER": "Other"
       },
       "detail": {
-        "positionDetails": "Position Details",
         "overview": "Overview",
-        "symbol": "Symbol",
         "underlying": "Underlying",
-        "direction": "Direction",
-        "contractType": "Contract Type",
         "pricing": "Pricing",
         "entryPrice": "Entry Price",
         "markPrice": "Mark Price",
@@ -235,8 +199,6 @@
         "liquidationPrice": "Liquidation Price"
       }
     },
-    "weightedAverageInterest": "Weighted Avg. Interest",
-    "weightedAverageProfitability": "Weighted Avg. Profitability",
     "states": {
       "UNDER_REVIEW": "Under review",
       "FUNDED": "Funded",
@@ -266,22 +228,16 @@
     "businessTypes": {
       "EQUITY": "Equity",
       "LENDING": "Lending",
-      "RENT": "Rent",
-      "SOLD": "Sale",
-      "RENT_AND_SOLD": "Rent & Sale",
-      "DONATION": "Donation"
+      "SOLD": "Sale"
     },
     "historicSection": {
       "heading": "Past investments",
-      "showToggle": "See completed",
-      "hideToggle": "Hide completed",
       "toggleShort": {
         "show": "Completed",
         "hide": "Completed"
       },
       "empty": "No completed projects available.",
       "emptyFiltered": "No completed projects for the selected entities.",
-      "invested": "Invested",
       "returned": "Returned",
       "repaid": "Repaid",
       "netReturn": "Net return",
@@ -294,10 +250,7 @@
       "transactionsSummaryShort": "Summary",
       "noTransactions": "No related transactions recorded.",
       "viewTransactions": "View transactions",
-      "showDetails": "Show details",
-      "hideDetails": "Hide details",
       "originalMaturity": "Original maturity",
-      "effectiveMaturity": "Effective maturity",
       "extendedMaturity": "Extended maturity",
       "extendableMaturity": "Extendable maturity",
       "initialMaturityDate": "Initial maturity date",
@@ -305,53 +258,6 @@
       "sortMaturity": "Maturity",
       "sortStartDate": "Start date",
       "sortInvested": "Amount"
-    }
-  },
-  "marketForecast": {
-    "untitledMarket": "Untitled market",
-    "chartPreviewUnavailable": "Chart preview is not available for this market forecast.",
-    "status": {
-      "open": "Open",
-      "closed": "Closed"
-    },
-    "labels": {
-      "shares": "Shares",
-      "entry": "Entry",
-      "initialInvestment": "Initial investment",
-      "realizedPnl": "Realized P&L",
-      "tradingActivity": "Trading activity",
-      "mark": "Mark",
-      "resolves": "Resolves",
-      "closed": "Closed",
-      "value": "Value",
-      "bought": "Bought",
-      "sold": "Sold",
-      "viewMarket": "View market"
-    },
-    "summary": {
-      "openExposure": "Open exposure",
-      "costBasis": "Cost basis",
-      "openPositions": "Open positions",
-      "closedPositions": "positions",
-      "realizedPnl": "realized",
-      "pnlHistory": "PnL",
-      "unrealizedPnl": "Unrealized PnL",
-      "averageExposure": "Average exposure"
-    },
-    "empty": {
-      "connectionTitle": "Connect a market forecast platform",
-      "connectionDescription": "Market forecasts use connected data and cannot be entered manually.",
-      "openTitle": "No open market forecasts",
-      "openDescription": "Connected accounts have no active market forecasts right now.",
-      "pnlTitle": "No PnL history yet",
-      "pnlDescription": "PnL history will appear after market forecast activity is available."
-    },
-    "sections": {
-      "openTitle": "Open",
-      "openDescription": "Active markets with current mark-to-market performance.",
-      "closedTitle": "Closed",
-      "closedDescription": "Settled markets and realized profit or loss.",
-      "positions": "positions"
     }
   },
   "toast": {
@@ -364,14 +270,9 @@
     "enterCredentials": "Enter credentials for",
     "externalLogin": "External Login for",
     "externalLoginInProgress": "Login in progress. Please complete the login in the opened window.",
-    "externalLoginComplete": "Login completed successfully.",
     "credentials": {
-      "PASSWORD": "Password",
       "PIN": "PIN",
-      "EMAIL": "Email",
       "PHONE": "Phone Number",
-      "ID": "Identity Document",
-      "USER": "Username",
       "API_TOKEN": "API Token"
     },
     "credentialFields": {
@@ -380,8 +281,7 @@
       "identifier": "Username or wallet address"
     },
     "entityNotes": {
-      "e0000000-0000-0000-0000-000000000003": "Include the international prefix in the phone number (e.g. +34612345678)",
-      "e0000000-0000-0000-0000-000000000016": "This is in beta and has not been properly tested. Create the API key in the Trading 212 app with account, portfolio, and history scopes (orders, dividends, and transactions)."
+      "e0000000-0000-0000-0000-000000000003": "Include the international prefix in the phone number (e.g. +34612345678)"
     },
     "addAccountName": "Name this account",
     "accountNamePlaceholder": "Account name (optional)",
@@ -390,63 +290,38 @@
     "credentialsSecurityTitle": "Your data is safe",
     "credentialsSecurityBody": "Your credentials and all data shown here are stored locally in encrypted storage. They will never be shared with anyone or anything unless you explicitly choose to do so. Never share your app password with anyone, as it would grant access to all this data. Also, this app is open source and you can check yourself how data is stored and handled.",
     "title": "Welcome to Ferrofolio",
-    "subtitle": "Your financial data is encrypted",
     "welcomeBack": "Welcome back, {username}!",
     "signupTitle": "Create Ferrofolio account",
-    "signupSubtitle": "Set up your account to manage your finances",
     "changePasswordTitle": "Change Encryption Key",
-    "changePasswordSubtitle": "Enter your current and new encryption key",
-    "usernameLabel": "Username",
-    "usernamePlaceholder": "Enter your username",
-    "nameLabel": "Name",
     "namePlaceholder": "Enter your name",
-    "passwordLabel": "Encryption key",
     "passwordPlaceholder": "Enter your encryption key",
-    "oldPasswordLabel": "Current Encryption Key",
     "oldPasswordPlaceholder": "Enter your current encryption key",
-    "newPasswordLabel": "New Encryption Key",
     "newPasswordPlaceholder": "Enter your new encryption key",
-    "repeatPasswordLabel": "Repeat Encryption Key",
     "repeatPasswordPlaceholder": "Repeat your encryption key",
     "passwordsDontMatch": "Encryption keys don't match",
-    "invalidPassword": "Invalid encryption key",
     "invalidCredentials": "Invalid credentials",
     "userNotFound": "User not found",
     "unexpectedErrorContact": "Something went wrong, please contact the Ferrofolio team.",
-    "serverError": "An unexpected error occurred. Please try again.",
     "changePasswordSuccess": "Encryption key changed successfully",
     "changePasswordError": "Failed to change encryption key",
     "changePassword": "Change encryption key",
     "signup": "Sign Up",
-    "login": "Log In",
     "viewErrorDetails": "View technical details",
     "errorDetailsTitle": "Technical details",
     "rememberSession": "Remember me",
-    "biometricSaved": "Biometric login enabled",
-    "biometricError": "Could not enable biometric login",
     "usernameInfoTooltip": "This is not an email or cloud account. Just a local name like a nickname or your name.",
     "invalidUsername": "Username must be at least 2 characters and can only contain letters, numbers, and _ - . $ € #",
     "invalidPasswordFormat": "Encryption key must be at least 8 characters",
     "inAppConfirmationTitle": "Confirm login in",
-    "inAppConfirmationMessage": "Open the financial institution app on your phone and confirm the login request.",
-    "inAppOldTxsConfirmationMessage": "Open the financial institution app on your phone and confirm the request to access older transactions.",
-    "challengeTitle": "Security verification for",
-    "challengeMessage": "Please complete the security verification to continue.",
-    "regionRestricted": {
-      "title": "Not available in your country",
-      "description": "Ferrofolio cannot be used in your current country or region. We are sorry for the inconvenience."
-    }
+    "inAppConfirmationMessage": "Open the financial institution app on your phone and confirm the login request."
   },
   "pinpad": {
     "enterCode": "Enter {length}-digit code for",
     "authenticatorHint": "Enter the code from your authenticator app.",
     "codeDelayTip": "Info: Sometimes the 2FA code can take a bit to arrive",
-    "twoFactorOldTxsHint": "Main data is already fetched. Enter the extra code to also fetch older account transactions.",
-    "twoFactorOldTxsHintDestination": "Main data is already fetched. Enter the extra code sent to {destination} to also fetch older account transactions.",
     "cancelConfirmationTitle": "Cancel verification?",
     "cancelLoginDescription": "Do you want to leave the login process?",
     "cancelFetchDescription": "Do you want to leave the fetch process?",
-    "cancelOldTxsDescription": "Main data is already saved. Do you want to skip older account transactions?",
     "pendingRequests": "Other entities need a code",
     "switchToEntity": "{entity}",
     "otpInputLabel": "Verification code"
@@ -476,7 +351,6 @@
     "LINK_EXPIRED": "The connection link expired. Relink the entity to continue.",
     "PARTIALLY_COMPLETED": "Not all sources were successfully loaded for {entity}.",
     "PARTIALLY_COMPLETED_FEATURES": "Some features could not be loaded for {entity}: {features}.",
-    "OLD_TXS_MAIN_DEVICE_SIGNATURE_REQUIRED": "{entity} did not allow fetching movements older than 3 months. Request them first in the {entity} app on your main device, approve the signature there and fetch again.",
     "COOLDOWN_WITH_WAIT": "Please wait {time} before trying again with {entity}.",
     "DISABLED": "Data import disabled in settings.",
     "UNSUPPORTED_FILE_FORMAT": "The selected file type is not supported. Upload a CSV, TSV, XLS, XLSX, HTML or PDF file.",
@@ -528,19 +402,9 @@
     "requires": "Requires",
     "integrations": "integrations",
     "cannotConnect": "Cannot Connect",
-    "requiresExternalIntegrations": "Requires integration setup",
     "setupIntegrationsMessage": "Setup required integrations to connect this entity:",
     "goToProviders": "Set up providers",
-    "userEntered": "User Entered",
-    "importData": "Import",
-    "runImport": "Import data",
-    "confirmUserEntered": "Import data",
-    "confirmUserEnteredDescription": "This will import data from your configured Google Sheets.",
     "available": "Available Entities",
-    "setupUserEntered": "Setup User Data",
-    "userEnteredDescription": "Import data from your configured Google Sheets for manual tracking.",
-    "userEnteredAvailableDescription": "Configure Google Sheets to import financial data.",
-    "configureInSettings": "Configure in Settings",
     "relogin": "Relogin",
     "disconnect": "Disconnect",
     "confirmDisconnect": "Confirm Disconnect",
@@ -552,9 +416,6 @@
     "financialInstitutions": "Financial Institutions",
     "cryptoWallets": "Crypto Wallets",
     "cryptoExchanges": "Crypto Exchanges",
-    "commodities": "Commodities",
-    "commoditiesDescription": "Integrate your commodities with live market value",
-    "manualDataEntry": "User data",
     "manage": "Manage",
     "addAccount": "Add Account",
     "manageAccounts": "Manage Accounts",
@@ -567,7 +428,6 @@
     "selectProvider": "Select Provider",
     "selectCountry": "Select Country",
     "selectInstitution": "Select Institution",
-    "loadingInstitutions": "Loading institutions...",
     "noInstitutionsFound": "No institutions found",
     "searchInstitutions": "Search by name or BIC...",
     "changeCountry": "Change",
@@ -611,24 +471,16 @@
     "fetchSelected": "Fetch",
     "deepScrape": "Force full fetch",
     "deepScrapeDescription": "Replace fetched transaction history with the available history, applying exclusions. Older data outside the provider's available range may be lost. This may take a long time and provider limits still apply.",
-    "twoFactorOldTxs": "Include older account transactions",
-    "twoFactorOldTxsDescription": "Fetch account transactions beyond the usual 3-month limit. An extra verification code will be requested at the end.",
-    "twoFactorOldTxsEntityDescription": {
-      "e0000000-0000-0000-0000-000000000011": "Fetch account transactions beyond the usual 3-month limit. Before fetching, request movements older than 3 months in the Cajamar app on your main device and approve the signature there."
-    },
-    "twoFactorOldTxsSkipped": "Older account transactions from {entity} were skipped",
     "advancedOptions": "Advanced options",
     "availableFeatures": "Available Features",
     "supportedProducts": "Supported Products",
-    "transactionsLoadingNotice": "Fetching transactions for the first time or forcing a full fetch can take several minutes depending on the amount of data.",
-    "jumpToPin": "Already have the 2FA code? Jump to PIN"
+    "transactionsLoadingNotice": "Fetching transactions for the first time or forcing a full fetch can take several minutes depending on the amount of data."
   },
   "settings": {
     "title": "Settings",
     "general": "General",
     "generalDescription": "Configure general settings",
     "application": "Application",
-    "applicationDescription": "Adjust preferences stored locally on this device",
     "applicationDisclaimerDescription": "These settings are saved only in this window instance/device, if you use another device or application they won't be shared.",
     "applicationLanguageTitle": "Language",
     "applicationLanguageDescription": "Choose the language used across the app, used to format dates, numbers, and currencies too.",
@@ -745,13 +597,10 @@
         "entitiesDescription": "If none selected, all compatible entities will be refreshed",
         "entitiesPlaceholder": "Select entities...",
         "allEntities": "All compatible",
-        "selectedCount": "{count} selected",
         "noEntitiesAvailable": "No compatible entities available",
-        "pinWarning": "PIN required",
         "pinWarningTooltip": "Entities that require a PIN won't refresh if the session expires"
       }
     },
-    "integrations": "Integrations",
     "legal": {
       "title": "Legal",
       "description": "Ferrofolio is free software. Its source code is available to everyone who uses it.",
@@ -793,7 +642,6 @@
           "connections": "Connections & Refresh"
         }
       },
-      "tabTitle": "MCP",
       "title": "MCP server",
       "description": "Let AI assistants and MCP-compatible clients query your Ferrofolio data through the Model Context Protocol.",
       "enableLabel": "Enable MCP server",
@@ -827,68 +675,16 @@
       "updateError": "Could not update the MCP settings",
       "regenerateError": "Could not regenerate the access token"
     },
-    "sheetsIntegration": "Google Sheets",
-    "sheetsIntegrationDescription": "Configure your Google Sheets API credentials to enable data import and export",
-    "clientId": "Client ID",
-    "clientIdPlaceholder": "Enter your Google OAuth2 Client ID",
-    "clientSecret": "Client Secret",
-    "clientSecretPlaceholder": "Enter your Google OAuth2 Client Secret",
-    "export": "Export",
-    "sheets": "Google Sheets",
-    "sheetsDescription": "Configure your data export settings",
-    "globals": "Global Settings",
-    "investments": "Investments",
-    "position": "Position",
-    "contributions": "Contributions",
-    "transactions": "Transactions",
-    "historic": "Historic Data",
-    "scrape": "Import",
-    "import": "Import data",
-    "importDescription": "Configure settings for importing data",
-    "enabled": "Enabled",
-    "disabled": "Disabled",
-    "save": "Save",
     "saveSuccess": "Settings saved successfully",
     "saveError": "Failed to save settings",
     "fetchError": "Failed to fetch settings",
     "validationError": "Please fix the validation errors before saving",
-    "spreadsheetId": "Spreadsheet ID",
-    "spreadsheetIdPlaceholder": "Enter spreadsheet ID",
-    "range": "Range",
-    "rangePlaceholder": "Enter range",
-    "data": "Data",
-    "dataPlaceholder": "Enter data type(s)",
-    "selectDataTypes": "Select data types...",
     "dateFormat": "Date Format",
     "dateFormatPlaceholder": "%Y-%m-%d",
     "datetimeFormat": "Datetime Format",
     "datetimeFormatPlaceholder": "%Y-%m-%dT%H:%M:%S",
-    "filters": "Filters",
-    "optional": "Optional",
-    "extraSettings": "Extra settings",
-    "exportCurrentDate": "Export current date",
-    "noItems": "No items configured",
-    "noFilters": "No filters configured",
-    "addFilter": "Add Filter",
-    "field": "Field",
-    "valuesPlaceholder": "Values (comma separated)",
-    "configuration": "Configuration",
-    "requiredField": "This field is required",
-    "saving": "Saving...",
-    "contributionsDataOptions": {
-      "periodic": "Periodic"
-    },
-    "transactionsDataOptions": {
-      "investment": "Investment",
-      "account": "Account"
-    },
     "errors": {
-      "spreadsheetIdRequired": "Spreadsheet ID is required in Global Settings when export is enabled",
-      "rangeRequired": "Range is required. ",
-      "dataRequired": "Data is required. ",
-      "importSpreadsheetIdRequired": "Spreadsheet ID is required in Import Global Settings",
-      "clientIdRequired": "Client ID is required when configuring Google Sheets integration",
-      "clientSecretRequired": "Client Secret is required when configuring Google Sheets integration"
+      "dataRequired": "Data is required. "
     },
     "integrationHintButton": "View instructions",
     "privateKeyField": {
@@ -902,64 +698,6 @@
       "manualPlaceholder": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
     },
     "integration": {
-      "GOOGLE_SHEETS": {
-        "name": "Google Sheets",
-        "description": "Configure your Google Sheets API to enable data import and export.",
-        "help": "How to get the credentials",
-        "hint": {
-          "title": "Set up Google Sheets access",
-          "steps": [
-            [
-              "Open the ",
-              {
-                "type": "link",
-                "label": "Google Cloud Console",
-                "url": "https://console.cloud.google.com/"
-              },
-              ", create or select a project and enable the ",
-              {
-                "type": "link",
-                "label": "Google Sheets API",
-                "url": "https://console.cloud.google.com/apis/library/sheets.googleapis.com"
-              },
-              "."
-            ],
-            [
-              "Configure the ",
-              {
-                "type": "link",
-                "label": "OAuth consent screen",
-                "url": "https://console.cloud.google.com/auth/overview"
-              },
-              " and publish it **In production** (it can stay unverified), otherwise the access expires every 7 days."
-            ],
-            [
-              "Create an ",
-              {
-                "type": "link",
-                "label": "OAuth client",
-                "url": "https://console.cloud.google.com/auth/clients"
-              },
-              " of type **Web application** (Desktop app clients are no longer supported)."
-            ],
-            [
-              "Add this URL to the **Authorized redirect URIs** ",
-              {
-                "type": "copylink",
-                "label": "{{integrationCallbackUrl}}",
-                "url": "{{integrationCallbackUrl}}"
-              },
-              ". This field is **so important**."
-            ],
-            [
-              "Paste the **Client ID** and **Client secret** below, press Setup and authorize access with your Google account."
-            ],
-            [
-              "*Google may warn that the app is not verified, as it is your own app you can continue through \"Advanced\".*"
-            ]
-          ]
-        }
-      },
       "ETHERSCAN": {
         "description": "Configure your Etherscan API to increase data fetch rate for ETH and BSC (paid) nets (recommended only if standard fetch fails, or if using a paid API).",
         "help": "How to get an API key",
@@ -1219,7 +957,6 @@
         "description": "Sign in with your ChatGPT account to use the models included in your ChatGPT plan. Requires ChatGPT Plus or Pro, usage counts toward your plan limits, and requests are processed by OpenAI."
       }
     },
-    "disableIntegration": "Disable integration",
     "integrationEnabledSuccess": "{integration} integration enabled successfully",
     "integrationAwaitingAuthorization": "Waiting for authorization in your browser...",
     "integrationExpired": "Sign-in expired",
@@ -1239,7 +976,6 @@
       "LOCAL_MODELS": "Local runtime or server",
       "OPENAI_COMPATIBLE": "Compatible API"
     },
-    "aiConnectedMethods": "{count}/{total} connected",
     "chatgpt": {
       "continue": "Continue with ChatGPT",
       "usingPlan": "Using your ChatGPT plan",
@@ -1251,14 +987,13 @@
       "invalidAddress": "That address doesn't contain a sign-in response. Copy the full address from your browser."
     },
     "integrationDisabledSuccess": "{integration} integration disabled successfully",
-    "integrationRequiredMessage": "Enable the Google Sheets integration in Integrations to configure these settings.",
     "integrationInsecureKeyWarning": "This connection is not encrypted (http), so the API key is sent in plain text. Use https or only a network you trust.",
     "localModels": {
       "builtInMode": "Built-in engine",
       "serverMode": "My llama.cpp server",
       "builtInNotice": "Models run on the server with the built-in engine. It only starts when needed and stops after a while without use.",
       "serverNotice": "Enter the URL of a llama.cpp server started in router mode (without -m). Ollama, LM Studio or a single-model llama-server go in Custom AI.",
-      "envUrlNotice": "The server environment already sets FINANZE_LLAMA_SERVER_URL = {url}{key}. Leave the fields blank to use it, values entered here override it.",
+      "envUrlNotice": "The server environment already sets FERROFOLIO_LLAMA_SERVER_URL = {url}{key}. Leave the fields blank to use it, values entered here override it.",
       "envKeySuffix": " and an API key",
       "precedence": "Priority: entered values, then environment, then built-in engine.",
       "overridesEnvironment": "optional, overrides environment",
@@ -1384,7 +1119,7 @@
     "aiModels": {
       "title": "AI models",
       "description": "Default priority list for every AI feature, such as labeling suggestions and file imports. Each feature skips the models that can't do what it needs.",
-      "priorityNotice": "Models are tried in order. Methods unavailable on this platform or requiring sign-in are skipped, and a failure moves the task to the next entry.",
+      "priorityNotice": "Models are tried in order. Methods unavailable on this server or requiring sign-in are skipped, and a failure moves the task to the next entry.",
       "privacyNotice": "Each feature only sends the data it needs to the model that runs it.",
       "customModelNotice": "Some models can be slow and expensive. Faster and cheaper models are recommended for most tasks.",
       "empty": "Add the models your AI features should use.",
@@ -1407,31 +1142,15 @@
     }
   },
   "dashboard": {
-    "title": "Dashboard",
-    "welcome": "Welcome to Ferrofolio",
-    "summary": "Financial Summary",
     "recentTransactions": "Recent Transactions",
     "maturity": "Maturity",
-    "assetDistribution": "Distribution",
     "assetDistributionByType": "Product",
     "assetDistributionByEntity": "Source",
     "ongoingProjects": "Ongoing investments",
-    "noOngoingProjects": "No ongoing investments at the moment.",
-    "stockPositions": "Stocks & Funds",
-    "variableIncomeTitle": "Stocks & Funds",
-    "accountsOverview": "Accounts Overview",
-    "investmentPerformance": "Investment Performance",
     "viewAll": "View all",
-    "lastUpdated": "Last updated",
     "daysLeft": "d left",
     "daysDelay": "d delay",
     "value": "Value",
-    "roi": "ROI",
-    "shares": "shares",
-    "data": "Data",
-    "from": "From",
-    "netWorth": "Net Worth",
-    "invested": "Invested",
     "investedAmount": "Initial Value",
     "upcomingFlows": "Upcoming",
     "manageFlows": "Manage",
@@ -1446,9 +1165,6 @@
     "noDataSubtitle": "Connect your financial entities in the integrations section to see your dashboard, you can also add and import your own data!",
     "connectEntitiesButton": "Connect Entities",
     "totalValue": "Total Value",
-    "shareOfTotal": "Share of Total",
-    "ofPortfolioShareShort": "of total",
-    "stake": "Stake",
     "stakeInFunds": "Stake in Funds",
     "stakeInStocks": "Stake in Stocks",
     "stakeInCryptos": "Stake in Cryptos",
@@ -1480,18 +1196,12 @@
     "avgAnnualIncrease": "Avg. annual market increase",
     "avgAnnualCryptoIncrease": "Avg. annual crypto increase",
     "avgAnnualCommodityIncrease": "Avg. annual commodity increase",
-    "run": "Calculate",
     "reset": "Reset",
-    "active": "Forecast for {date}",
     "disclaimer": "All values are estimated for the selected future date. Revaluations configured in real estate are included. Only loans in recurring payments are considered.",
     "cashDeltaEntity": "Forecast Cash",
     "cashDeltaLabel": "Forecast Cash",
     "notShowing": "This is hidden in forecast mode",
-    "upcomingAt": "Upcoming by {date}",
     "close": "Close",
-    "calculating": "Calculating forecast...",
-    "pendingPaymentsLegendLabel": "Projected pending payments",
-    "pendingPaymentsLegend": "Projected pending cash payments of {amount} (future outflows not counted in total assets yet)",
     "negativeCashWarningTitle": "Unfeasible projection",
     "negativeCashWarning": "Projected cash would be {amount} (negative). Automatic contributions, expenses or debt payments exceed future available cash. Adjust assumptions or flows.",
     "includeRealEstateTaxes": "Include real estate taxes"
@@ -1506,9 +1216,7 @@
     "from": "From",
     "to": "To",
     "clear": "Clear",
-    "productTypes": "Products",
     "options": "Options",
-    "area": "Area",
     "stacked": "Stacked",
     "lines": "Lines",
     "showTotal": "Total",
@@ -1516,14 +1224,12 @@
     "selectAll": "Select all",
     "clearAll": "Clear all",
     "ranges": {
-      "1D": "1D",
       "ALL": "All",
       "1Y": "1Y",
       "6M": "6M",
       "3M": "3M",
       "1M": "1M",
-      "1W": "1W",
-      "YTD": "YTD"
+      "1W": "1W"
     }
   },
   "evolutionChart": {
@@ -1562,28 +1268,6 @@
   },
   "export": {
     "title": "Export & Import",
-    "intro": "Coordinate how data flows between Ferrofolio and your spreadsheets.",
-    "description": "Export your financial data to Google Sheets.",
-    "googleSheetsTitle": "Google Sheets",
-    "googleSheetsExportDialogTitle": "Google Sheets Export",
-    "googleSheetsImportDialogTitle": "Google Sheets Import",
-    "spreadsheetId": "Spreadsheet ID",
-    "configuredSections": "Configured Data",
-    "disabledMessage": "Google Sheets export is currently disabled. You can enable it in settings.",
-    "sheetNotFound": "Sheet {sheetName} doesn't exist",
-    "options": "Export options",
-    "excludeManual": "Exclude manual data",
-    "excludeManualDescription": "Non include imported or manual inserted data",
-    "noSectionsConfigured": "No sections configured",
-    "badges": {
-      "configured": "Configured",
-      "notConfigured": "Not configured"
-    },
-    "integrationRequiredMessage": "Connect Google Sheets to import or export entity positions across multiple sheets with fully customizable configurations.",
-    "importTitle": "Import user data",
-    "importDescription": "Import the latest manual data from your configured spreadsheet.",
-    "importDisabledDescription": "User data import is disabled. Enable it in settings to allow manual updates.",
-    "importButton": "Import",
     "import": {
       "entityLabel": "Target Entity",
       "entityPlaceholder": "Select or create entity",
@@ -1607,7 +1291,6 @@
       "dialogTitle": "Export data to file",
       "dialogDescription": "Pick what to include in this export and choose the desired file format.",
       "featureLabel": "What to export?",
-      "featurePlaceholder": "Select what you want to export",
       "productsLabel": "Products",
       "productsHint": "Select at least one product.",
       "productsInfo": "This feature is not product-specific. All related data will be included.",
@@ -1756,9 +1439,7 @@
       "errors": {
         "featureRequired": "Select what to import to continue.",
         "productRequired": "Select a product to continue.",
-        "fileRequired": "Choose a file to import.",
-        "dateFormatRequired": "Enter the date format used in the file.",
-        "datetimeFormatRequired": "Enter the datetime format used in the file."
+        "fileRequired": "Choose a file to import."
       },
       "toast": {
         "success": "File imported successfully. Refreshing your data...",
@@ -1785,7 +1466,6 @@
         "confirm": "Import data"
       }
     },
-    "googleSheetsImportDisclaimer": "Sheets act as a simulated data source. Their content is fully recreated on each sheets import and does not modify manual or real data. If you want to remove the imported data, simply remove the sheet or its content and import again.",
     "tabs": {
       "export": "Export",
       "import": "Import"
@@ -1795,7 +1475,6 @@
         "EXPORT": "Export templates",
         "IMPORT": "Import templates"
       },
-      "cardEmpty": "No templates yet.",
       "cardCountLabel": "{count} templates",
       "cardNotConfigured": "Not configured",
       "manageButton": "Manage",
@@ -1810,8 +1489,6 @@
       "productsLabel": "Products",
       "allProducts": "Available for all products.",
       "fieldsLabel": "Fields",
-      "sourceField": "Source field",
-      "typeLabel": "Type",
       "selectFeaturePlaceholder": "Pick a feature to see the available fields.",
       "selectProductsPlaceholder": "Select at least one product to continue.",
       "noFieldsPlaceholder": "No fields available for the selected combination.",
@@ -1821,10 +1498,7 @@
         "excluded": "Excluded"
       },
       "customNameLabel": "Custom column label",
-      "fieldHumanLabel": "Field",
       "finalColumnLabel": "Label",
-      "columnNameUnset": "Not customized",
-      "fieldKeyLabel": "Field key",
       "editTitle": "Edit template",
       "newTitle": "New template",
       "nameLabel": "Name",
@@ -1833,14 +1507,11 @@
       "productsStep": "Limit to products",
       "productsStepSingle": "Limit to products (single)",
       "productsStepMultiple": "Limit to products (multiple)",
-      "productsHint": "Leave empty to include all products.",
       "noProducts": "This feature is not product-specific.",
       "fieldsStep": "Fields & order",
       "newTemplateButton": "New template",
       "deleteTitle": "Delete template",
       "deleteMessage": "Are you sure you want to delete {name}? This cannot be undone.",
-      "templateSelectLabel": "Template",
-      "templateSelectPlaceholder": "Use all available data",
       "templateSelectInfo": "Templates control which columns are processed. Without selecting one, all available fields will be used.",
       "templateSelectNoOptions": "No templates available for this feature yet.",
       "templateSelectRequired": "Select a template to continue.",
@@ -1875,9 +1546,6 @@
         "noMatches": "No columns could be matched. Set the custom labels manually.",
         "error": "We couldn't analyze the file. Try again."
       },
-      "defaultValueBadge": "Default value",
-      "defaultValueHint": "Default value when omitted",
-      "defaultValueExplanation": "If you don't provide this field in your import data, this default value will be used:",
       "defaultValueFormLabel": "Default value",
       "defaultValuePlaceholder": "Enter a default value",
       "defaultValueNoneOption": "No default",
@@ -2010,21 +1678,15 @@
     "transactionTypes": "Transaction Types",
     "fromDate": "From Date",
     "toDate": "To Date",
-    "apply": "Apply",
     "search": "Search",
     "clear": "Clear",
-    "results": "Results",
     "noTransactionsFound": "No transactions found",
     "items": "items",
     "date": "Date",
     "name": "Name",
-    "type": "Type",
     "product": "Product",
     "amount": "Amount",
-    "entity": "Entity",
     "source": "Source",
-    "virtual": "(Virtual)",
-    "ref": "Ref",
     "orderDate": "Order Date",
     "ticker": "Ticker",
     "shares": "Shares",
@@ -2033,7 +1695,6 @@
     "fees": "Fees",
     "market": "Market",
     "retentions": "Retentions",
-    "interests": "Interests",
     "avgBalance": "Avg Balance",
     "interestRate": "Interest Rate",
     "grossAmount": "Gross Amount",
@@ -2043,17 +1704,11 @@
     "symbol": "Symbol",
     "currencyAmount": "Currency Amount",
     "contractAddress": "Contract Address",
-    "size": "Size",
-    "direction": "Direction",
-    "contractType": "Contract Type",
-    "underlyingSymbol": "Underlying",
     "addManualTransaction": "Add",
     "previous": "Previous",
     "next": "Next",
     "page": "Page",
-    "of": "of",
     "selectEntities": "Select entities...",
-    "selectAccounts": "Select accounts...",
     "selectProductTypes": "Select product types...",
     "selectTransactionTypes": "Select transaction types...",
     "scope": {
@@ -2069,7 +1724,6 @@
       "transactionType": "Transaction type",
       "pickDate": "Select a date",
       "detailsSection": "Additional details",
-      "refHelper": "Reference is generated automatically and cannot be changed after saving.",
       "suggestions": {
         "label": "Suggestions",
         "stocks": "Stocks & ETFs",
@@ -2365,14 +2019,12 @@
       "enable": "Use an external provider",
       "description": "Label the movements that none of your rules match with an external model.",
       "moreSettings": "More settings",
-      "noProviders": "No providers available.",
       "provider": "Provider",
       "connected": "Connected",
       "notConnected": "Not connected",
       "unavailableHere": "Not available on this server",
-      "providerUnavailable": "{provider} is unavailable on this platform and this entry will be skipped. Other ready priorities can still run. Its settings are kept for supported platforms.",
+      "providerUnavailable": "{provider} is unavailable on this server and this entry will be skipped. Other ready priorities can still run. Its settings are kept.",
       "connectProvider": "Configure it in integrations",
-      "connectRequired": "Connect the provider or turn off external suggestions to save.",
       "model": "Model",
       "decisionModel": "Decision model",
       "customModel": "Other model",
@@ -2391,7 +2043,7 @@
       "upstreamProviderPlaceholder": "Provider (optional)",
       "upstreamProviderHint": "Pins this entry to one upstream provider. The next labeling priority can still be used if this entry fails.",
       "priorityTitle": "Provider priority",
-      "platformPriorityNotice": "Providers are tried in order. Methods unavailable on this platform or requiring sign-in are skipped. A provider failure can also move labeling to the next entry.",
+      "priorityNotice": "Providers are tried in order. Methods unavailable on this server or requiring sign-in are skipped. A provider failure can also move labeling to the next entry.",
       "addProvider": "Add provider",
       "editProvider": "Edit {provider}",
       "removeProvider": "Remove {provider}",
@@ -2405,7 +2057,7 @@
         "expired": "Sign-in expired",
         "unavailableHere": "Unavailable here"
       },
-      "noEligibleProvider": "No configured provider is ready on this platform. Your priority list is preserved.",
+      "noEligibleProvider": "No configured provider is ready on this server. Your priority list is preserved.",
       "duplicateProvider": "Each provider, model and upstream combination must be unique.",
       "minConfidence": "Minimum confidence (%)",
       "minConfidenceHint": "Suggestions below this confidence are discarded.",
@@ -2503,7 +2155,6 @@
     "topCounterparties": "Main movements",
     "budget": {
       "title": "Budget performance",
-      "saved": "Saved",
       "needs": "Needs",
       "wants": "Wants",
       "targetInfo": "Targets come from your current recurring budget, applied to every calendar month in the period. Target percentages are shares of your recurring earnings. Actual amounts cover the selected Activity dates. Needs and Wants follow expense label subcategories. Unlabeled expenses count as Needs; movements with both subcategories count once as Wants. Invested includes net SAVINGS-labeled movements plus purchases and investments minus sales and principal repayments. Linked investment cash movements are counted only through the investment transaction.",
@@ -2519,7 +2170,6 @@
       "unlinked": "Not linked",
       "empty": "No budget entries for these months",
       "openBudget": "Open budget",
-      "difference": "Difference",
       "available": "Available",
       "exceeded": "Exceeded",
       "remaining": "Remaining",
@@ -2579,7 +2229,6 @@
   "enums": {
     "dataSource": {
       "REAL": "Real",
-      "SHEETS": "Sheets",
       "MANUAL": "Manual"
     },
     "transactionType": {
@@ -2622,8 +2271,7 @@
       "PENDING_FLOWS": "Pending",
       "BOND": "Bond",
       "DERIVATIVE": "Derivative",
-      "CREDIT": "Credit",
-      "MARKET_FORECAST": "Market Forecast"
+      "CREDIT": "Credit"
     },
     "assetType": {
       "EQUITY": "Equity",
@@ -2706,7 +2354,6 @@
     "title": "Add wallet to {entityName}",
     "fields": {
       "name": "Wallet name",
-      "address": "Address",
       "addresses": "Addresses",
       "addressNumber": "Address {number}"
     },
@@ -2750,7 +2397,6 @@
     },
     "submit": "Add wallet",
     "derived": {
-      "useXpub": "Use extended public key (xpub)",
       "manualTab": "Address",
       "xpubTab": "XPUB",
       "xpubLabel": "Extended Public Key",
@@ -2759,9 +2405,6 @@
       "scriptTypeLabel": "Script Type",
       "scriptTypePlaceholder": "Select script type",
       "scriptTypeRequired": "Script type is required.",
-      "advancedOptions": "Advanced options",
-      "accountLabel": "Account index",
-      "accountHint": "Default is 0. Change only if needed.",
       "previewButton": "Preview addresses",
       "previewError": "Failed to derive addresses. Check the xpub and try again.",
       "invalidXpub": "Invalid extended public key. Check it and try again.",
@@ -2785,10 +2428,7 @@
     "walletNamePlaceholder": "Enter wallet name",
     "wallets": "wallets",
     "wallet": "wallet",
-    "manage": "Manage",
-    "filterByWallet": "Filter by wallet",
     "walletFilterPlaceholder": "Select wallets",
-    "clearFilters": "Clear filters",
     "viewAllTokens": "View all tokens",
     "viewAddresses": "View addresses",
     "showAddresses": "Show addresses",
@@ -2811,29 +2451,21 @@
     "initialInvestment": "Investment",
     "averageBuyPrice": "Price",
     "currency": "Currency",
-    "noCommodities": "No commodities registered",
     "addFirstCommodity": "Add your first commodity entry to get started",
     "saveError": "Failed to save commodities",
     "saveSuccess": "Commodities saved successfully",
     "deleteConfirmTitle": "Delete commodity",
-    "deleteConfirmMessage": "Are you sure you want to delete \"{{name}}\"? This change isn’t applied until you save, so you can still cancel before saving.",
-    "kpis": {
-      "entries": "Entries",
-      "totalWeight": "Total Weight",
-      "initialInvestment": "Investment"
-    }
+    "deleteConfirmMessage": "Are you sure you want to delete \"{{name}}\"? This change isn’t applied until you save, so you can still cancel before saving."
   },
   "importErrors": {
     "title": "Import Warnings",
     "description": "Your data was imported successfully, but some rows were skipped due to errors. Please review and fix the following issues:",
     "previewDescription": "We could not include these rows in the preview yet. Fix the issues below before running the full import:",
-    "sheetNotFound": "Sheet Not Found",
     "missingField": "Missing Field",
     "validationError": "Validation Error",
     "unexpectedColumn": "Unexpected Column",
     "unknownError": "Unknown Error",
     "duplicated": "Duplicated Transaction",
-    "sheetNotFoundMessage": "Sheet {entry} was not found",
     "missingFieldMessage": "Missing required fields in {entry}:",
     "validationErrorMessage": "Validation errors in {entry}:",
     "unexpectedColumnMessage": "Ignored columns in {entry}:",
@@ -2842,45 +2474,8 @@
     "duplicatedMessage": "Skipped in {entry}: reference {ref} is already used by another transaction of this entity.",
     "unknownErrorMessage": "Unknown error in {entry}"
   },
-  "countries": {
-    "AT": "Austria",
-    "BE": "Belgium",
-    "BG": "Bulgaria",
-    "CY": "Cyprus",
-    "CZ": "Czech Republic",
-    "DE": "Germany",
-    "DK": "Denmark",
-    "EE": "Estonia",
-    "ES": "Spain",
-    "FI": "Finland",
-    "FR": "France",
-    "GB": "United Kingdom",
-    "GR": "Greece",
-    "HR": "Croatia",
-    "HU": "Hungary",
-    "IE": "Ireland",
-    "IS": "Iceland",
-    "IT": "Italy",
-    "LI": "Liechtenstein",
-    "LT": "Lithuania",
-    "LU": "Luxembourg",
-    "LV": "Latvia",
-    "MT": "Malta",
-    "NL": "Netherlands",
-    "NO": "Norway",
-    "PL": "Poland",
-    "PT": "Portugal",
-    "RO": "Romania",
-    "SE": "Sweden",
-    "SI": "Slovenia",
-    "SK": "Slovakia",
-    "XX": "Other"
-  },
   "banking": {
     "title": "Banking",
-    "subtitle": "Manage your accounts, cards, and loans",
-    "showNumbers": "Show details",
-    "hideNumbers": "Hide details",
     "totalBalance": "Total Balance",
     "totalCreditCardUsed": "Credit card used",
     "totalDebt": "Outstanding Debt",
@@ -2890,39 +2485,20 @@
     "cards": "Cards",
     "loans": "Loans",
     "loansAndCredits": "Loans & Credits",
-    "credit": "credit",
     "creditDrawn": "Drawn Amount",
     "creditLimit": "Credit Limit",
     "availableCredit": "Available",
     "card": "card",
     "loan": "loan",
-    "available": "Available",
     "used": "Used",
-    "limit": "Limit",
     "utilization": "Utilization",
-    "inactive": "Inactive",
     "principalOutstanding": "Outstanding",
     "installment": "Installment",
     "next": "Next",
-    "monthlyInstallment": "Monthly Installment",
-    "installmentByFrequency": {
-      "WEEKLY": "Weekly Installment",
-      "BIWEEKLY": "Biweekly Installment",
-      "SEMIMONTHLY": "Semi-monthly Installment",
-      "MONTHLY": "Monthly Installment",
-      "BIMONTHLY": "Bimonthly Installment",
-      "QUARTERLY": "Quarterly Installment",
-      "SEMIANNUAL": "Semiannual Installment",
-      "YEARLY": "Yearly Installment"
-    },
     "interestRate": "Interest Rate",
-    "nextPayment": "Next Payment",
     "originalAmount": "Original Amount",
     "principalPaid": "Principal Paid",
     "repaymentProgress": "Repayment Progress",
-    "noData": "No Banking Data Available",
-    "noDataDescription": "Connect your banking accounts to view accounts, cards, and loans information.",
-    "paymentDate": "Payment Date",
     "retainedAmount": "Retained Amount",
     "pendingTransfers": "Pending Transfers",
     "sortByAmount": "Sort by amount",
@@ -2957,20 +2533,13 @@
     "pendingMoney": "Pending",
     "pendingMoneyDescription": "Manage your one-time income and expenses",
     "autoContributions": "Contributions",
-    "autoContributionsDescription": "Review your periodic investment contributions",
     "cashflow": "Activity",
     "cashflowDescription": "Analyze your income and spending, organize movements with labels and rules",
-    "labels": "Labels & Rules",
-    "labelsDescription": "Organize your account movements with labels",
     "tabs": {
       "overview": "Overview",
       "earnings": "Earnings",
       "expenses": "Expenses",
       "investments": "Investments"
-    },
-    "overview": {
-      "suggestionsHint": "{count} suggested recurring expenses from your loans",
-      "review": "Review"
     },
     "upcoming": {
       "title": "Upcoming",
@@ -3010,7 +2579,6 @@
     "date": "Date",
     "enabled": "Enabled",
     "disabled": "Disabled",
-    "saveAll": "Save All",
     "deleteConfirm": "Are you sure you want to delete this {type}?",
     "deleteConfirmTitle": "Delete {type}",
     "deleteLinkedWarning": "Note: This {type} is linked to a real estate operation. Deleting it will affect the related real estate.",
@@ -3044,8 +2612,6 @@
       "SEMIANNUALLY": "Semi-annually",
       "YEARLY": "Yearly"
     },
-    "pendingEarnings": "Pending Earnings",
-    "pendingExpenses": "Pending Expenses",
     "totalPendingEarnings": "Total pending earnings",
     "totalPendingExpenses": "Total pending expenses",
     "noPendingEarnings": "No pending earnings",
@@ -3069,7 +2635,6 @@
       "COMPLETED": "Completed"
     },
     "unsavedChanges": "You have unsaved changes",
-    "requiredFields": "Required fields",
     "sortBy": "Sort",
     "sortByAmount": "Amount",
     "sortByDate": "Date",
@@ -3089,8 +2654,6 @@
     "remainingCash": "Remaining cash",
     "remainingCashDescription": "Monthly earnings left after recurring expenses and investments ({percentage}% of earnings).",
     "monthlyInvestedAmount": "Invested",
-    "savingsRate": "Savings rate",
-    "investedRate": "Invested rate",
     "ofEarnings": "of earnings",
     "expensesOverrunTitle": "Budget overrun",
     "expensesOverrunMessage": "Expenses exceed earnings by {percentage}% this month.",
@@ -3099,12 +2662,9 @@
       "loanPayment": "{loanName} Payment",
       "loanName": "Loan",
       "loanCategory": "Loans",
-      "monthly": "monthly",
-      "until": "Until",
       "add": "Add",
       "acceptedSuccess": "Loan suggestion accepted",
-      "acceptedError": "Error accepting suggestion",
-      "found": "found"
+      "acceptedError": "Error accepting suggestion"
     },
     "contributionFrequency": {
       "WEEKLY": "Weekly",
@@ -3116,21 +2676,14 @@
       "SEMIANNUAL": "Semiannual",
       "YEARLY": "Yearly"
     },
-    "monthlyAverageContributions": "Monthly auto contributions",
     "contributionsShort": "Contributions",
     "contributionsPopoverTitle": "Automatic contributions",
     "contributionsPopoverDetails": "{count} active periodic contributions totaling {amount} monthly.",
     "contributionsPopoverCta": "See details",
-    "noContributions": "No contributions configured",
-    "monthlyAverage": "Monthly avg.",
-    "targetType": "Target Type",
     "targetSubtype": "Target subtype",
     "target": "Target",
-    "alias": "Alias",
     "noAutoContributionsTitle": "No auto contributions",
     "noAutoContributionsDescription": "Configure periodic investment contributions in your integrations to track your automated investing, you can also add them manually here!",
-    "goToIntegrations": "Go to Integrations",
-    "contributionsDistribution": "Contribution distribution",
     "other": "Other",
     "monthlyAverageContribution": "Monthly",
     "source": "Source",
@@ -3146,7 +2699,6 @@
       "cryptoTargetIdentifier": "Symbol or contract address",
       "currency": "Currency",
       "suggestions": "Suggestions",
-      "noSuggestions": "No suggestions available",
       "unsavedBadge": "Unsaved",
       "warnings": {
         "isin": "Review the ISIN format (2 letters followed by 10 alphanumeric characters).",
@@ -3207,7 +2759,6 @@
         "amount": "Repaid capital",
         "date": "Date",
         "interests": "Interests",
-        "retentions": "Retentions",
         "fees": "Fees",
         "confirm": "Amortize",
         "invalidAmount": "Enter a valid amount",
@@ -3232,7 +2783,6 @@
         "title": "Unsettle investment",
         "message": "This will restore the investment as active and remove the transactions created at settlement.",
         "confirm": "Unsettle",
-        "success": "Investment restored",
         "error": "Could not unsettle the investment"
       },
       "actions": {
@@ -3270,8 +2820,6 @@
           "entityNameExists": "An entity with this name already exists"
         },
         "genericError": "We couldn't build that position with the provided values.",
-        "pendingChangesTitle": "Draft manual updates",
-        "pendingChangesDescription": "Review manual assets before saving.",
         "status": {
           "new": "New",
           "updated": "Updated"
@@ -3291,9 +2839,7 @@
         },
         "form": {
           "createTitle": "Add an account",
-          "createDescription": "Fill in the account details to track it manually.",
-          "editTitle": "Edit bank account",
-          "editDescription": "Update the selected manual bank account."
+          "editTitle": "Edit bank account"
         },
         "fields": {
           "type": "Account type",
@@ -3325,9 +2871,7 @@
         },
         "form": {
           "createTitle": "Add a card",
-          "createDescription": "Provide the card information to manage it manually.",
-          "editTitle": "Edit card",
-          "editDescription": "Update the selected manual card."
+          "editTitle": "Edit card"
         },
         "fields": {
           "type": "Card type",
@@ -3352,9 +2896,7 @@
         },
         "form": {
           "createTitle": "Add a loan",
-          "createDescription": "Enter the loan details to manage it manually.",
-          "editTitle": "Edit loan",
-          "editDescription": "Update the selected manual loan."
+          "editTitle": "Edit loan"
         },
         "fields": {
           "type": "Loan type",
@@ -3362,9 +2904,7 @@
           "interestRate": "Interest rate",
           "currentInstallment": "Current installment",
           "principalOutstanding": "Principal outstanding",
-          "principalPaid": "Principal paid",
           "interestType": "Interest type",
-          "nextPaymentDate": "Next payment date",
           "euriborRate": "Euribor rate",
           "fixedYears": "Fixed-rate years",
           "creation": "Start date",
@@ -3374,7 +2914,6 @@
           "customYearsPlaceholder": "Years",
           "installmentFrequency": "Installment frequency",
           "fixedInterestRate": "Fixed interest rate",
-          "trackLoan": "Update loan automatically",
           "trackLoanLabel": "Auto-update",
           "trackLoanInfo": "Automatically recalculates the installment, interests, and outstanding principal over time. Only for fixed interest loans."
         },
@@ -3403,9 +2942,7 @@
         },
         "form": {
           "createTitle": "Add a credit line",
-          "createDescription": "Enter the credit line details to manage it manually.",
-          "editTitle": "Edit credit line",
-          "editDescription": "Update the selected manual credit line."
+          "editTitle": "Edit credit line"
         },
         "fields": {
           "creditLimit": "Credit limit",
@@ -3428,9 +2965,7 @@
         },
         "form": {
           "createTitle": "Add fund portfolio",
-          "createDescription": "Set up a portfolio to group manually tracked funds.",
-          "editTitle": "Edit fund portfolio",
-          "editDescription": "Update the selected manual fund portfolio."
+          "editTitle": "Edit fund portfolio"
         },
         "fields": {
           "name": "Portfolio name",
@@ -3446,7 +2981,6 @@
         "quickDrafts": {
           "title": "Existing fund portfolios",
           "description": "Review these portfolios before saving to link funds immediately.",
-          "entity": "Entity: {{name}}",
           "actions": {
             "edit": "Edit draft portfolio",
             "delete": "Remove draft portfolio"
@@ -3468,9 +3002,7 @@
         },
         "form": {
           "createTitle": "Add fund",
-          "createDescription": "Fill in the fund details to track it manually.",
-          "editTitle": "Edit fund",
-          "editDescription": "Update the selected manual fund."
+          "editTitle": "Edit fund"
         },
         "fields": {
           "isin": "ISIN",
@@ -3485,7 +3017,6 @@
         "helpers": {
           "investmentExclusive": "Only one of initial investment or average buy price can be filled.",
           "portfolioRecommendation": "Create a fund portfolio first to group fund positions under it.",
-          "portfolioLinkHint": "Linking a fund to a portfolio helps aggregate performance across funds.",
           "unknownLinkedPortfolio": "Previously linked portfolio",
           "keepingLinkedPortfolio": "We kept the previous portfolio link. Create or refresh fund portfolios to change it."
         },
@@ -3506,9 +3037,7 @@
         },
         "form": {
           "createTitle": "Add stock",
-          "createDescription": "Provide the stock details to track it manually.",
-          "editTitle": "Edit stock",
-          "editDescription": "Update the selected manual stock."
+          "editTitle": "Edit stock"
         },
         "fields": {
           "ticker": "Ticker",
@@ -3538,9 +3067,7 @@
         },
         "form": {
           "createTitle": "Add crypto",
-          "createDescription": "Provide the crypto details to track it manually.",
-          "editTitle": "Edit crypto",
-          "editDescription": "Update the selected manual crypto."
+          "editTitle": "Edit crypto"
         },
         "fields": {
           "symbol": "Symbol",
@@ -3552,17 +3079,9 @@
           "investmentCurrency": "Investment currency"
         },
         "helpers": {
-          "searchBySymbol": "Search by symbol",
-          "searchByName": "Search by name",
-          "symbolPlaceholder": "e.g. BTC, ETH",
-          "namePlaceholder": "e.g. Bitcoin, Ethereum",
           "unitPrice": "Unit price",
           "marketValue": "Market value",
           "selectPlatform": "Available platforms",
-          "platformHint": "Select a platform to auto-fill the entity.",
-          "searchResults": "Search results",
-          "noResults": "No results found",
-          "clearSelection": "Clear selection",
           "existing": "Existing"
         },
         "validation": {
@@ -3579,13 +3098,10 @@
         },
         "form": {
           "createTitle": "Add deposit",
-          "createDescription": "Enter the deposit information to manage it manually.",
-          "editTitle": "Edit deposit",
-          "editDescription": "Update the selected manual deposit."
+          "editTitle": "Edit deposit"
         },
         "fields": {
           "amount": "Amount",
-          "expectedInterests": "Expected interests",
           "interestRate": "Interest rate",
           "creation": "Start date",
           "maturity": "Maturity"
@@ -3601,15 +3117,12 @@
         },
         "form": {
           "createTitle": "Add factoring",
-          "createDescription": "Provide the factoring details to track it manually.",
-          "editTitle": "Edit factoring",
-          "editDescription": "Update the selected manual factoring entry."
+          "editTitle": "Edit factoring"
         },
         "fields": {
           "amount": "Amount",
           "interestRate": "Interest rate",
           "lateInterestRate": "Late interest rate",
-          "profitability": "Profitability",
           "start": "Start date",
           "maturity": "Maturity",
           "type": "Type",
@@ -3626,16 +3139,13 @@
         },
         "form": {
           "createTitle": "Add real estate CF",
-          "createDescription": "Enter the project details to track it manually.",
-          "editTitle": "Edit real estate CF",
-          "editDescription": "Update the selected manual real estate CF position."
+          "editTitle": "Edit real estate CF"
         },
         "fields": {
           "amount": "Amount",
           "pendingAmount": "Pending amount",
           "interestRate": "Interest rate",
           "extendedInterestRate": "Extended interest rate",
-          "profitability": "Profitability",
           "start": "Start date",
           "maturity": "Maturity",
           "extendedMaturity": "Extended maturity",
@@ -3666,8 +3176,6 @@
         "YEARLY": "Yearly"
       },
       "scenarios": "Scenarios",
-      "addScenario": "Add scenario",
-      "removeScenario": "Remove scenario",
       "scenarioName": "Scenario {number}",
       "annualReturn": "Annual return (%)",
       "annualReturnPlaceholder": "Expected return",
@@ -3676,14 +3184,11 @@
       "targetAmount": "Target amount",
       "targetAmountPlaceholder": "Desired final balance",
       "retirement": "Retirement",
-      "enableRetirement": "Calculate retirement phase",
       "withdrawalAmount": "Withdrawal per period",
       "withdrawalAmountPlaceholder": "Amount to withdraw",
       "withdrawalYears": "Withdrawal years",
       "withdrawalYearsPlaceholder": "Years of retirement",
       "calculate": "Calculate",
-      "results": "Results",
-      "noResults": "Configure and calculate to see results",
       "finalBalance": "Final balance",
       "totalContributions": "Total contributions",
       "totalRevaluation": "Total gains",
@@ -3702,11 +3207,6 @@
         "month": "Month {period}",
         "quarter": "Quarter {period}"
       },
-      "balance": "Balance",
-      "contributed": "Contributed",
-      "gains": "Gains",
-      "withdrawal": "Withdrawal",
-      "remaining": "Remaining",
       "chart": {
         "capital": "Capital",
         "gains": "Gains",
@@ -3716,10 +3216,7 @@
       "errors": {
         "calculationFailed": "Calculation failed. Please check your inputs.",
         "atLeastOneScenario": "Add at least one scenario.",
-        "invalidYears": "Enter valid investment years.",
-        "invalidContributionOrTarget": "Enter either a periodic contribution or a target amount per scenario.",
-        "invalidRetirement": "Enter either withdrawal amount or withdrawal years for retirement.",
-        "invalidAnnualReturn": "Enter a valid annual return percentage."
+        "invalidRetirement": "Enter either withdrawal amount or withdrawal years for retirement."
       },
       "mode": {
         "label": "Calculation mode",
@@ -3733,9 +3230,7 @@
         "retirementDesc": "Calculate required contribution for desired retirement income"
       },
       "summary": {
-        "title": "Summary",
-        "scenario": "Scenario",
-        "compare": "Compare scenarios"
+        "title": "Summary"
       },
       "yearlyView": "By Year",
       "periodView": "By Period",
@@ -3749,7 +3244,6 @@
     "title": "Real Estate",
     "linkedToPosition": "Linked to loan",
     "notLinked": "Not linked",
-    "properties": "Properties",
     "summary": "Summary",
     "addProperty": "Add",
     "editProperty": "Edit",
@@ -3791,7 +3285,6 @@
       "totalExpenses": "Total expenses",
       "totalCost": "Total cost",
       "purchaseConceptDescription": "Purchase expense concept",
-      "suggestedConcepts": "Suggested concepts:",
       "calculateByPercentage": "Calculate by percentage",
       "percentageOfPurchasePrice": "Percentage of purchase price",
       "of": "of",
@@ -3805,7 +3298,6 @@
       "valuations": "Valuations",
       "addValuation": "Add",
       "date": "Date",
-      "amount": "Value",
       "notes": "Notes",
       "annualAppreciation": "Annual appreciation (%)"
     },
@@ -3813,27 +3305,19 @@
       "vacancyRate": "Vacancy rate (%)"
     },
     "costs": {
-      "percentageOfRent": "% of rent",
       "calculateByRentPercentage": "Calculate by percentage of rent",
-      "calculate": "Calculate",
       "percentageOfTotalRent": "Percentage of total rent"
     },
     "loans": {
       "associatedLoans": "Associated loans",
       "addLoan": "Add",
-      "loanType": "Loan type",
-      "loanAmount": "Loan amount",
-      "interestRate": "Interest rate",
       "euriborRate": "Euribor",
-      "interestType": "Interest type",
-      "fixedYears": "Fixed years",
       "fixedYearsLabel": "Fixed rate years",
       "fixedInterestRateLabel": "Fixed interest rate",
       "fromLabel": "From",
       "untilLabel": "Until",
       "termShortcut": "Term",
       "yearsShort": "y",
-      "customYears": "Custom",
       "customYearsPlaceholder": "Years",
       "existingLoan": "Existing Loan",
       "standard": "Standard",
@@ -3850,47 +3334,16 @@
       "noAssociatedLoans": "No associated loans",
       "paymentDate": "Payment date",
       "principalOutstanding": "Principal outstanding",
-      "principalPaid": "Principal paid",
-      "monthlyPayment": "Current installment",
       "installmentFrequencyLabel": "Installment frequency",
       "capitalContributed": "Capital contributed",
-      "totalFinanced": "Total financed",
-      "precalculate": "Precalculate",
-      "associateExisting": "Associate existing",
-      "disassociate": "Disassociate"
+      "totalFinanced": "Total financed"
     },
     "flows": {
-      "costs": "Costs",
-      "utilities": "Utilities",
-      "rent": "Rent",
-      "addCost": "Add cost",
-      "addUtility": "Add",
-      "addRent": "Add",
       "addExpense": "Add",
       "addSupply": "Add",
       "addRental": "Add",
       "maximumAmount": "Maximum amount",
       "taxDeductible": "Tax deductible",
-      "frequency": "Frequency",
-      "monthlyCosts": "Monthly costs",
-      "monthlyIncome": "Monthly income",
-      "annualIncome": "Annual income",
-      "monthlyExpenses": "Monthly expenses",
-      "annualExpenses": "Annual expenses",
-      "marginalTaxRate": "Marginal tax rate",
-      "estimatedTaxes": "Estimated taxes",
-      "costSuggestions": {
-        "community": "Community fee",
-        "insurance": "Home insurance",
-        "ibi": "Property tax",
-        "management": "Management"
-      },
-      "utilitySuggestions": {
-        "electricity": "Electricity",
-        "gas": "Gas",
-        "water": "Water",
-        "internet": "Internet"
-      },
       "genericNames": {
         "mortgage": "Mortgage",
         "community": "Community fee",
@@ -3900,20 +3353,13 @@
         "gas": "Gas",
         "water": "Water",
         "internet": "Internet",
-        "rent": "Rent",
-        "notary": "Notary",
-        "propertyRegistry": "Property Registry",
-        "realEstate": "Real Estate Agency",
-        "transferTax": "Property Transfer Tax",
-        "homeInsurancePurchase": "Home Insurance"
+        "rent": "Rent"
       },
       "categories": {
         "loans": "Loans",
         "propertyCosts": "Property Costs",
         "utilities": "Utilities",
-        "propertyIncome": "Property Income",
-        "purchaseCosts": "Purchase Costs",
-        "insurance": "Insurance"
+        "propertyIncome": "Property Income"
       },
       "purchaseConcepts": {
         "notary": "Notary",
@@ -3926,27 +3372,6 @@
         "mortgageFormalization": "Mortgage Formalization Costs",
         "damageInsurance": "Damage Insurance",
         "renovation": "Renovation"
-      },
-      "categoryNames": {
-        "purchaseCosts": "purchase costs",
-        "propertyCosts": "property costs",
-        "insurance": "insurance",
-        "utilities": "utilities",
-        "loans": "loans",
-        "mortgages": "mortgage"
-      },
-      "flowNameFilters": {
-        "gas": "gas",
-        "water": "water",
-        "electricity": "electricity",
-        "light": "light",
-        "home": "home"
-      },
-      "flowTypeLabels": {
-        "rent": "Rent",
-        "cost": "Cost",
-        "supply": "Supply",
-        "loan": "Loan"
       }
     },
     "analysis": {
@@ -4001,7 +3426,6 @@
       "estimatedAnnualTax": "Estimated annual tax:",
       "monthlyPayment": "Current installment",
       "monthlyAmount": "Monthly amount",
-      "monthlyIncomeGross": "Monthly income (gross):",
       "monthlyIncome": "Monthly income:",
       "totalMonthlyExpenses": "Total monthly expenses:",
       "annualIncome": "Annual income:",
@@ -4015,7 +3439,6 @@
       "equity": "Equity",
       "monthlyInterest": "Installment interest",
       "taxDeductible": "Deductible",
-      "taxDeductibleShort": "deductible",
       "taxableAmount": "Taxable amount",
       "totalReturn": "CoC + Amort.",
       "totalReturnDescription": "CoC including principal repayment",
@@ -4080,16 +3503,6 @@
       "unlinkLoanWarning": "This action cannot be undone.",
       "unlinkLoanConfirm": "Unlink",
       "unlinkLoanCancel": "Cancel"
-    },
-    "validation": {
-      "title": "Validation Errors",
-      "nameRequired": "Name is required",
-      "purchaseDateRequired": "Purchase date is required",
-      "purchasePriceRequired": "Purchase price is required",
-      "marketValueRequired": "Estimated market value is required",
-      "amountRequired": "Amount is required",
-      "conceptRequired": "Concept is required",
-      "rentPaymentDateRequired": "Rent payment date is required"
     },
     "success": {
       "created": "Property created successfully",

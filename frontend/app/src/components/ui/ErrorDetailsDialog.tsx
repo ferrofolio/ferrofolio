@@ -28,8 +28,6 @@ export function ErrorDetailsDialog({
 
   const getErrorTypeDisplay = (type: ImportErrorType) => {
     switch (type) {
-      case ImportErrorType.SHEET_NOT_FOUND:
-        return t.importErrors.sheetNotFound
       case ImportErrorType.MISSING_FIELD:
         return t.importErrors.missingField
       case ImportErrorType.VALIDATION_ERROR:
@@ -45,16 +43,6 @@ export function ErrorDetailsDialog({
 
   const renderErrorDetails = (error: ImportError) => {
     switch (error.type) {
-      case ImportErrorType.SHEET_NOT_FOUND:
-        return (
-          <div className="text-sm text-gray-600 dark:text-gray-400">
-            {t.importErrors.sheetNotFoundMessage.replace(
-              "{entry}",
-              error.entry,
-            )}
-          </div>
-        )
-
       case ImportErrorType.MISSING_FIELD:
         return (
           <div className="text-sm text-gray-600 dark:text-gray-400">
@@ -193,9 +181,9 @@ export function ErrorDetailsDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-[12000] flex items-center justify-center bg-black/50 p-4">
+    <div className="fixed inset-0 z-12000 flex items-center justify-center bg-black/50 p-4">
       <Card className="w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col">
-        <CardHeader className="flex-shrink-0">
+        <CardHeader className="shrink-0">
           <CardTitle className="text-orange-600 dark:text-orange-400">
             {t.importErrors.title}
           </CardTitle>
@@ -234,7 +222,7 @@ export function ErrorDetailsDialog({
               ))}
           </div>
         </CardContent>
-        <CardFooter className="flex-shrink-0 flex justify-end">
+        <CardFooter className="shrink-0 flex justify-end">
           <Button onClick={onClose}>{t.common.confirm}</Button>
         </CardFooter>
       </Card>

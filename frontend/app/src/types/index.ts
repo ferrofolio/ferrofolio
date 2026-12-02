@@ -25,7 +25,6 @@ export enum EntityType {
   FINANCIAL_INSTITUTION = "FINANCIAL_INSTITUTION",
   CRYPTO_WALLET = "CRYPTO_WALLET",
   CRYPTO_EXCHANGE = "CRYPTO_EXCHANGE",
-  MARKET_FORECAST_PLATFORM = "MARKET_FORECAST_PLATFORM",
   COMMODITY = "COMMODITY",
 }
 
@@ -38,7 +37,6 @@ export enum EntityOrigin {
 
 export enum DataSource {
   REAL = "REAL",
-  SHEETS = "SHEETS",
   MANUAL = "MANUAL",
 }
 
@@ -108,20 +106,6 @@ export interface Entity {
   fetchable?: boolean
   allows_hd_wallet?: boolean | null
   accounts?: EntityAccountInfo[]
-  internal_features?: InternalFeature[]
-}
-
-export enum InternalFeature {
-  TWO_FACTOR_OLD_TXS = "TWO_FACTOR_OLD_TXS",
-}
-
-export enum FetchStage {
-  MAIN = "MAIN",
-  TWO_FACTOR_OLD_TXS = "TWO_FACTOR_OLD_TXS",
-}
-
-export enum OldTxsRequirement {
-  MAIN_DEVICE_SIGNATURE = "MAIN_DEVICE_SIGNATURE",
 }
 
 export enum EntitySessionCategory {
@@ -137,8 +121,6 @@ export enum EntitySessionCategory {
 
 export enum PinChannel {
   SMS = "SMS",
-  EMAIL = "EMAIL",
-  APP = "APP",
 }
 
 export interface PinDetails {
@@ -153,14 +135,9 @@ export enum EntitySetupLoginType {
 }
 
 export enum CredentialType {
-  ID = "ID",
-  USER = "USER",
-  PASSWORD = "PASSWORD",
   PIN = "PIN",
   PHONE = "PHONE",
-  EMAIL = "EMAIL",
   API_TOKEN = "API_TOKEN",
-  INTERNAL = "INTERNAL",
   INTERNAL_TEMP = "INTERNAL_TEMP",
 }
 
@@ -181,7 +158,6 @@ export enum AuthResultCode {
   INVALID_CREDENTIALS = "INVALID_CREDENTIALS",
   USER_NOT_FOUND = "USER_NOT_FOUND",
   UNEXPECTED_ERROR = "UNEXPECTED_ERROR",
-  REGION_RESTRICTED = "REGION_RESTRICTED",
 }
 
 export interface ChangePasswordRequest {
@@ -196,15 +172,6 @@ export interface User {
   path: string
 }
 
-export enum FFStatus {
-  ON = "ON",
-  OFF = "OFF",
-}
-
-export type FFValue = FFStatus | string
-
-export type FeatureFlags = Record<string, FFValue>
-
 export interface StatusResponse {
   status: "LOCKED" | "UNLOCKED"
   lastLogged?: string | null
@@ -218,7 +185,6 @@ export interface StatusResponse {
     publicUrl?: string | null
     capabilities?: string[]
   }
-  features: FeatureFlags
 }
 
 export interface LoginRequest {
@@ -226,7 +192,6 @@ export interface LoginRequest {
   credentials: Record<string, string>
   code?: string
   processId?: string
-  token?: string
   entityAccountId?: string
   accountName?: string
 }
@@ -237,32 +202,21 @@ export interface FetchRequest {
   credentials?: Record<string, string>
   code?: string
   processId?: string
-  token?: string
   avoidNewLogin?: boolean
   deep?: boolean
-  twoFactorOldTxs?: boolean
-  stage?: FetchStage
   entityAccountId?: string
 }
 
 export enum LoginConfirmationType {
   IN_APP = "IN_APP",
   AUTHENTICATOR = "AUTHENTICATOR",
-  CHALLENGE = "CHALLENGE",
-}
-
-export enum ChallengeType {
-  RECAPTCHA = "RECAPTCHA",
-  AWSWAF = "AWSWAF",
 }
 
 export interface LoginResponse {
   code: LoginResultCode
   processId?: string
   confirmationType?: LoginConfirmationType
-  challengeType?: ChallengeType
   details?: {
-    challengeDomain?: string
     wait?: number
     pinLength?: number
     [key: string]: any
@@ -276,16 +230,11 @@ export interface FetchResponse {
   details?: {
     wait?: number
     processId?: string
-    challengeType?: ChallengeType
-    challengeDomain?: string
     credentials?: Record<string, string>
     failedFeatures?: Feature[]
     completedFeatures?: Feature[]
-    stage?: FetchStage
-    message?: string | null
     pinLength?: number
     pinChannel?: PinChannel
-    oldTxsRequirement?: OldTxsRequirement
   }
 }
 
@@ -297,7 +246,6 @@ export interface UpdateTrackedResult {
 }
 
 export enum ImportErrorType {
-  SHEET_NOT_FOUND = "SHEET_NOT_FOUND",
   MISSING_FIELD = "MISSING_FIELD",
   VALIDATION_ERROR = "VALIDATION_ERROR",
   UNEXPECTED_COLUMN = "UNEXPECTED_COLUMN",
@@ -428,30 +376,6 @@ export interface Settings {
     defaultCurrency: string
     defaultCommodityWeightUnit: string
     editMode: EditMode
-  }
-  export?: {
-    sheets?: {
-      globals?: {
-        spreadsheetId?: string
-        datetimeFormat?: string
-        dateFormat?: string
-      }
-      position?: any[]
-      contributions?: any[]
-      transactions?: any[]
-      historic?: any[]
-    }
-  }
-  importing?: {
-    sheets?: {
-      globals?: {
-        spreadsheetId?: string
-        datetimeFormat?: string
-        dateFormat?: string
-      }
-      position?: any[]
-      transactions?: any[]
-    }
   }
   assets: {
     accounts?: AccountAssetConfig
@@ -641,11 +565,6 @@ export interface ConnectExternalEntityRequest {
   relink?: boolean
   completion_url?: string | null
   psu_type?: ExternalEntityPsuType | null
-}
-
-export interface GoogleIntegrationCredentials {
-  client_id: string
-  client_secret: string
 }
 
 export interface EtherscanIntegrationData {

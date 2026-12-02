@@ -35,7 +35,6 @@ import {
   type Entity,
   type Feature,
 } from "@/types"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 const MANUAL_POSITION_ASSETS = Object.keys(
   manualPositionConfigs,
@@ -1326,14 +1325,6 @@ export function ManualPositionsManager({
     setDrafts(initialDrafts)
   }, [closeForm, hasLocalChanges, initialDrafts, isQuickMode, isSaving])
 
-  useModalBackHandler(showCancelConfirm, () => setShowCancelConfirm(false))
-  useModalBackHandler(showDiscardFormConfirm, () =>
-    setShowDiscardFormConfirm(false),
-  )
-  useModalBackHandler(deleteTarget !== null, () => setDeleteTarget(null))
-  useModalBackHandler(formState !== null, handleCloseForm)
-  useModalBackHandler(isEditMode && !formState, handleCancelEdit)
-
   const assetTitle = translate(`${assetPath}.title`)
   const assetDescription = translate(`${assetPath}.description`)
 
@@ -2011,7 +2002,7 @@ export function ManualPositionsManager({
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[16000]"
+            className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-16000"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -2445,7 +2436,7 @@ export function ManualPositionsEditBanner({
       )}
     >
       <div className="flex items-center gap-2 min-w-0">
-        <div className="relative flex-shrink-0">
+        <div className="relative shrink-0">
           <Pencil className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
         </div>
         <span className="text-sm font-medium text-blue-700 dark:text-blue-300 truncate">
@@ -2457,14 +2448,14 @@ export function ManualPositionsEditBanner({
             <span className="text-xs text-blue-600/80 dark:text-blue-400/80 truncate hidden sm:inline">
               {translate("management.unsavedChanges")}
             </span>
-            <span className="relative flex h-2 w-2 flex-shrink-0 sm:hidden">
+            <span className="relative flex h-2 w-2 shrink-0 sm:hidden">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
               <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
             </span>
           </>
         )}
       </div>
-      <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
+      <div className="ml-auto flex items-center gap-1.5 shrink-0">
         <Button
           variant="ghost"
           size="sm"

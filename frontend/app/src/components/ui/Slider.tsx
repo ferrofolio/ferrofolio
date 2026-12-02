@@ -128,7 +128,7 @@ function Slider({
           max={exponential ? POSITION_STEPS : max}
           step={exponential ? 1 : step}
           disabled={disabled}
-          className="relative flex h-6 w-full touch-none select-none items-center data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
+          className="relative flex h-6 w-full touch-none select-none items-center data-disabled:cursor-not-allowed data-disabled:opacity-50"
         >
           <SliderPrimitive.Track className="relative h-1 w-full grow overflow-hidden rounded-full bg-muted">
             <SliderPrimitive.Range className="absolute h-full bg-primary" />
@@ -141,7 +141,7 @@ function Slider({
             aria-valuemax={max}
             aria-valuenow={current ?? min}
             aria-valuetext={withUnit(valueText)}
-            className="relative block h-4 w-4 cursor-grab rounded-full border-2 border-primary bg-background shadow-md transition-transform after:absolute after:-inset-3 after:content-[''] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-110 active:cursor-grabbing data-[disabled]:cursor-not-allowed"
+            className="relative block h-4 w-4 cursor-grab rounded-full border-2 border-primary bg-background shadow-md transition-transform after:absolute after:-inset-3 after:content-[''] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background active:scale-110 active:cursor-grabbing data-disabled:cursor-not-allowed"
           />
         </SliderPrimitive.Root>
         {showLimits && (

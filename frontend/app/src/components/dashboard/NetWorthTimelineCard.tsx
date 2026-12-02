@@ -5,6 +5,7 @@ import {
   CartesianGrid,
   ComposedChart,
   Line,
+  type MouseHandlerDataParam,
   ReferenceArea,
   ReferenceLine,
   ResponsiveContainer,
@@ -39,7 +40,6 @@ import {
   formatDate,
 } from "@/lib/formatters"
 import { cn } from "@/lib/utils"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import {
   ASSET_TYPE_TO_COLOR_MAP,
   getIconForAssetType,
@@ -153,7 +153,7 @@ function rangeCutoff(range: RangeKey): string | null {
   return d.toISOString().split("T")[0]
 }
 
-const PREFS_KEY = "finanze.networth-timeline-opts"
+const PREFS_KEY = "ferrofolio.networth-timeline-opts"
 
 function readPrefs(): {
   chartType: "stacked" | "lines"
@@ -248,8 +248,6 @@ export default function NetWorthTimelineCard({
       void e
     }
   }, [chartType, showTotal, fitYAxis, hiddenTypes])
-
-  useModalBackHandler(expanded, () => setExpanded(false))
 
   const loadedRef = useRef(false)
   const fetchSeqRef = useRef(0)
@@ -471,17 +469,18 @@ export default function NetWorthTimelineCard({
     setCustomTo("")
   }, [])
 
-  const handleDragStart = useCallback((e: { activeLabel?: string } | null) => {
+  // The X axis is keyed by ISO dates; Recharts types a label as string or number.
+  const handleDragStart = useCallback((e: MouseHandlerDataParam | null) => {
     if (e?.activeLabel) {
-      setDragStart(e.activeLabel)
-      setDragEnd(e.activeLabel)
+      setDragStart(String(e.activeLabel))
+      setDragEnd(String(e.activeLabel))
     }
   }, [])
 
   const handleDragMove = useCallback(
-    (e: { activeLabel?: string } | null) => {
+    (e: MouseHandlerDataParam | null) => {
       if (dragStart && e?.activeLabel) {
-        setDragEnd(e.activeLabel)
+        setDragEnd(String(e.activeLabel))
       }
     },
     [dragStart],
@@ -861,7 +860,7 @@ export default function NetWorthTimelineCard({
           )}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-72 z-[18050]" align="end">
+      <PopoverContent className="w-72 z-18050" align="end">
         <div className="space-y-3">
           <div className="space-y-1">
             <label className="text-xs font-medium">
@@ -871,7 +870,7 @@ export default function NetWorthTimelineCard({
               value={customFrom}
               onChange={setCustomFrom}
               placeholder={t.netWorthTimeline.from}
-              contentClassName="z-[18100]"
+              contentClassName="z-18100"
             />
           </div>
           <div className="space-y-1">
@@ -882,7 +881,7 @@ export default function NetWorthTimelineCard({
               value={customTo}
               onChange={setCustomTo}
               placeholder={t.netWorthTimeline.to}
-              contentClassName="z-[18100]"
+              contentClassName="z-18100"
             />
           </div>
           <Button
@@ -919,7 +918,7 @@ export default function NetWorthTimelineCard({
             </span>
           </Button>
         </PopoverTrigger>
-        <PopoverContent className="w-60 z-[18050] p-1" align="end">
+        <PopoverContent className="w-60 z-18050 p-1" align="end">
           <div className="px-1 pt-1 space-y-1">
             <div className="inline-flex h-7 w-full overflow-hidden rounded-md border border-input">
               {(["stacked", "lines"] as const).map((kind, index) => (
@@ -1058,7 +1057,7 @@ export default function NetWorthTimelineCard({
                 <Button
                   variant="outline"
                   size="sm"
-                  className="h-7 w-7 p-0 flex-shrink-0"
+                  className="h-7 w-7 p-0 shrink-0"
                   onClick={() => setExpanded(true)}
                   aria-label={t.netWorthTimeline.expand}
                 >
@@ -1077,7 +1076,7 @@ export default function NetWorthTimelineCard({
 
       {expanded &&
         createPortal(
-          <div className="fixed inset-0 z-[18000] bg-background flex flex-col px-4 pb-4 md:px-6 md:pb-6 pt-[max(1rem,var(--safe-area-inset-top,0px))] md:pt-[max(1.5rem,var(--safe-area-inset-top,0px))] select-none">
+          <div className="fixed inset-0 z-18000 bg-background flex flex-col px-4 pb-4 md:px-6 md:pb-6 pt-[max(1rem,var(--safe-area-inset-top,0px))] md:pt-[max(1.5rem,var(--safe-area-inset-top,0px))] select-none">
             <div className="flex flex-row items-center justify-between gap-2 mb-4">
               <h2 className="text-xl font-bold flex items-center">
                 <LineChartIcon className="h-5 w-5 mr-2 text-primary" />

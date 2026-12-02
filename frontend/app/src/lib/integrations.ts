@@ -58,21 +58,6 @@ export function buildExternalEntityCallbackUrl(
   return new URL(`${base}${EXTERNAL_ENTITY_CALLBACK_PATH}`, origin).toString()
 }
 
-export const INTEGRATION_CALLBACK_PATH = "/oauth/callback"
-export const INTEGRATION_CALLBACK_PLACEHOLDER = "{{integrationCallbackUrl}}"
-
-/**
- * URL of this server that an OAuth provider such as Google redirects to after
- * the user authorized an integration. It has to be registered with the provider.
- */
-export function buildIntegrationCallbackUrl(
-  serverUrl: string,
-  origin: string,
-): string {
-  const base = serverUrl.replace(/\/+$/, "")
-  return new URL(`${base}${INTEGRATION_CALLBACK_PATH}`, origin).toString()
-}
-
 export type IntegrationHintUrls = Record<string, string | null>
 
 /**

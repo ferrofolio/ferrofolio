@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useRef } from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import { createPortal } from "react-dom"
 import { useI18n } from "@/i18n"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { getCryptoWalletAddresses } from "@/services/api"
 import { copyToClipboard } from "@/lib/clipboard"
 import { Button } from "@/components/ui/Button"
@@ -74,13 +73,13 @@ function AddressRow({
       }}
     >
       <div className="flex items-center gap-2 sm:hidden">
-        <span className="text-muted-foreground font-mono w-8 flex-shrink-0">
+        <span className="text-muted-foreground font-mono w-8 shrink-0">
           {addr.index}
         </span>
         <span className="font-mono text-muted-foreground truncate">
           {addr.path}
         </span>
-        <span className="ml-auto flex-shrink-0">
+        <span className="ml-auto shrink-0">
           {isCopied ? (
             <Check className="h-3 w-3 text-green-600 dark:text-green-400" />
           ) : revealed ? (
@@ -96,7 +95,7 @@ function AddressRow({
         </span>
         {hasBalance && (
           <Sensitive>
-            <span className="font-mono text-amber-600 dark:text-amber-400 flex-shrink-0 text-[11px]">
+            <span className="font-mono text-amber-600 dark:text-amber-400 shrink-0 text-[11px]">
               {formatBalance(addr.balance, coinType)}
             </span>
           </Sensitive>
@@ -104,10 +103,10 @@ function AddressRow({
       </div>
 
       <div className="hidden sm:flex items-center gap-2">
-        <span className="text-muted-foreground font-mono w-10 flex-shrink-0">
+        <span className="text-muted-foreground font-mono w-10 shrink-0">
           {addr.index}
         </span>
-        <span className="font-mono text-muted-foreground flex-shrink-0">
+        <span className="font-mono text-muted-foreground shrink-0">
           {addr.path}
         </span>
         <span
@@ -117,12 +116,12 @@ function AddressRow({
         </span>
         {hasBalance && (
           <Sensitive>
-            <span className="font-mono text-amber-600 dark:text-amber-400 flex-shrink-0 text-[11px] w-28 text-right">
+            <span className="font-mono text-amber-600 dark:text-amber-400 shrink-0 text-[11px] w-28 text-right">
               {formatBalance(addr.balance, coinType)}
             </span>
           </Sensitive>
         )}
-        <span className="flex-shrink-0 w-4">
+        <span className="shrink-0 w-4">
           {isCopied ? (
             <Check className="h-3 w-3 text-green-600 dark:text-green-400" />
           ) : revealed ? (
@@ -147,8 +146,6 @@ export function WalletAddressesDialog({
   const [revealed, setRevealed] = useState(false)
   const [copiedAddress, setCopiedAddress] = useState<string | null>(null)
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-
-  useModalBackHandler(isOpen, onClose)
 
   useEffect(() => {
     if (!isOpen || !walletId) {
@@ -215,7 +212,7 @@ export function WalletAddressesDialog({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[18000]"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-18000"
           onClick={onClose}
         >
           <motion.div
@@ -227,9 +224,9 @@ export function WalletAddressesDialog({
             onClick={e => e.stopPropagation()}
           >
             <Card className="w-full flex flex-col overflow-hidden">
-              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3 flex-shrink-0">
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3 shrink-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <div className="p-1.5 rounded-lg bg-amber-100 dark:bg-amber-900/30 flex-shrink-0">
+                  <div className="p-1.5 rounded-lg bg-amber-100 dark:bg-amber-900/30 shrink-0">
                     <Key className="h-4 w-4 text-amber-600 dark:text-amber-400" />
                   </div>
                   <div className="min-w-0">
@@ -244,7 +241,7 @@ export function WalletAddressesDialog({
                     )}
                   </div>
                 </div>
-                <div className="flex items-center gap-1 flex-shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {hasAddresses && !isLoading && (
                     <Button
                       variant="ghost"

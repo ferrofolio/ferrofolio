@@ -2,9 +2,8 @@ import { useState, useEffect, useCallback, useRef } from "react"
 import { motion, AnimatePresence } from "framer-motion"
 import { ArrowRight, Delete, X } from "lucide-react"
 import { useEntityWorkflow } from "@/context/EntityWorkflowContext"
-import { useAppContext } from "@/context/AppContext"
 import { useI18n } from "@/i18n"
-import { FetchStage, LoginConfirmationType } from "@/types"
+import { LoginConfirmationType } from "@/types"
 import { cancelEntityLogin } from "@/services/api"
 import { Button } from "@/components/ui/Button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card"
@@ -33,7 +32,6 @@ export function PinPad() {
     getPendingPinEntities,
     processId,
   } = useEntityWorkflow()
-  const { showToast } = useAppContext()
   const pinByEntityRef = useRef<Map<string, string[]>>(new Map())
   const processIdByEntityRef = useRef<Map<string, string | null>>(new Map())
   const otpInputRef = useRef<HTMLInputElement>(null)
@@ -117,8 +115,6 @@ export function PinPad() {
           code: pinString,
           deep: optionsToUse.deep,
           avoidNewLogin: optionsToUse.avoidNewLogin,
-          twoFactorOldTxs: optionsToUse.twoFactorOldTxs,
-          stage: optionsToUse.stage,
         },
         pendingParams?.entityAccountId,
       )
@@ -177,17 +173,6 @@ export function PinPad() {
         void cancelEntityLogin(selectedEntity.id).catch(error => {
           console.error("Failed to cancel authenticator login:", error)
         })
-      }
-      const cancelledStage = getPendingScrapeParams(selectedEntity.id)?.options
-        .stage
-      if (cancelledStage === FetchStage.TWO_FACTOR_OLD_TXS) {
-        showToast(
-          t.features.twoFactorOldTxsSkipped.replace(
-            "{entity}",
-            selectedEntity.name,
-          ),
-          "warning",
-        )
       }
       pinByEntityRef.current.delete(selectedEntity.id)
       clearPendingScrapeParams(selectedEntity.id)
@@ -255,16 +240,6 @@ export function PinPad() {
   if (!selectedEntity) return null
 
   const pendingEntities = getPendingPinEntities()
-  const activePending = getPendingScrapeParams(selectedEntity.id)
-  const isOldTxsStage =
-    currentAction === "scrape" &&
-    activePending?.options.stage === FetchStage.TWO_FACTOR_OLD_TXS
-  const oldTxsHint = activePending?.message
-    ? t.pinpad.twoFactorOldTxsHintDestination.replace(
-        "{destination}",
-        activePending.message,
-      )
-    : t.pinpad.twoFactorOldTxsHint
   const idsRequiringCode = [
     selectedEntity.id,
     ...pendingEntities.map(p => p.id),
@@ -277,9 +252,8 @@ export function PinPad() {
   const cancelButtonLabel = isBackgroundFetch
     ? t.common.continueInBackground
     : t.common.cancel
-  const cancelMessage = isOldTxsStage
-    ? t.pinpad.cancelOldTxsDescription
-    : currentAction === "scrape"
+  const cancelMessage =
+    currentAction === "scrape"
       ? t.pinpad.cancelFetchDescription
       : t.pinpad.cancelLoginDescription
   const enterCodeText = t.pinpad.enterCode.replace(
@@ -300,11 +274,6 @@ export function PinPad() {
         {isAuthenticator && (
           <p className="text-center text-sm text-muted-foreground">
             {t.pinpad.authenticatorHint}
-          </p>
-        )}
-        {isOldTxsStage && (
-          <p className="text-center text-sm text-muted-foreground">
-            {oldTxsHint}
           </p>
         )}
       </CardHeader>
@@ -364,7 +333,7 @@ export function PinPad() {
             }}
             aria-label={t.pinpad.otpInputLabel}
             disabled={isEntityFetching}
-            className="absolute inset-0 h-full w-full border-0 bg-transparent p-0 text-center text-transparent caret-transparent shadow-none outline-none ring-0 ring-offset-0 selection:bg-transparent selection:text-transparent focus-visible:ring-0 focus-visible:ring-offset-0"
+            className="absolute inset-0 h-full w-full border-0 bg-transparent p-0 text-center text-transparent caret-transparent shadow-none outline-hidden ring-0 ring-offset-0 selection:bg-transparent selection:text-transparent focus-visible:ring-0 focus-visible:ring-offset-0"
           />
         </div>
 

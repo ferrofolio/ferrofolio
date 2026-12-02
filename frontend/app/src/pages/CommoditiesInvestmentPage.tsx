@@ -55,7 +55,6 @@ import { InvestmentPerformanceIndicator } from "@/components/ui/InvestmentPerfor
 import { ManualPositionActions } from "@/components/manual/ManualPositionActions"
 import { PinAssetButton } from "@/components/ui/PinAssetButton"
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 interface CommodityEntry extends Commodity {
   isExpanded: boolean
@@ -111,11 +110,6 @@ export default function CommoditiesInvestmentPage() {
     {},
   )
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false)
-
-  useModalBackHandler(showAddForm, () => setShowAddForm(false))
-  useModalBackHandler(!!editingCommodityId, () => setEditingCommodityId(null))
-  useModalBackHandler(!!deleteTarget, () => setDeleteTarget(null))
-  useModalBackHandler(showDiscardConfirm, () => setShowDiscardConfirm(false))
 
   const toggleCardExpanded = useCallback((key: string) => {
     setExpandedCards(prev => ({ ...prev, [key]: !prev[key] }))
@@ -633,7 +627,7 @@ export default function CommoditiesInvestmentPage() {
           {hasChanges && (
             <div className="flex items-center gap-3 rounded-lg border border-blue-400/50 bg-blue-50 px-3 py-2 dark:border-blue-500/40 dark:bg-blue-950/40">
               <div className="flex items-center gap-2 min-w-0">
-                <div className="relative flex-shrink-0">
+                <div className="relative shrink-0">
                   <Pencil className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
                 </div>
                 <span className="text-sm font-medium text-blue-700 dark:text-blue-300 truncate">
@@ -643,12 +637,12 @@ export default function CommoditiesInvestmentPage() {
                 <span className="text-xs text-blue-600/80 dark:text-blue-400/80 truncate hidden sm:inline">
                   {t.management.unsavedChanges}
                 </span>
-                <span className="relative flex h-2 w-2 flex-shrink-0 sm:hidden">
+                <span className="relative flex h-2 w-2 shrink-0 sm:hidden">
                   <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
                   <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
                 </span>
               </div>
-              <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
+              <div className="ml-auto flex items-center gap-1.5 shrink-0">
                 <Button
                   size="sm"
                   onClick={() => setShowDiscardConfirm(true)}
@@ -770,7 +764,7 @@ export default function CommoditiesInvestmentPage() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[18000]"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-18000"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -814,7 +808,7 @@ export default function CommoditiesInvestmentPage() {
                     </div>
                     <div>
                       <Label htmlFor="type">{t.commodityManagement.type}</Label>
-                      <div className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1">
+                      <div className="flex flex-wrap items-center gap-2 min-h-10 py-1">
                         {Object.values(CommodityType).map(type => {
                           const isActive = newEntry.type === type
                           return (
@@ -868,7 +862,7 @@ export default function CommoditiesInvestmentPage() {
                     </div>
                     <div>
                       <Label htmlFor="unit">{t.commodityManagement.unit}</Label>
-                      <div className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1">
+                      <div className="flex flex-wrap items-center gap-2 min-h-10 py-1">
                         {Object.values(WeightUnit).map(u => {
                           const isActive = newEntry.unit === u
                           return (
@@ -953,7 +947,7 @@ export default function CommoditiesInvestmentPage() {
                             currency: e.target.value || null,
                           }))
                         }
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none leading-tight"
+                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none leading-tight"
                       >
                         {supportedCurrencies.map(c => (
                           <option key={c} value={c}>
@@ -1029,7 +1023,7 @@ export default function CommoditiesInvestmentPage() {
                 className={cn(
                   "space-y-3 scroll-mt-24",
                   isGroupHighlighted &&
-                    "outline outline-2 outline-primary/60 outline-offset-4 rounded-lg",
+                    "outline-solid outline-2 outline-primary/60 outline-offset-4 rounded-lg",
                 )}
               >
                 <div className="flex items-center justify-between">
@@ -1135,7 +1129,7 @@ export default function CommoditiesInvestmentPage() {
                                   {c.name}
                                 </h4>
                                 {c.isModified && (
-                                  <span className="h-2 w-2 rounded-full bg-blue-500 flex-shrink-0" />
+                                  <span className="h-2 w-2 rounded-full bg-blue-500 shrink-0" />
                                 )}
                               </div>
                               <p className="text-sm text-gray-600 dark:text-gray-400 mt-0.5">
@@ -1144,7 +1138,7 @@ export default function CommoditiesInvestmentPage() {
                                 </Sensitive>
                               </p>
                             </div>
-                            <div className="flex items-start gap-1 flex-shrink-0">
+                            <div className="flex items-start gap-1 shrink-0">
                               <div className="text-right">
                                 {formattedEntryValue && (
                                   <p className="font-semibold text-gray-900 dark:text-gray-100">
@@ -1276,7 +1270,7 @@ export default function CommoditiesInvestmentPage() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[18000]"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-18000"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -1367,7 +1361,7 @@ export default function CommoditiesInvestmentPage() {
                       <Label htmlFor={`unit-${editingCommodity.id}`}>
                         {t.commodityManagement.unit}
                       </Label>
-                      <div className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1">
+                      <div className="flex flex-wrap items-center gap-2 min-h-10 py-1">
                         {Object.values(WeightUnit).map(u => {
                           const isActive = editingDraft.unit === u
                           return (
@@ -1449,7 +1443,7 @@ export default function CommoditiesInvestmentPage() {
                         onChange={e =>
                           updateDraftField("currency", e.target.value || null)
                         }
-                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none leading-tight"
+                        className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 appearance-none leading-tight"
                       >
                         {supportedCurrencies.map(cur => (
                           <option key={cur} value={cur}>
@@ -1485,7 +1479,7 @@ export default function CommoditiesInvestmentPage() {
         )}
       </AnimatePresence>
       {deleteTarget && (
-        <div className="fixed inset-0 flex items-center justify-center bg-black/40 z-[19000] p-4">
+        <div className="fixed inset-0 flex items-center justify-center bg-black/40 z-19000 p-4">
           <Card className="max-w-sm w-full">
             <CardHeader className="pb-2">
               <CardTitle className="text-lg">

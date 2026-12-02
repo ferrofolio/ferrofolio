@@ -51,7 +51,7 @@ function buildSnippet(client: McpClient, url: string, token: string): string {
       return JSON.stringify(
         {
           servers: {
-            finanze: {
+            ferrofolio: {
               type: "http",
               url,
               headers: { Authorization: authorization },
@@ -62,12 +62,12 @@ function buildSnippet(client: McpClient, url: string, token: string): string {
         2,
       )
     case "claudeCode":
-      return `claude mcp add --transport http finanze ${url} --header "Authorization: ${authorization}"`
+      return `claude mcp add --transport http ferrofolio ${url} --header "Authorization: ${authorization}"`
     case "cursor":
       return JSON.stringify(
         {
           mcpServers: {
-            finanze: { url, headers: { Authorization: authorization } },
+            ferrofolio: { url, headers: { Authorization: authorization } },
           },
         },
         null,
@@ -88,7 +88,7 @@ function buildSnippet(client: McpClient, url: string, token: string): string {
       return JSON.stringify(
         {
           mcpServers: {
-            finanze: {
+            ferrofolio: {
               command: "npx",
               args,
               env: { AUTH_HEADER: authorization },

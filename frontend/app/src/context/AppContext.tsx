@@ -15,7 +15,6 @@ import {
   type Entity,
   type ExchangeRates,
   type ExternalIntegration,
-  type FeatureFlags,
   type DataConfig,
   type AutoRefresh,
 } from "@/types"
@@ -29,7 +28,6 @@ import {
   updateTrackedLoans,
 } from "@/services/api"
 import { reportError } from "@/lib/telemetry"
-import { stripEmptySheetsGlobals } from "@/lib/settingsUtils"
 import { useI18n } from "@/i18n"
 import { useAuth } from "@/context/AuthContext"
 import { WeightUnit } from "@/types/position"
@@ -40,21 +38,9 @@ import type {
 } from "@/types/labeling"
 import type { AccountAssetConfig } from "@/types/accountExclusions"
 import type { AIImportSettings, AISettings } from "@/types/ai"
-import {
-  getFeatureFlags,
-  subscribeFeatureFlags,
-} from "@/context/featureFlagsStore"
 
 export interface AppSettings {
-  export?: {
-    sheets?: {
-      [key: string]: any
-    }
-  }
   importing?: {
-    sheets?: {
-      [key: string]: any
-    }
     ai?: AIImportSettings
   }
   general: {
@@ -76,16 +62,10 @@ export interface AppSettings {
 
 export type SettingsKey = keyof AppSettings
 
-export interface ExportState {
-  isExporting: boolean
-  lastExportTime: number | null
-}
-
 interface AppContextType {
   entities: Entity[]
   entitiesLoaded: boolean
   isLoadingEntities: boolean
-  featureFlags: FeatureFlags
   toast: {
     message: React.ReactNode
     type: "success" | "error" | "warning" | "info" | null
@@ -98,10 +78,6 @@ interface AppContextType {
   exchangeRatesError: string | null
   externalIntegrations: ExternalIntegration[]
   externalIntegrationsLoading: boolean
-  exportState: ExportState
-  setExportState: (
-    state: ExportState | ((prev: ExportState) => ExportState),
-  ) => void
   fetchEntities: () => Promise<void>
   updateEntityStatus: (entityId: string, status: EntityStatus) => void
   updateEntityLastFetch: (entityId: string, features: string[]) => void
@@ -133,12 +109,7 @@ interface AppContextType {
 const AppContext = createContext<AppContextType | undefined>(undefined)
 
 const defaultSettings: AppSettings = {
-  export: {
-    sheets: {},
-  },
-  importing: {
-    sheets: {},
-  },
+  importing: {},
   general: {
     defaultCurrency: "EUR",
     defaultCommodityWeightUnit: WeightUnit.GRAM,
@@ -183,24 +154,6 @@ const defaultExternalLabeling: ExternalLabelingSettings = {
 const mergeSettingsWithDefaults = (
   incoming?: Partial<AppSettings>,
 ): AppSettings => {
-  const mergedExportSheets = {
-    ...(defaultSettings.export?.sheets ?? {}),
-    ...(incoming?.export?.sheets ?? {}),
-    globals: {
-      ...(defaultSettings.export?.sheets?.globals ?? {}),
-      ...(incoming?.export?.sheets?.globals ?? {}),
-    },
-  }
-
-  const mergedImportingSheets = {
-    ...(defaultSettings.importing?.sheets ?? {}),
-    ...(incoming?.importing?.sheets ?? {}),
-    globals: {
-      ...(defaultSettings.importing?.sheets?.globals ?? {}),
-      ...(incoming?.importing?.sheets?.globals ?? {}),
-    },
-  }
-
   const mergedAssets = {
     ...defaultSettings.assets,
     ...incoming?.assets,
@@ -226,24 +179,12 @@ const mergeSettingsWithDefaults = (
       ...defaultSettings.general,
       ...(incoming?.general ?? {}),
     },
-    export: defaultSettings.export
-      ? {
-          ...defaultSettings.export,
-          ...(incoming?.export ?? {}),
-          sheets: mergedExportSheets,
-        }
-      : incoming?.export,
-    importing: defaultSettings.importing
-      ? {
-          ...defaultSettings.importing,
-          ...(incoming?.importing ?? {}),
-          sheets: mergedImportingSheets,
-          ai: {
-            providers: incoming?.importing?.ai?.providers ?? [],
-            instructions: incoming?.importing?.ai?.instructions ?? null,
-          },
-        }
-      : incoming?.importing,
+    importing: {
+      ai: {
+        providers: incoming?.importing?.ai?.providers ?? [],
+        instructions: incoming?.importing?.ai?.instructions ?? null,
+      },
+    },
     assets: mergedAssets,
     data: {
       autoRefresh: {
@@ -270,9 +211,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [entities, setEntities] = useState<Entity[]>([])
   const [entitiesLoaded, setEntitiesLoaded] = useState(false)
   const [isLoadingEntities, setIsLoadingEntities] = useState(false)
-  const [featureFlags, setFeatureFlags] = useState<FeatureFlags>(() =>
-    getFeatureFlags(),
-  )
   const [toast, setToast] = useState<{
     message: React.ReactNode
     type: "success" | "error" | "warning" | "info" | null
@@ -291,17 +229,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [externalIntegrationsLoading, setExternalIntegrationsLoading] =
     useState(false)
   const externalIntegrationsLoaded = useRef(false)
-  const [exportState, setExportState] = useState<ExportState>({
-    isExporting: false,
-    lastExportTime: null,
-  })
 
   const { t } = useI18n()
   const { isAuthenticated } = useAuth()
-
-  useEffect(() => {
-    return subscribeFeatureFlags(setFeatureFlags)
-  }, [])
 
   const initialFetchDone = useRef(false)
   const exchangeRatesTimerRef = useRef<NodeJS.Timeout | null>(null)
@@ -457,7 +387,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       options?: { silent?: boolean },
     ) => {
       try {
-        await saveSettings(stripEmptySheetsGlobals(settingsData))
+        await saveSettings(settingsData)
         setSettings(prev =>
           mergeSettingsWithDefaults({ ...prev, ...settingsData }),
         )
@@ -672,7 +602,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         entities,
         entitiesLoaded,
         isLoadingEntities,
-        featureFlags,
         toast,
         settings,
         isLoadingSettings,
@@ -681,8 +610,6 @@ export function AppProvider({ children }: { children: ReactNode }) {
         exchangeRatesError,
         externalIntegrations,
         externalIntegrationsLoading,
-        exportState,
-        setExportState,
         fetchEntities,
         updateEntityStatus,
         updateEntityLastFetch,

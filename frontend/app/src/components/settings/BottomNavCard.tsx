@@ -81,7 +81,7 @@ function NavRow({
         <GripVertical className="h-4 w-4" />
       </Button>
       {entry.renderIcon("h-4 w-4 shrink-0 text-muted-foreground")}
-      <span className="min-w-0 flex-1 break-words text-sm leading-snug">
+      <span className="min-w-0 flex-1 wrap-break-word text-sm leading-snug">
         {entry.label}
       </span>
       <span title={atLimit ? limitLabel : moveLabel}>
@@ -301,7 +301,7 @@ export function BottomNavCard() {
                             )}
                           >
                             {catalog[id].renderIcon("mr-2 h-4 w-4 shrink-0")}
-                            <span className="min-w-0 flex-1 break-words">
+                            <span className="min-w-0 flex-1 wrap-break-word">
                               {catalog[id].label}
                             </span>
                             <Plus className="ml-1 h-3 w-3 shrink-0 text-muted-foreground" />

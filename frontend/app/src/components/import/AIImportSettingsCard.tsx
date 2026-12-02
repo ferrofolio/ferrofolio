@@ -64,7 +64,7 @@ export function AIImportSettingsCard({ className }: { className?: string }) {
 
   return (
     <ExternalSuggestionsSurface
-      className={cn("shadow-sm", className)}
+      className={cn("shadow-xs", className)}
       data-testid="import-ai-settings-card"
     >
       <CardHeader className="p-0">

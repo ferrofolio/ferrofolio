@@ -85,7 +85,6 @@ import {
 } from "@/types/position"
 import { getIssuerIconPath } from "@/utils/issuerIcons"
 import { saveManualContributions } from "@/services/api"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 interface ManualContributionDraft extends ManualPeriodicContribution {
   localId: string
@@ -516,12 +515,6 @@ export function ContributionsView() {
     quickSavePendingRef.current = true
     setQuickSaveRequest(request => request + 1)
   }, [])
-
-  useModalBackHandler(isModalOpen, () => setIsModalOpen(false))
-  useModalBackHandler(showCancelConfirm, () => setShowCancelConfirm(false))
-  useModalBackHandler(showModalDiscardConfirm, () =>
-    setShowModalDiscardConfirm(false),
-  )
 
   const selectedModalEntityName = useMemo(() => {
     if (!modalForm?.entity_id) return ""
@@ -1427,7 +1420,7 @@ export function ContributionsView() {
                       <div className="text-xs text-muted-foreground font-medium mb-0.5">
                         {t.management.manualContributions.targetName}
                       </div>
-                      <div className="text-foreground break-words">
+                      <div className="text-foreground wrap-break-word">
                         {targetName}
                       </div>
                     </div>
@@ -1647,7 +1640,7 @@ export function ContributionsView() {
             variants={fadeListItem}
             className="flex items-start gap-3 rounded-md border border-amber-500/30 bg-amber-100/70 dark:bg-amber-500/10 p-3 text-sm text-amber-900 dark:text-amber-200"
           >
-            <AlertCircle className="h-5 w-5 flex-shrink-0 mt-0.5" />
+            <AlertCircle className="h-5 w-5 shrink-0 mt-0.5" />
             <div>{t.management.unsavedChanges}</div>
           </motion.div>
         )}
@@ -1842,7 +1835,7 @@ export function ContributionsView() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-black/50 flex items-center justify-center pt-16 px-4 pb-4 z-[10002]"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center pt-16 px-4 pb-4 z-10002"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -1976,7 +1969,7 @@ export function ContributionsView() {
                                 aria-haspopup="listbox"
                                 aria-expanded={subtypeDropdownOpen}
                                 className={cn(
-                                  "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm cursor-pointer",
+                                  "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs cursor-pointer",
                                   "focus-within:ring-2 focus-within:ring-ring",
                                   isCryptoOnly &&
                                     "cursor-not-allowed opacity-50",
@@ -2215,7 +2208,7 @@ export function ContributionsView() {
                         </Label>
                         <select
                           id="currency"
-                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                           value={modalForm.currency}
                           onChange={event => {
                             setModalForm(prev =>
@@ -2297,7 +2290,7 @@ export function ContributionsView() {
                                 aria-pressed={selected}
                                 data-testid={`contribution-frequency-option-${option.toLowerCase()}`}
                                 className={cn(
-                                  "inline-flex min-h-8 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                                  "inline-flex min-h-8 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
                                   selected
                                     ? "border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900"
                                     : "border-border bg-background text-foreground hover:bg-accent",

@@ -107,7 +107,7 @@ const renderBadgeSelector = <FormState extends ManualPositionFormBase>(
   <div className="space-y-1.5">
     <Label htmlFor={String(field)}>{label}</Label>
     <div
-      className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1"
+      className="flex flex-wrap items-center gap-2 min-h-10 py-1"
       role="group"
       aria-label={label}
     >
@@ -143,7 +143,7 @@ const renderBadgeSelector = <FormState extends ManualPositionFormBase>(
             props.updateField(field, "")
             props.clearError(field)
           }}
-          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-border text-muted-foreground transition-colors hover:border-foreground/40 hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -329,7 +329,7 @@ const renderSelectInput = <FormState extends ManualPositionFormBase>(
     <select
       id={String(field)}
       className={cn(
-        "w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+        "w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
         config?.selectClassName,
       )}
       value={(props.form[field] as string) ?? ""}
@@ -1821,7 +1821,7 @@ function FundInstrumentSearchField({
                   <button
                     key={resultKey}
                     type="button"
-                    className="flex w-full flex-col gap-1 px-3 py-2 text-left transition hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                    className="flex w-full flex-col gap-1 px-3 py-2 text-left transition hover:bg-muted focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
                     onClick={() => handleSelect(entry, index)}
                     disabled={Boolean(detailsLoadingId)}
                   >
@@ -2314,7 +2314,7 @@ function StockInstrumentSearchField({
                   <button
                     key={resultKey}
                     type="button"
-                    className="flex w-full flex-col gap-1 px-3 py-2 text-left transition hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                    className="flex w-full flex-col gap-1 px-3 py-2 text-left transition hover:bg-muted focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
                     onClick={() => handleSelect(entry, index)}
                     disabled={Boolean(detailsLoadingId)}
                   >
@@ -2594,7 +2594,7 @@ function CryptoSearchField({
           <AnimatedPopup
             ref={dropdownRef}
             open={hasSearched || Boolean(searchError)}
-            className="fixed z-[99999] overflow-hidden rounded-md border border-border bg-popover shadow-lg"
+            className="fixed z-99999 overflow-hidden rounded-md border border-border bg-popover shadow-lg"
             style={dropdownStyle}
           >
             {searchError ? (
@@ -2615,7 +2615,7 @@ function CryptoSearchField({
                     <button
                       key={key}
                       type="button"
-                      className="flex w-full flex-col gap-1 px-3 py-2 text-left transition hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+                      className="flex w-full flex-col gap-1 px-3 py-2 text-left transition hover:bg-muted focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
                       onClick={() => handleSelectAsset(asset)}
                       disabled={Boolean(detailsLoadingId)}
                     >
@@ -3572,7 +3572,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
           <Label htmlFor="active">
             {props.t("management.manualPositions.bankCards.fields.active")}
           </Label>
-          <div className="flex items-center gap-2 min-h-[2.5rem] py-1">
+          <div className="flex items-center gap-2 min-h-10 py-1">
             <Switch
               id="active"
               checked={props.form.active !== "false"}
@@ -4502,7 +4502,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
             {accountOptions && accountOptions.length > 0 ? (
               <select
                 id="related_account"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 value={props.form.related_account ?? ""}
                 onChange={event => {
                   props.updateField("related_account", event.target.value)
@@ -4997,7 +4997,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
             <div className="flex items-center gap-2">
               <select
                 id="funds-currency"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 value={props.form.currency ?? ""}
                 onChange={handleCurrencyChange}
               >
@@ -5013,7 +5013,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
                   <PopoverTrigger asChild>
                     <button
                       type="button"
-                      className="inline-flex h-8 w-8 items-center justify-center text-yellow-600 dark:text-yellow-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex h-8 w-8 items-center justify-center text-yellow-600 dark:text-yellow-400 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label={props.t(
                         "management.manualPositions.shared.currencyConversionWarning",
                       )}
@@ -5215,7 +5215,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
             {shouldRenderSelect ? (
               <select
                 id="portfolio_id"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 value={selectedId}
                 onChange={event => {
                   const value = event.target.value
@@ -5644,7 +5644,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
             <Label htmlFor="type">
               {props.t("management.manualPositions.stocks.fields.type")}
             </Label>
-            <div className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1">
+            <div className="flex flex-wrap items-center gap-2 min-h-10 py-1">
               {Object.values(EquityType).map(value => {
                 const isActive = (props.form.type as string) === value
                 return (
@@ -5705,7 +5705,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
             <div className="flex items-center gap-2">
               <select
                 id="stocks-currency"
-                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                 value={props.form.currency ?? ""}
                 onChange={handleCurrencyChange}
               >
@@ -5721,7 +5721,7 @@ const manualPositionConfigs: ManualPositionConfigMap = {
                   <PopoverTrigger asChild>
                     <button
                       type="button"
-                      className="inline-flex h-8 w-8 items-center justify-center text-yellow-600 dark:text-yellow-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      className="inline-flex h-8 w-8 items-center justify-center text-yellow-600 dark:text-yellow-400 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
                       aria-label={props.t(
                         "management.manualPositions.shared.currencyConversionWarning",
                       )}

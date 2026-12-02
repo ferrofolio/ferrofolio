@@ -67,11 +67,6 @@ import {
   ContributionQueryRequest,
   ManualContributionsRequest,
 } from "../types/contributions"
-import type {
-  MarketForecastClosedPositionsResponse,
-  MarketForecastPnlResponse,
-  MarketForecastPnlInterval,
-} from "../types/marketForecast"
 import {
   EntitiesPosition,
   PositionQueryRequest,
@@ -180,14 +175,6 @@ export async function fetchCryptoEntity(
   request: FetchRequest,
 ): Promise<FetchResponse> {
   return (await getApiClient()).post("/data/fetch/crypto", request)
-}
-
-export async function importFetch(): Promise<ImportResult> {
-  return (await getApiClient()).post("/data/import/sheets")
-}
-
-export async function updateSheets(): Promise<void> {
-  return (await getApiClient()).post("/data/export/sheets")
 }
 
 export interface FileExportResult {
@@ -588,32 +575,6 @@ export async function restoreRecurringMovement(
 ): Promise<void> {
   return (await getApiClient()).delete(
     `/cashflow/recurring/ignored/${ignoredId}`,
-  )
-}
-
-export async function getMarketForecastPnl(
-  entityAccountIds?: string[],
-  interval: MarketForecastPnlInterval = "all",
-): Promise<MarketForecastPnlResponse> {
-  const params = new URLSearchParams()
-  entityAccountIds?.forEach(entityAccountId =>
-    params.append("entity_account_id", entityAccountId),
-  )
-  params.append("interval", interval)
-  const queryString = params.toString() ? `?${params.toString()}` : ""
-  return (await getApiClient()).get(`/market-forecast/pnl${queryString}`)
-}
-
-export async function getMarketForecastClosedPositions(
-  entityAccountIds?: string[],
-): Promise<MarketForecastClosedPositionsResponse> {
-  const params = new URLSearchParams()
-  entityAccountIds?.forEach(entityAccountId =>
-    params.append("entity_account_id", entityAccountId),
-  )
-  const queryString = params.toString() ? `?${params.toString()}` : ""
-  return (await getApiClient()).get(
-    `/market-forecast/closed-positions${queryString}`,
   )
 }
 

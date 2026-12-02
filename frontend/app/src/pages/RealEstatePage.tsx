@@ -33,7 +33,6 @@ import { deleteRealEstate, getImageUrl } from "@/services/api"
 import { RealEstateFormModal } from "@/components/RealEstateFormModal"
 import { fadeListContainer, fadeListItem } from "@/lib/animations"
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 const formatEstimatedMarketValue = (
   value: number,
@@ -61,11 +60,6 @@ export default function RealEstatePage() {
   )
   const [imageUrls, setImageUrls] = useState<Record<string, string>>({})
 
-  useModalBackHandler(isFormModalOpen, () => {
-    setIsFormModalOpen(false)
-    setEditingProperty(null)
-  })
-  useModalBackHandler(isDeleteDialogOpen, () => setIsDeleteDialogOpen(false))
   const [imageCacheKeys, setImageCacheKeys] = useState<Record<string, string>>(
     {},
   )
@@ -357,7 +351,7 @@ export default function RealEstatePage() {
                           setEditingProperty(property)
                           setIsFormModalOpen(true)
                         }}
-                        className="bg-black/30 backdrop-blur-sm text-white hover:bg-black/50 h-9 w-9 p-0"
+                        className="bg-black/30 backdrop-blur-xs text-white hover:bg-black/50 h-9 w-9 p-0"
                       >
                         <Edit className="w-4 h-4" />
                       </Button>
@@ -368,7 +362,7 @@ export default function RealEstatePage() {
                           e.stopPropagation()
                           handleDeleteProperty(property)
                         }}
-                        className="bg-black/30 backdrop-blur-sm text-white hover:bg-red-600/80 h-9 w-9 p-0"
+                        className="bg-black/30 backdrop-blur-xs text-white hover:bg-red-600/80 h-9 w-9 p-0"
                       >
                         <Trash2 className="w-4 h-4" />
                       </Button>
@@ -377,12 +371,12 @@ export default function RealEstatePage() {
                     {/* Property badges overlay */}
                     <div className="absolute bottom-3 left-3 flex gap-2">
                       {property.basic_info.is_residence && (
-                        <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-black/50 backdrop-blur-sm text-white">
+                        <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-black/50 backdrop-blur-xs text-white">
                           {t.realEstate.residence}
                         </span>
                       )}
                       {property.basic_info.is_rented && (
-                        <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-black/50 backdrop-blur-sm text-white">
+                        <span className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-black/50 backdrop-blur-xs text-white">
                           {t.realEstate.rented}
                         </span>
                       )}

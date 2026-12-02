@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { Button } from "@/components/ui/Button"
 import {
   Card,
@@ -140,8 +139,6 @@ export function FileImportPreviewDialog({
   onClose,
   onConfirm,
 }: FileImportPreviewDialogProps) {
-  useModalBackHandler(isOpen, onClose)
-
   const [expandedProducts, setExpandedProducts] = useState<
     Record<string, Partial<Record<ProductType, boolean>>>
   >({})
@@ -403,7 +400,7 @@ export function FileImportPreviewDialog({
   }
 
   return (
-    <div className="fixed inset-0 z-[11000] flex items-center justify-center bg-black/60 p-2 sm:p-3 lg:p-6">
+    <div className="fixed inset-0 z-11000 flex items-center justify-center bg-black/60 p-2 sm:p-3 lg:p-6">
       <Card className="flex max-h-[90vh] w-full max-w-3xl min-w-0 flex-col overflow-hidden">
         <CardHeader className="space-y-1">
           <CardTitle className="text-lg font-semibold">

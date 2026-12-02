@@ -123,7 +123,7 @@ export async function sendEvent(
 
   const endpoint =
     `${parsed.protocol}://${parsed.host}/api/${parsed.projectId}/envelope/` +
-    `?sentry_key=${parsed.publicKey}&sentry_version=7&sentry_client=finanze`
+    `?sentry_key=${parsed.publicKey}&sentry_version=7&sentry_client=ferrofolio`
 
   const header = {
     event_id: event.event_id,

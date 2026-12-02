@@ -2665,7 +2665,7 @@ export function ManualTransactionDialog({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center pt-10 px-4 pb-4 z-[18000]"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center pt-10 px-4 pb-4 z-18000"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -2800,7 +2800,7 @@ export function ManualTransactionDialog({
                             aria-expanded={productTypeDropdownOpen}
                             aria-disabled={lockProductAndType || isSubmitting}
                             className={cn(
-                              "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm cursor-pointer",
+                              "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs cursor-pointer",
                               "focus-within:ring-2 focus-within:ring-ring",
                               (isSubmitting || lockProductAndType) &&
                                 "cursor-not-allowed opacity-50 pointer-events-none",
@@ -2834,7 +2834,7 @@ export function ManualTransactionDialog({
                         </PopoverTrigger>
                         <PopoverContent
                           align="start"
-                          className="w-[var(--radix-popover-trigger-width)] max-h-60 overflow-auto p-0"
+                          className="w-(--radix-popover-trigger-width) max-h-60 overflow-auto p-0"
                         >
                           <div role="listbox">
                             {SUPPORTED_PRODUCT_TYPES.map(type => (
@@ -2937,7 +2937,7 @@ export function ManualTransactionDialog({
                             aria-expanded={txTypeDropdownOpen}
                             aria-disabled={lockProductAndType}
                             className={cn(
-                              "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm cursor-pointer",
+                              "flex h-10 w-full items-center justify-between rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs cursor-pointer",
                               "focus-within:ring-2 focus-within:ring-ring",
                               lockProductAndType &&
                                 "cursor-not-allowed opacity-50 pointer-events-none",
@@ -2967,7 +2967,7 @@ export function ManualTransactionDialog({
                         </PopoverTrigger>
                         <PopoverContent
                           align="start"
-                          className="w-[var(--radix-popover-trigger-width)] max-h-60 overflow-auto p-0"
+                          className="w-(--radix-popover-trigger-width) max-h-60 overflow-auto p-0"
                         >
                           <div role="listbox">
                             {availableTxTypes.map(type => (
@@ -3066,7 +3066,7 @@ export function ManualTransactionDialog({
                         onChange={event =>
                           handleBaseChange("currency", event.target.value)
                         }
-                        className={`w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${errors.currency ? "border-red-500" : ""}`}
+                        className={`w-full rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring ${errors.currency ? "border-red-500" : ""}`}
                       >
                         {currencyOptions.map(option => (
                           <option key={option} value={option}>
@@ -3384,7 +3384,7 @@ export function ManualTransactionDialog({
                                 <div>
                                   <button
                                     type="button"
-                                    className="flex items-center gap-2 text-sm font-semibold text-muted-foreground focus:outline-none"
+                                    className="flex items-center gap-2 text-sm font-semibold text-muted-foreground focus:outline-hidden"
                                     onClick={() => setMoreOpen(open => !open)}
                                     aria-expanded={moreOpen}
                                     aria-controls={`${prefix}-more-details`}
@@ -3500,7 +3500,7 @@ export function ManualTransactionDialog({
                           <div>
                             <button
                               type="button"
-                              className="flex items-center gap-2 text-sm font-semibold text-muted-foreground focus:outline-none"
+                              className="flex items-center gap-2 text-sm font-semibold text-muted-foreground focus:outline-hidden"
                               onClick={() => setEditMoreOpen(open => !open)}
                               aria-expanded={editMoreOpen}
                               aria-controls="edit-more-details"
@@ -3594,7 +3594,7 @@ export function ManualTransactionDialog({
                               checked={externalLabeling}
                               onCheckedChange={setExternalLabeling}
                               disabled={isSubmitting}
-                              className="bg-origin-border data-[state=checked]:bg-gradient-to-br data-[state=checked]:from-violet-500 data-[state=checked]:via-fuchsia-500 data-[state=checked]:to-amber-400"
+                              className="bg-origin-border data-[state=checked]:bg-linear-to-br data-[state=checked]:from-violet-500 data-[state=checked]:via-fuchsia-500 data-[state=checked]:to-amber-400"
                             />
                           </div>
                         )}

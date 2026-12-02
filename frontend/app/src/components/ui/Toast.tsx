@@ -57,7 +57,7 @@ const Toast = React.forwardRef<HTMLDivElement, ToastProps>(
       <div
         ref={ref}
         className={cn(
-          "fixed bottom-4 right-4 left-4 sm:left-auto z-[20000] flex max-w-sm items-start gap-3 overflow-hidden rounded-lg border border-l-[4px] border-border bg-background/95 px-4 py-3.5 shadow-md backdrop-blur-md transition-all",
+          "fixed bottom-4 right-4 left-4 sm:left-auto z-20000 flex max-w-sm items-start gap-3 overflow-hidden rounded-lg border border-l-4 border-border bg-background/95 px-4 py-3.5 shadow-md backdrop-blur-md transition-all",
           accentClass,
           bottomOffsetClassName,
           className,
@@ -74,7 +74,7 @@ const Toast = React.forwardRef<HTMLDivElement, ToastProps>(
             type="button"
             onClick={onClose}
             aria-label={closeLabel}
-            className="ml-1 shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            className="ml-1 shrink-0 rounded p-0.5 text-muted-foreground transition-colors hover:text-foreground focus:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -86,7 +86,7 @@ const Toast = React.forwardRef<HTMLDivElement, ToastProps>(
       return typeof document !== "undefined"
         ? createPortal(
             <motion.div
-              className="relative z-[20000]"
+              className="relative z-20000"
               initial={{ opacity: 0, y: 8, scale: 0.97 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
               exit={{ opacity: 0, y: 8, scale: 0.97 }}

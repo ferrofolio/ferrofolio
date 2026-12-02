@@ -94,7 +94,7 @@ export function LabelChip({
       }
       onClick={onClick}
       className={cn(
-        "inline-flex max-w-[11rem] items-center gap-1 rounded-full border font-medium leading-tight",
+        "inline-flex max-w-44 items-center gap-1 rounded-full border font-medium leading-tight",
         size === "sm" ? "px-2 py-0.5 text-xs" : "px-2.5 py-1 text-sm",
         hideNameOnMobile &&
           "max-sm:h-6 max-sm:w-6 max-sm:justify-center max-sm:gap-0 max-sm:px-0",

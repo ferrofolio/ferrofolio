@@ -34,7 +34,7 @@ import {
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9_\-.$€#]{2,}$/
 const PASSWORD_PATTERN = /^[\x21-\x7e]{8,}$/
-const REMEMBER_SESSION_KEY = "finanze_remember_session"
+const REMEMBER_SESSION_KEY = "ferrofolio_remember_session"
 
 export default function LoginPage() {
   const [username, setUsername] = useState("")
@@ -475,7 +475,7 @@ export default function LoginPage() {
                           )}
                         </button>
                       </div>
-                      <p className="mt-2 text-muted-foreground break-words">
+                      <p className="mt-2 text-muted-foreground wrap-break-word">
                         {errorDetails}
                       </p>
                     </PopoverContent>

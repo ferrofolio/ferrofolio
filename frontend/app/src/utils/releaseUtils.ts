@@ -4,7 +4,7 @@ import { formatDate } from "@/lib/formatters"
 export type { GitHubRelease, ReleaseUpdateInfo } from "@/types/release"
 
 const GITHUB_API_URL =
-  "https://api.github.com/repos/finanze/finanze/releases/latest"
+  "https://api.github.com/repos/ferrofolio/ferrofolio/releases"
 
 /**
  * Compares two semantic version strings with prerelease support
@@ -99,19 +99,27 @@ function parseVersion(version: string): { core: number[]; pre: string[] } {
 }
 
 /**
- * Fetches the latest release from GitHub
+ * Fetches the latest published release from GitHub. Drafts and prereleases are
+ * skipped. While the project has no releases, or the request fails, there is
+ * nothing to offer and null is returned without reporting an error.
  */
 export async function fetchLatestRelease(): Promise<GitHubRelease | null> {
   try {
     const response = await fetch(GITHUB_API_URL)
     if (!response.ok) {
-      throw new Error(`GitHub API error: ${response.status}`)
+      return null
     }
 
-    const release: GitHubRelease = await response.json()
-    return release
-  } catch (error) {
-    console.error("Error fetching latest release:", error)
+    const releases: unknown = await response.json()
+    if (!Array.isArray(releases)) {
+      return null
+    }
+
+    const release = (releases as GitHubRelease[]).find(
+      candidate => candidate && !candidate.draft && !candidate.prerelease,
+    )
+    return release ?? null
+  } catch {
     return null
   }
 }

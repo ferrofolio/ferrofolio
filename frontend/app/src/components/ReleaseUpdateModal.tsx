@@ -67,9 +67,9 @@ export function ReleaseUpdateModal({
           className="w-full"
         >
           <Card className="w-full max-w-2xl mx-auto max-h-[95vh] sm:max-h-[90vh] flex flex-col">
-            <CardHeader className="flex-shrink-0 px-4 pt-4 pb-0 sm:pt-6 sm:px-6">
+            <CardHeader className="shrink-0 px-4 pt-4 pb-0 sm:pt-6 sm:px-6">
               <CardTitle className="flex items-center gap-2 text-green-600 dark:text-green-400 text-lg sm:text-xl">
-                <Package className="h-5 w-5 flex-shrink-0" />
+                <Package className="h-5 w-5 shrink-0" />
                 {t.release.newVersionAvailable}
               </CardTitle>
               <div className="flex flex-col gap-2 text-sm text-muted-foreground">
@@ -88,7 +88,7 @@ export function ReleaseUpdateModal({
                   </span>
                 </div>
                 <div className="flex items-center gap-1">
-                  <Calendar className="h-4 w-4 flex-shrink-0" />
+                  <Calendar className="h-4 w-4 shrink-0" />
                   <span className="text-xs sm:text-sm">
                     {t.release.publishedOn} {releaseDate}
                   </span>
@@ -117,7 +117,7 @@ export function ReleaseUpdateModal({
               </div>
             </CardContent>
 
-            <CardFooter className="flex-shrink-0 flex flex-col sm:flex-row sm:justify-between gap-3 p-4 sm:p-6 pt-6">
+            <CardFooter className="shrink-0 flex flex-col sm:flex-row sm:justify-between gap-3 p-4 sm:p-6 pt-6">
               <div className="flex flex-col sm:flex-row gap-2 w-full sm:w-auto">
                 <Button
                   variant="outline"

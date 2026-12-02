@@ -142,7 +142,7 @@ export function TagInput({
             disabled={disabled}
             aria-label={removeLabel(value)}
             title={removeLabel(value)}
-            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full text-muted-foreground transition-colors hover:bg-foreground/10 hover:text-foreground focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X className="h-3 w-3" />
           </button>
@@ -166,7 +166,7 @@ export function TagInput({
         autoFocus={autoFocus}
         aria-describedby={describedBy}
         className={cn(
-          "h-7 min-w-[8rem] flex-1 bg-transparent px-1 outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed",
+          "h-7 min-w-32 flex-1 bg-transparent px-1 outline-hidden placeholder:text-muted-foreground disabled:cursor-not-allowed",
           mono && "font-mono",
         )}
       />

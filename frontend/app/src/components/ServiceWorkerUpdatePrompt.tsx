@@ -27,7 +27,7 @@ export function ServiceWorkerUpdatePrompt() {
         <button
           type="button"
           onClick={applyServiceWorkerUpdate}
-          className="shrink-0 rounded px-2 py-0.5 text-sm font-medium text-primary transition-colors hover:underline focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+          className="shrink-0 rounded px-2 py-0.5 text-sm font-medium text-primary transition-colors hover:underline focus:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
         >
           {t.common.reload}
         </button>

@@ -31,14 +31,14 @@ export default function SplashScreen({
       <img
         src="ferrofolio-fg.svg"
         alt={t.common.logoAlt}
-        className="w-32 h-32 animate-breathing drop-shadow select-none pointer-events-none"
+        className="w-32 h-32 animate-breathing drop-shadow-sm select-none pointer-events-none"
         draggable={false}
       />
       <div className="absolute bottom-20 flex flex-col items-center gap-3">
         {hasConnectionFailed ? (
           <>
             <p
-              className={`text-lg font-bold bg-gradient-to-r ${gradientClass} bg-[length:200%_auto] animate-text-shine bg-clip-text text-transparent`}
+              className={`text-lg font-bold bg-linear-to-r ${gradientClass} bg-size-[200%_auto] animate-text-shine bg-clip-text text-transparent`}
             >
               {t.common.connectingToServer}
             </p>
@@ -48,7 +48,7 @@ export default function SplashScreen({
           </>
         ) : (
           <p
-            className={`text-lg font-bold bg-gradient-to-r ${gradientClass} bg-[length:200%_auto] animate-text-shine bg-clip-text text-transparent`}
+            className={`text-lg font-bold bg-linear-to-r ${gradientClass} bg-size-[200%_auto] animate-text-shine bg-clip-text text-transparent`}
           >
             {t.common.connectingToServer}
           </p>

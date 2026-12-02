@@ -11,7 +11,6 @@ import {
   Wallet,
   ArrowLeftRight,
   Package,
-  ChartNoAxesColumn,
   X,
 } from "lucide-react"
 import { Button } from "@/components/ui/Button"
@@ -31,7 +30,6 @@ const ENTITY_TYPE_ICONS: Record<string, typeof Landmark> = {
   [EntityType.FINANCIAL_INSTITUTION]: Landmark,
   [EntityType.CRYPTO_WALLET]: Wallet,
   [EntityType.CRYPTO_EXCHANGE]: ArrowLeftRight,
-  [EntityType.MARKET_FORECAST_PLATFORM]: ChartNoAxesColumn,
   [EntityType.COMMODITY]: Package,
 }
 
@@ -232,7 +230,7 @@ export function EntitySelector({
               {selectedEntities.length > 0 ? (
                 singleSelect ? (
                   <div className="flex items-center gap-1.5 overflow-hidden select-none">
-                    <div className="h-5 w-5 flex-shrink-0 overflow-hidden rounded">
+                    <div className="h-5 w-5 shrink-0 overflow-hidden rounded">
                       <EntityIcon
                         entity={selectedEntities[0]}
                         src={entityImages[selectedEntities[0].id]}
@@ -248,7 +246,7 @@ export function EntitySelector({
                     {selectedEntities.slice(0, 5).map(entity => (
                       <div
                         key={entity.id}
-                        className="h-5 w-5 flex-shrink-0 overflow-hidden rounded"
+                        className="h-5 w-5 shrink-0 overflow-hidden rounded"
                       >
                         <EntityIcon
                           entity={entity}
@@ -334,7 +332,7 @@ export function EntitySelector({
                       : "border-border/50 bg-background/50",
                   )}
                 >
-                  <div className="relative flex-shrink-0">
+                  <div className="relative shrink-0">
                     <div className="h-7 w-7 overflow-hidden rounded-md">
                       <EntityIcon
                         entity={entity}

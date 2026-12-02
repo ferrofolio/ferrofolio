@@ -478,7 +478,7 @@ export function ManageWalletsView({
             variant="ghost"
             size="sm"
             onClick={onBack}
-            className="p-1 h-8 w-8 flex-shrink-0"
+            className="p-1 h-8 w-8 shrink-0"
           >
             <ArrowLeft className="h-4 w-4" />
           </Button>
@@ -497,7 +497,7 @@ export function ManageWalletsView({
         <Button
           onClick={onAddWallet}
           size="sm"
-          className="flex-shrink-0 h-8 w-8 p-0 sm:h-9 sm:w-auto sm:px-3 sm:gap-2"
+          className="shrink-0 h-8 w-8 p-0 sm:h-9 sm:w-auto sm:px-3 sm:gap-2"
         >
           <Plus className="h-4 w-4" />
           <span className="hidden sm:inline">
@@ -563,7 +563,7 @@ export function ManageWalletsView({
                     <div className="flex items-start justify-between gap-2">
                       <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1">
                         <div
-                          className={`p-1.5 sm:p-2 rounded-lg flex-shrink-0 ${isDerived ? "bg-amber-100 dark:bg-amber-900/30" : "bg-primary/10"}`}
+                          className={`p-1.5 sm:p-2 rounded-lg shrink-0 ${isDerived ? "bg-amber-100 dark:bg-amber-900/30" : "bg-primary/10"}`}
                         >
                           {isDerived ? (
                             <Key className="h-4 w-4 sm:h-5 sm:w-5 text-amber-600 dark:text-amber-400" />
@@ -577,7 +577,7 @@ export function ManageWalletsView({
                               {walletEntry.displayName}
                             </CardTitle>
                             {!hasAssets && (
-                              <span className="text-xs bg-secondary text-muted-foreground px-2 py-0.5 rounded flex-shrink-0">
+                              <span className="text-xs bg-secondary text-muted-foreground px-2 py-0.5 rounded shrink-0">
                                 {t.common.noDataAvailable}
                               </span>
                             )}
@@ -591,7 +591,7 @@ export function ManageWalletsView({
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 flex-shrink-0 ${
+                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 shrink-0 ${
                                   copiedAddress === hdWallet.xpub
                                     ? "text-green-600 dark:text-green-400"
                                     : "text-muted-foreground"
@@ -643,7 +643,7 @@ export function ManageWalletsView({
                                           <Button
                                             variant="ghost"
                                             size="sm"
-                                            className={`p-1 h-6 w-6 flex-shrink-0 ${
+                                            className={`p-1 h-6 w-6 shrink-0 ${
                                               copiedAddress === address
                                                 ? "text-green-600 dark:text-green-400"
                                                 : "text-muted-foreground"
@@ -672,7 +672,7 @@ export function ManageWalletsView({
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 flex-shrink-0 ${
+                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 shrink-0 ${
                                   copiedAddress === primaryAddress
                                     ? "text-green-600 dark:text-green-400"
                                     : "text-muted-foreground"
@@ -696,7 +696,7 @@ export function ManageWalletsView({
                           ) : null}
                         </div>
                       </div>
-                      <div className="flex gap-0.5 flex-shrink-0">
+                      <div className="flex gap-0.5 shrink-0">
                         {isDerived && walletEntry.connectionId && (
                           <Button
                             variant="ghost"

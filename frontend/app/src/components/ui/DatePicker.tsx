@@ -213,7 +213,7 @@ function DatePicker({
               className,
             )}
           >
-            <CalendarIcon className="mr-2 h-4 w-4 flex-shrink-0" />
+            <CalendarIcon className="mr-2 h-4 w-4 shrink-0" />
             <span className={cn("flex-1 truncate", value && "pr-6")}>
               {displayValue || placeholder}
             </span>
@@ -230,10 +230,7 @@ function DatePicker({
         )}
 
         <PopoverContent
-          className={cn(
-            "z-[18000] w-auto overflow-hidden p-4",
-            contentClassName,
-          )}
+          className={cn("z-18000 w-auto overflow-hidden p-4", contentClassName)}
           onTouchStart={handleSwipeStart}
           onTouchMove={handleSwipeMove}
           onTouchEnd={handleSwipeEnd}
@@ -282,7 +279,7 @@ function DatePicker({
               showOutsideDays={true}
               fixedWeeks={true}
               classNames={{
-                nav: "absolute end-4 flex justify-between w-16 p-0.5",
+                nav: "absolute inset-e-4 flex justify-between w-16 p-0.5",
                 month_grid: "mt-4",
                 caption_label:
                   "text-lg font-medium cursor-pointer hover:bg-muted rounded px-2 py-1",

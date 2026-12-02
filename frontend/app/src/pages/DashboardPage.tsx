@@ -1478,14 +1478,14 @@ export default function DashboardPage() {
                           ? "default"
                           : "outline"
                     }
-                    className="text-[10px] leading-tight px-1.5 py-0 h-4 flex-shrink-0 whitespace-nowrap inline-flex items-center justify-center"
+                    className="text-[10px] leading-tight px-1.5 py-0 h-4 shrink-0 whitespace-nowrap inline-flex items-center justify-center"
                   >
                     {urgencyInfo.timeText}
                   </Badge>
                 )
                 const amountEl = (
                   <p
-                    className={`text-sm font-semibold flex-shrink-0 text-right ${amountColorClass}`}
+                    className={`text-sm font-semibold shrink-0 text-right ${amountColorClass}`}
                   >
                     <Sensitive>
                       {amountPrefix}
@@ -1509,7 +1509,7 @@ export default function DashboardPage() {
                     }
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      <div className="flex-shrink-0">{icon}</div>
+                      <div className="shrink-0">{icon}</div>
                       <div className="flex items-center gap-2 min-w-0 flex-1">
                         <p className="font-medium text-sm truncate">
                           {displayName}
@@ -1527,7 +1527,7 @@ export default function DashboardPage() {
                           transition={{ duration: 0.2, ease: "easeInOut" }}
                           className="overflow-hidden"
                         >
-                          <p className="font-medium text-sm mt-2 pl-7 break-words text-muted-foreground">
+                          <p className="font-medium text-sm mt-2 pl-7 wrap-break-word text-muted-foreground">
                             {fullName}
                           </p>
                         </motion.div>
@@ -1610,7 +1610,7 @@ export default function DashboardPage() {
           className="space-y-6"
         >
           <div className="flex flex-row items-center justify-between gap-3">
-            <h1 className="text-3xl font-bold flex-shrink-0 whitespace-nowrap">
+            <h1 className="text-3xl font-bold shrink-0 whitespace-nowrap">
               {t.common.dashboard}
             </h1>
             <div className="flex items-center gap-2 justify-end flex-nowrap">
@@ -1621,7 +1621,7 @@ export default function DashboardPage() {
                     variant={forecastMode ? "default" : "outline"}
                     className="flex items-center h-9 px-3 text-sm [@media(max-width:450px)]:w-9 [@media(max-width:450px)]:px-0 [@media(max-width:450px)]:justify-center"
                   >
-                    <TrendingUpDown className="h-4 w-4 flex-shrink-0 mr-0 [@media(min-width:450px)]:mr-1" />
+                    <TrendingUpDown className="h-4 w-4 shrink-0 mr-0 [@media(min-width:450px)]:mr-1" />
                     <span className="hidden [@media(min-width:450px)]:inline whitespace-nowrap">
                       {forecastMode && forecastResult
                         ? formatDate(forecastResult.target_date, locale)
@@ -1646,7 +1646,7 @@ export default function DashboardPage() {
                     )}
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent className="w-80 z-[50]" align="end">
+                <PopoverContent className="w-80 z-50" align="end">
                   <div className="space-y-3">
                     <h4 className="text-lg font-semibold">
                       {t.forecast.title}
@@ -1723,11 +1723,11 @@ export default function DashboardPage() {
                             onCheckedChange={val =>
                               setForecastIncludeRETaxes(Boolean(val))
                             }
-                            className="scale-75 origin-left flex-shrink-0"
+                            className="scale-75 origin-left shrink-0"
                           />
                         </div>
                       )}
-                      <div className="flex gap-2 flex-shrink-0 ml-auto">
+                      <div className="flex gap-2 shrink-0 ml-auto">
                         {forecastMode && (
                           <Button
                             variant="ghost"
@@ -1971,7 +1971,7 @@ export default function DashboardPage() {
                           return (
                             <Card
                               key={index}
-                              className={`flex-shrink-0 w-[280px] ${route ? "cursor-pointer hover:border-primary/40 transition-colors" : ""}`}
+                              className={`shrink-0 w-[280px] ${route ? "cursor-pointer hover:border-primary/40 transition-colors" : ""}`}
                               onClick={() => route && navigate(route)}
                               role={route ? "button" : undefined}
                               tabIndex={route ? 0 : -1}
@@ -1988,7 +1988,7 @@ export default function DashboardPage() {
                               <CardContent className="p-3 flex flex-col justify-between h-full">
                                 <div>
                                   <div className="flex justify-between items-start mb-2">
-                                    <div className="flex-grow mr-2 min-w-0">
+                                    <div className="grow mr-2 min-w-0">
                                       <h3
                                         className="font-medium text-sm truncate"
                                         title={project.name}
@@ -2022,7 +2022,7 @@ export default function DashboardPage() {
                                     </div>
                                     <Badge
                                       variant="outline"
-                                      className={`flex-shrink-0 h-auto px-1.5 py-0.5 text-center text-[10px] whitespace-nowrap ${
+                                      className={`shrink-0 h-auto px-1.5 py-0.5 text-center text-[10px] whitespace-nowrap ${
                                         status.isDelayed
                                           ? "bg-red-100 text-red-800 dark:bg-red-900/20 dark:text-red-300"
                                           : status.days < 30
@@ -2118,20 +2118,20 @@ export default function DashboardPage() {
                   delay={0.4}
                   className="lg:col-span-7"
                 >
-                  <div className="flex flex-col lg:rounded-lg lg:border lg:bg-card lg:text-card-foreground lg:shadow-sm">
+                  <div className="flex flex-col lg:rounded-lg lg:border lg:bg-card lg:text-card-foreground lg:shadow-xs">
                     <div className="flex flex-col space-y-1.5 py-4 lg:p-6">
                       <h3 className="text-lg font-bold flex items-center leading-none tracking-tight">
                         <ListCollapse className="h-5 w-5 mr-2 text-primary" />
                         {t.dashboard.stocksAndFunds.title}
                       </h3>
                     </div>
-                    <div className="flex-grow flex flex-col space-y-3 lg:p-4 lg:pt-0 overflow-hidden min-h-[350px] max-h-[650px]">
+                    <div className="grow flex flex-col space-y-3 lg:p-4 lg:pt-0 overflow-hidden min-h-[350px] max-h-[650px]">
                       {fundItems.length > 0 ||
                       stockItems.length > 0 ||
                       cryptoItems.length > 0 ||
                       commodityItems.length > 0 ? (
-                        <div className="flex flex-grow space-x-3 overflow-hidden">
-                          <div className="flex-grow space-y-2 overflow-y-auto scrollbar-thin pr-2">
+                        <div className="flex grow space-x-3 overflow-hidden">
+                          <div className="grow space-y-2 overflow-y-auto scrollbar-thin pr-2">
                             {fundItems.length > 0 ? (
                               <div className="pb-2">
                                 <h3 className="text-sm font-semibold mb-1.5 text-muted-foreground sticky top-0 bg-gray-50 lg:bg-card dark:bg-black lg:dark:bg-card z-10 py-1 flex items-center gap-2">
@@ -2147,9 +2147,9 @@ export default function DashboardPage() {
                                     className="flex items-stretch space-x-2 py-3 border-b border-border last:border-b-0"
                                   >
                                     <div
-                                      className={`flex-shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, "FUND")}`}
+                                      className={`shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, "FUND")}`}
                                     ></div>
-                                    <div className="flex-grow min-w-0">
+                                    <div className="grow min-w-0">
                                       <div className="flex justify-between items-center">
                                         <div className="flex items-center flex-1 min-w-0 mr-2">
                                           <span
@@ -2217,9 +2217,9 @@ export default function DashboardPage() {
                                     className="flex items-stretch space-x-2 py-3 border-b border-border last:border-b-0"
                                   >
                                     <div
-                                      className={`flex-shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, "STOCK_ETF")}`}
+                                      className={`shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, "STOCK_ETF")}`}
                                     ></div>
-                                    <div className="flex-grow min-w-0">
+                                    <div className="grow min-w-0">
                                       <div className="flex justify-between items-center">
                                         <span
                                           className="font-medium truncate flex-1 mr-2 text-base"
@@ -2264,7 +2264,7 @@ export default function DashboardPage() {
                                 <h3 className="text-sm font-semibold mb-1.5 text-muted-foreground sticky top-0 bg-gray-50 lg:bg-card dark:bg-black lg:dark:bg-card z-10 py-1 flex items-center gap-2">
                                   {getIconForAssetType(
                                     "CRYPTO",
-                                    "h-4 w-4 !text-foreground",
+                                    "h-4 w-4 text-foreground!",
                                   )}
                                   {t.common.crypto}
                                 </h3>
@@ -2274,9 +2274,9 @@ export default function DashboardPage() {
                                     className="flex items-stretch space-x-2 py-3 border-b border-border last:border-b-0"
                                   >
                                     <div
-                                      className={`flex-shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, item.type as "CRYPTO" | "CRYPTO_TOKEN")}`}
+                                      className={`shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, item.type as "CRYPTO" | "CRYPTO_TOKEN")}`}
                                     ></div>
-                                    <div className="flex-grow min-w-0">
+                                    <div className="grow min-w-0">
                                       <div className="flex justify-between items-center">
                                         <span
                                           className="font-medium truncate flex-1 mr-2 text-base"
@@ -2350,7 +2350,7 @@ export default function DashboardPage() {
                                 <h3 className="text-sm font-semibold mb-1.5 text-muted-foreground sticky top-0 bg-gray-50 lg:bg-card dark:bg-black lg:dark:bg-card z-10 py-1 flex items-center gap-2">
                                   {getIconForAssetType(
                                     "COMMODITY",
-                                    "h-4 w-4 !text-foreground",
+                                    "h-4 w-4 text-foreground!",
                                   )}
                                   {t.common.commodities}
                                 </h3>
@@ -2360,9 +2360,9 @@ export default function DashboardPage() {
                                     className="flex items-stretch space-x-2 py-3 border-b border-border last:border-b-0"
                                   >
                                     <div
-                                      className={`flex-shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, "COMMODITY")}`}
+                                      className={`shrink-0 w-1 rounded-sm ${getItemColorByIndex(index, "COMMODITY")}`}
                                     ></div>
-                                    <div className="flex-grow min-w-0">
+                                    <div className="grow min-w-0">
                                       <div className="flex justify-between items-center">
                                         <span
                                           className="font-medium truncate flex-1 mr-2 text-base"
@@ -2443,7 +2443,7 @@ export default function DashboardPage() {
                             ) : null}
                           </div>
 
-                          <div className="flex-shrink-0 w-6 relative">
+                          <div className="shrink-0 w-6 relative">
                             {hasDetailedAssets && (
                               <div className="h-full w-full flex flex-col rounded-sm overflow-hidden">
                                 {fundItems.map(
@@ -3142,7 +3142,7 @@ export default function DashboardPage() {
                           </div>
                         </div>
                       ) : (
-                        <div className="flex-grow flex flex-col items-center justify-center text-center">
+                        <div className="grow flex flex-col items-center justify-center text-center">
                           <BarChart3 className="h-12 w-12 text-gray-400 dark:text-gray-500 mb-4" />
                           <p className="text-sm text-muted-foreground">
                             {t.dashboard.noInvestments}
@@ -3160,7 +3160,7 @@ export default function DashboardPage() {
                 >
                   <div
                     ref={recentTransactionsSectionRef}
-                    className="flex flex-col lg:rounded-lg lg:border lg:bg-card lg:text-card-foreground lg:shadow-sm"
+                    className="flex flex-col lg:rounded-lg lg:border lg:bg-card lg:text-card-foreground lg:shadow-xs"
                   >
                     <div className="flex flex-col space-y-1.5 py-4 lg:p-6">
                       <div className="flex justify-between items-center">
@@ -3181,9 +3181,9 @@ export default function DashboardPage() {
                         )}
                       </div>
                     </div>
-                    <div className="flex-grow lg:px-6 lg:pb-6">
+                    <div className="grow lg:px-6 lg:pb-6">
                       {forecastMode ? (
-                        <div className="flex-grow flex flex-col items-center justify-center h-full text-center">
+                        <div className="grow flex flex-col items-center justify-center h-full text-center">
                           <TrendingUpDown className="h-12 w-12 text-gray-400 dark:text-gray-500 mb-4" />
                           <p className="text-sm text-muted-foreground mb-1">
                             {t.forecast.notShowing}
@@ -3222,14 +3222,14 @@ export default function DashboardPage() {
                                         key={`${tx.date}-${tx.description}-${index}`}
                                         className="flex items-center justify-between py-3 border-b border-border last:border-b-0"
                                       >
-                                        <div className="flex items-center flex-grow min-w-0">
-                                          <div className="flex-shrink-0 w-4 h-4 flex items-center justify-center mr-4 text-muted-foreground">
+                                        <div className="flex items-center grow min-w-0">
+                                          <div className="shrink-0 w-4 h-4 flex items-center justify-center mr-4 text-muted-foreground">
                                             {getIconForTxType(
                                               tx.type as TxType,
                                               "h-full w-full",
                                             )}
                                           </div>
-                                          <div className="flex-grow min-w-0">
+                                          <div className="grow min-w-0">
                                             <p
                                               className="text-sm font-medium truncate"
                                               title={tx.description}
@@ -3265,7 +3265,7 @@ export default function DashboardPage() {
                                             </div>
                                           </div>
                                         </div>
-                                        <div className="text-right flex-shrink-0 pl-2">
+                                        <div className="text-right shrink-0 pl-2">
                                           <p
                                             className={`text-sm font-semibold ${
                                               tx.displayType === "in"
@@ -3293,7 +3293,7 @@ export default function DashboardPage() {
                           )}
                         </ul>
                       ) : (
-                        <div className="flex-grow flex flex-col items-center justify-center h-full text-center">
+                        <div className="grow flex flex-col items-center justify-center h-full text-center">
                           <ArrowLeftRight className="h-12 w-12 text-gray-400 dark:text-gray-500 mb-4" />
                           <p className="text-sm text-muted-foreground">
                             {t.dashboard.noTransactions}

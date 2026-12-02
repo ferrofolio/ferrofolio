@@ -692,7 +692,7 @@ export function AddWalletForm({
                       }
                     }}
                     disabled={isLoading || isDerivingAddresses}
-                    className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
+                    className={`flex h-10 w-full rounded-md border bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${
                       scriptTypeError ? "border-red-500" : "border-input"
                     }`}
                   >
@@ -758,7 +758,7 @@ export function AddWalletForm({
                             className="text-xs py-1 px-2 rounded bg-gray-50 dark:bg-gray-800"
                           >
                             <div className="flex items-center gap-2 sm:hidden">
-                              <span className="text-muted-foreground font-mono w-8 flex-shrink-0">
+                              <span className="text-muted-foreground font-mono w-8 shrink-0">
                                 {addr.index}
                               </span>
                               <span className="font-mono text-muted-foreground truncate">
@@ -770,10 +770,10 @@ export function AddWalletForm({
                             </div>
 
                             <div className="hidden sm:flex items-center gap-2">
-                              <span className="text-muted-foreground font-mono w-10 flex-shrink-0">
+                              <span className="text-muted-foreground font-mono w-10 shrink-0">
                                 {addr.index}
                               </span>
-                              <span className="font-mono text-muted-foreground flex-shrink-0">
+                              <span className="font-mono text-muted-foreground shrink-0">
                                 {addr.path}
                               </span>
                               <span className="font-mono truncate flex-1 text-right">
@@ -798,7 +798,7 @@ export function AddWalletForm({
                             className="text-xs py-1 px-2 rounded bg-gray-50 dark:bg-gray-800"
                           >
                             <div className="flex items-center gap-2 sm:hidden">
-                              <span className="text-muted-foreground font-mono w-8 flex-shrink-0">
+                              <span className="text-muted-foreground font-mono w-8 shrink-0">
                                 {addr.index}
                               </span>
                               <span className="font-mono text-muted-foreground truncate">
@@ -810,10 +810,10 @@ export function AddWalletForm({
                             </div>
 
                             <div className="hidden sm:flex items-center gap-2">
-                              <span className="text-muted-foreground font-mono w-10 flex-shrink-0">
+                              <span className="text-muted-foreground font-mono w-10 shrink-0">
                                 {addr.index}
                               </span>
-                              <span className="font-mono text-muted-foreground flex-shrink-0">
+                              <span className="font-mono text-muted-foreground shrink-0">
                                 {addr.path}
                               </span>
                               <span className="font-mono truncate flex-1 text-right">

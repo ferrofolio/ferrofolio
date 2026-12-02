@@ -22,7 +22,6 @@ import {
   List,
   CalendarDays,
 } from "lucide-react"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 type EventTypeFilter = {
   [key in MoneyEventType]: boolean
@@ -98,7 +97,6 @@ export function EventsCalendarView({
   const [selectedDay, setSelectedDay] =
     useState<CalendarDay<MoneyEvent> | null>(null)
 
-  useModalBackHandler(selectedDay !== null, () => setSelectedDay(null))
   const [eventTypeFilter, setEventTypeFilter] = useState<EventTypeFilter>({
     [MoneyEventType.CONTRIBUTION]: false,
     [MoneyEventType.PERIODIC_FLOW]: false,
@@ -246,7 +244,7 @@ export function EventsCalendarView({
     }
     if (event.type === MoneyEventType.MATURITY && event.product_type) {
       return (
-        <span className="flex-shrink-0">
+        <span className="shrink-0">
           {getIconForAssetType(
             event.product_type,
             size,
@@ -299,7 +297,7 @@ export function EventsCalendarView({
             className={`text-xs truncate rounded px-1 py-0.5 ${getEventColor(event)} text-white flex items-center gap-1 ${!day.isCurrentMonth ? "opacity-50" : ""}`}
             title={event.name}
           >
-            <span className="flex-shrink-0">
+            <span className="shrink-0">
               {getEventIcon(event, "h-3 w-3", true)}
             </span>
             <span className="truncate">{event.name}</span>
@@ -488,7 +486,7 @@ export function EventsCalendarView({
           className={cn(
             "flex items-center gap-1.5 rounded-md px-2 py-1 text-xs font-medium transition-all sm:px-3",
             mode === key
-              ? "bg-background text-foreground shadow-sm"
+              ? "bg-background text-foreground shadow-xs"
               : "text-muted-foreground hover:text-foreground",
           )}
         >
@@ -633,7 +631,7 @@ function EventDayDetailModal({
               variant="ghost"
               size="sm"
               onClick={onClose}
-              className="p-1 flex-shrink-0"
+              className="p-1 shrink-0"
             >
               <X className="h-5 w-5" />
             </Button>
@@ -662,7 +660,7 @@ function EventDayDetailModal({
                     </div>
                   </div>
                   <p
-                    className={`text-sm font-semibold flex-shrink-0 ${getAmountColor(event)}`}
+                    className={`text-sm font-semibold shrink-0 ${getAmountColor(event)}`}
                   >
                     <Sensitive>
                       {getAmountPrefix(event)}

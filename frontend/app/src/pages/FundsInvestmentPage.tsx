@@ -942,7 +942,7 @@ function FundsInvestmentPageContent({
                             aria-label={t.investments.showAllFunds}
                             title={t.investments.showAllFunds}
                             data-testid="selected-fund-chip"
-                            className="inline-flex max-w-full lg:max-w-[12rem] items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
+                            className="inline-flex max-w-full lg:max-w-48 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
                           >
                             <span className="truncate">
                               {selectedFund.name}
@@ -983,7 +983,7 @@ function FundsInvestmentPageContent({
                     onClick={() => setSortBy(option.value)}
                     className={`px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm font-medium rounded-md transition-all ${
                       sortBy === option.value
-                        ? "bg-background text-foreground shadow-sm"
+                        ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -1202,7 +1202,7 @@ function FundsInvestmentPageContent({
                                 )
                               }}
                               className={cn(
-                                "px-2 py-0.5 rounded-full text-xs font-semibold transition-colors hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-offset-0 focus:ring-primary",
+                                "px-2 py-0.5 rounded-full text-xs font-semibold transition-colors hover:opacity-80 focus:outline-hidden focus:ring-2 focus:ring-offset-0 focus:ring-primary",
                                 getColorForName(position.entity),
                               )}
                             >
@@ -1220,7 +1220,7 @@ function FundsInvestmentPageContent({
                                     : [...prev, position.portfolioName!],
                                 )
                               }}
-                              className="text-xs inline-flex items-center rounded-full bg-secondary px-2 py-0.5 font-medium transition-colors hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-offset-0 focus:ring-primary"
+                              className="text-xs inline-flex items-center rounded-full bg-secondary px-2 py-0.5 font-medium transition-colors hover:opacity-80 focus:outline-hidden focus:ring-2 focus:ring-offset-0 focus:ring-primary"
                             >
                               {position.portfolioName}
                             </button>
@@ -1878,7 +1878,7 @@ function FundsCombinedEditBanner({
   return (
     <div className="flex items-center gap-3 rounded-lg border border-blue-400/50 bg-blue-50 px-3 py-2 dark:border-blue-500/40 dark:bg-blue-950/40">
       <div className="flex items-center gap-2 min-w-0">
-        <div className="relative flex-shrink-0">
+        <div className="relative shrink-0">
           <Pencil className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
         </div>
         <span className="text-sm font-medium text-blue-700 dark:text-blue-300 truncate">
@@ -1890,14 +1890,14 @@ function FundsCombinedEditBanner({
             <span className="text-xs text-blue-600/80 dark:text-blue-400/80 truncate hidden sm:inline">
               {fundsContext.translate("management.unsavedChanges")}
             </span>
-            <span className="relative flex h-2 w-2 flex-shrink-0 sm:hidden">
+            <span className="relative flex h-2 w-2 shrink-0 sm:hidden">
               <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
               <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
             </span>
           </>
         )}
       </div>
-      <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
+      <div className="ml-auto flex items-center gap-1.5 shrink-0">
         {combinedIsQuickMode ? (
           <Button
             variant="ghost"
@@ -1994,7 +1994,7 @@ function FundPortfolioDraftList({
 
   const renderSourceBadge = (source: DataSource | null | undefined) => {
     if (!source) return null
-    if (source !== DataSource.MANUAL && source !== DataSource.SHEETS) {
+    if (source !== DataSource.MANUAL) {
       return null
     }
 

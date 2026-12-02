@@ -85,7 +85,6 @@ import {
   PopoverTrigger,
 } from "@/components/ui/Popover"
 import { cn } from "@/lib/utils"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { WalletAddressesDialog } from "@/components/WalletAddressesDialog"
 import type { GainsTimelineQuery } from "@/types/gainsTimeline"
 
@@ -308,7 +307,7 @@ function WalletOwnershipBadge({
           type="button"
           onMouseEnter={handlePointerEnter}
           onMouseLeave={handlePointerLeave}
-          className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+          className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-muted focus:outline-hidden focus-visible:ring-2 focus-visible:ring-primary/40"
           aria-label={`${label} · ${walletCount} ${countLabel}`}
         >
           <Wallet className="h-3 w-3" />
@@ -500,13 +499,8 @@ function CryptoInvestmentContent({
   >(null)
   const [addressesDialogWalletName, setAddressesDialogWalletName] = useState("")
 
-  useModalBackHandler(showEditDialog, () => setShowEditDialog(false))
-  useModalBackHandler(showDeleteConfirm, () => setShowDeleteConfirm(false))
-  useModalBackHandler(showConnectConfirm, () => setShowConnectConfirm(false))
-  useModalBackHandler(showAddressesDialog, () => setShowAddressesDialog(false))
   const [selectedDerivative, setSelectedDerivative] =
     useState<DerivativeDetail | null>(null)
-  useModalBackHandler(!!selectedDerivative, () => setSelectedDerivative(null))
   const registerAssetRef = useCallback(
     (identifier: string, element: HTMLDivElement | null) => {
       if (!identifier) return
@@ -1706,7 +1700,7 @@ function CryptoInvestmentContent({
               {(entityGroup.entity.origin === "NATIVE" ||
                 entityGroup.entity.icon_url) && (
                 <div
-                  className={`w-10 h-10 flex-shrink-0 overflow-hidden ${
+                  className={`w-10 h-10 shrink-0 overflow-hidden ${
                     entityGroup.entity.origin === "MANUAL"
                       ? "rounded-full"
                       : "rounded-md"
@@ -1811,11 +1805,11 @@ function CryptoInvestmentContent({
                 return (
                   <div
                     key={walletKey}
-                    className={`flex h-full flex-col gap-4 rounded-lg border p-4 transition-all ${hasAssets ? "bg-white dark:bg-gray-900 hover:shadow-sm" : "border-dashed bg-gray-50 dark:bg-gray-900/50 opacity-75"}`}
+                    className={`flex h-full flex-col gap-4 rounded-lg border p-4 transition-all ${hasAssets ? "bg-white dark:bg-gray-900 hover:shadow-xs" : "border-dashed bg-gray-50 dark:bg-gray-900/50 opacity-75"}`}
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="flex items-center gap-3 flex-1 min-w-0">
-                        <div className="w-8 h-8 flex items-center justify-center flex-shrink-0">
+                        <div className="w-8 h-8 flex items-center justify-center shrink-0">
                           <div className="p-1.5 bg-blue-100 dark:bg-blue-900 rounded-lg">
                             <Wallet className="h-5 w-5 text-blue-600 dark:text-blue-400" />
                           </div>
@@ -1826,7 +1820,7 @@ function CryptoInvestmentContent({
                               {walletName}
                             </h4>
                             {!hasAssets && (
-                              <span className="text-xs bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400 px-2 py-1 rounded flex-shrink-0">
+                              <span className="text-xs bg-gray-200 dark:bg-gray-700 text-gray-600 dark:text-gray-400 px-2 py-1 rounded shrink-0">
                                 {t.common.noDataAvailable}
                               </span>
                             )}
@@ -1840,7 +1834,7 @@ function CryptoInvestmentContent({
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 flex-shrink-0 ${
+                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 shrink-0 ${
                                   copiedAddress === walletXpub
                                     ? "text-green-600 dark:text-green-400"
                                     : "text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
@@ -1892,7 +1886,7 @@ function CryptoInvestmentContent({
                                           <Button
                                             variant="ghost"
                                             size="sm"
-                                            className={`p-1 h-6 w-6 flex-shrink-0 ${
+                                            className={`p-1 h-6 w-6 shrink-0 ${
                                               copiedAddress === address
                                                 ? "text-green-600 dark:text-green-400"
                                                 : "text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
@@ -1921,7 +1915,7 @@ function CryptoInvestmentContent({
                               <Button
                                 variant="ghost"
                                 size="sm"
-                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 flex-shrink-0 ${
+                                className={`p-1 h-6 w-6 opacity-70 hover:opacity-100 transition-all duration-200 shrink-0 ${
                                   copiedAddress === walletAddress
                                     ? "text-green-600 dark:text-green-400"
                                     : "text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200"
@@ -2028,7 +2022,7 @@ function CryptoInvestmentContent({
                                 >
                                   <div className="flex items-center justify-between gap-3">
                                     <div className="flex items-center gap-3 min-w-0">
-                                      <div className="relative w-8 h-8 flex-shrink-0">
+                                      <div className="relative w-8 h-8 shrink-0">
                                         {assetView.iconUrl && (
                                           <img
                                             src={assetView.iconUrl}
@@ -2197,7 +2191,7 @@ function CryptoInvestmentContent({
                                     }
                                   >
                                     <div className="flex items-center gap-2 min-w-0">
-                                      <div className="relative w-6 h-6 flex-shrink-0">
+                                      <div className="relative w-6 h-6 shrink-0">
                                         {assetView.iconUrl && (
                                           <img
                                             src={assetView.iconUrl}
@@ -2382,7 +2376,7 @@ function CryptoInvestmentContent({
                                           }
                                         >
                                           <div className="flex items-center gap-2 min-w-0">
-                                            <div className="relative w-6 h-6 flex-shrink-0">
+                                            <div className="relative w-6 h-6 shrink-0">
                                               {assetView.iconUrl && (
                                                 <img
                                                   src={assetView.iconUrl}
@@ -2546,7 +2540,7 @@ function CryptoInvestmentContent({
                       <CardContent className="space-y-4 pt-4">
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="relative w-8 h-8 flex-shrink-0">
+                            <div className="relative w-8 h-8 shrink-0">
                               {assetView.iconUrl && (
                                 <img
                                   src={assetView.iconUrl}
@@ -2747,7 +2741,7 @@ function CryptoInvestmentContent({
                       return (
                         <Card
                           key={derivative.id}
-                          className="overflow-hidden cursor-pointer hover:shadow-sm transition-shadow"
+                          className="overflow-hidden cursor-pointer hover:shadow-xs transition-shadow"
                           onClick={() => setSelectedDerivative(derivative)}
                         >
                           <CardContent className="py-3 px-4">
@@ -2832,7 +2826,7 @@ function CryptoInvestmentContent({
               {(networkGroup.entity.origin === "NATIVE" ||
                 networkGroup.entity.icon_url) && (
                 <div
-                  className={`w-10 h-10 flex-shrink-0 overflow-hidden ${
+                  className={`w-10 h-10 shrink-0 overflow-hidden ${
                     networkGroup.entity.origin === "MANUAL"
                       ? "rounded-full"
                       : "rounded-md"
@@ -2928,7 +2922,7 @@ function CryptoInvestmentContent({
                       <CardContent className="space-y-4 pt-4">
                         <div className="flex items-start justify-between gap-3">
                           <div className="flex items-center gap-3 min-w-0">
-                            <div className="relative w-8 h-8 flex-shrink-0">
+                            <div className="relative w-8 h-8 shrink-0">
                               {assetSummary.iconUrl && (
                                 <img
                                   src={assetSummary.iconUrl}
@@ -2966,7 +2960,7 @@ function CryptoInvestmentContent({
                                 >
                                   {assetSummary.displayName}
                                 </p>
-                                <div className="flex-shrink-0">
+                                <div className="shrink-0">
                                   <WalletOwnershipBadge
                                     wallets={assetSummary.wallets}
                                     label={t.investments.cryptoView.belongsTo}
@@ -3418,7 +3412,7 @@ function CryptoInvestmentContent({
                 animate={{ opacity: 1 }}
                 exit={{ opacity: 0 }}
                 transition={{ duration: 0.2 }}
-                className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[18000]"
+                className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-18000"
                 onClick={e => {
                   if (e.target === e.currentTarget) setSelectedDerivative(null)
                 }}

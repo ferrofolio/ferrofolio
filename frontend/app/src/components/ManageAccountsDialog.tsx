@@ -1,5 +1,4 @@
 import { useState } from "react"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { motion, AnimatePresence } from "framer-motion"
 import { createPortal } from "react-dom"
 import type { Entity, EntityAccountInfo } from "@/types"
@@ -37,8 +36,6 @@ export function ManageAccountsDialog({
     string | null
   >(null)
 
-  useModalBackHandler(isOpen, onClose)
-
   const accounts = entity.accounts ?? []
   const { fetchingEntityIds } = fetchingEntityState
   const entityFetching = fetchingEntityIds.includes(entity.id)
@@ -62,7 +59,7 @@ export function ManageAccountsDialog({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[18000]"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-18000"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -102,7 +99,7 @@ export function ManageAccountsDialog({
                       </span>
                       <Badge
                         variant="outline"
-                        className={`text-xs flex-shrink-0 ${
+                        className={`text-xs shrink-0 ${
                           account.status === EntityStatus.CONNECTED
                             ? "bg-green-100 text-green-800 dark:bg-green-900/20 dark:text-green-300"
                             : "bg-amber-100 text-amber-800 dark:bg-amber-900/20 dark:text-amber-300"
@@ -113,7 +110,7 @@ export function ManageAccountsDialog({
                           : t.entities.requiresLogin}
                       </Badge>
                     </div>
-                    <div className="flex items-center gap-1 flex-shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       {account.status === EntityStatus.REQUIRES_LOGIN && (
                         <Button
                           variant="ghost"

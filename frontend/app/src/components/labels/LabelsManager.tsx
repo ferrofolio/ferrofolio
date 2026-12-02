@@ -381,7 +381,7 @@ export function LabelsManager({ tab, onActionChange }: LabelsManagerProps) {
                         aria-label={`${t.common.edit} ${ruleName}`}
                         title={`${t.common.edit} ${ruleName}`}
                         className={cn(
-                          "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                          "flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
                           isTransfer
                             ? "bg-sky-500/10 text-sky-600 hover:bg-sky-500/20 dark:text-sky-400"
                             : "bg-muted text-muted-foreground hover:bg-muted/70",
@@ -394,7 +394,7 @@ export function LabelsManager({ tab, onActionChange }: LabelsManagerProps) {
                           <button
                             type="button"
                             onClick={() => openEditRule(rule)}
-                            className="text-left text-sm font-medium transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                            className="text-left text-sm font-medium transition-colors hover:text-primary focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                           >
                             {ruleName}
                           </button>

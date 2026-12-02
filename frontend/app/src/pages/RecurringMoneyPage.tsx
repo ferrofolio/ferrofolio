@@ -93,7 +93,6 @@ import {
   updatePeriodicFlow,
   deletePeriodicFlow,
 } from "@/services/api"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 type RecurringTab = "overview" | "earnings" | "expenses" | "investments"
 
@@ -190,7 +189,7 @@ function CategoryFilterSelect({
           if (isOpen) setSearchTerm("")
         }}
         className={cn(
-          "flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+          "flex h-10 w-full items-center justify-between gap-2 rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
           isOpen && "ring-2 ring-ring ring-offset-2",
         )}
       >
@@ -226,7 +225,7 @@ function CategoryFilterSelect({
                 setSearchTerm("")
               }
             }}
-            className="w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            className="w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
           />
         </div>
         <div className="max-h-60 overflow-auto">
@@ -408,9 +407,6 @@ export default function RecurringMoneyPage() {
     if (scrollContainer) scrollContainer.scrollTop = scrollTop
     tabScrollTopRef.current = null
   }, [tab])
-
-  useModalBackHandler(isDialogOpen, () => setIsDialogOpen(false))
-  useModalBackHandler(isDeleteDialogOpen, () => setIsDeleteDialogOpen(false))
 
   const toggleFlowExpanded = useCallback((id: string) => {
     setExpandedFlows(prev => ({ ...prev, [id]: !prev[id] }))
@@ -1331,7 +1327,7 @@ export default function RecurringMoneyPage() {
                                   )
                                 }
                                 className={cn(
-                                  "text-[0.7rem] inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-offset-0 focus:ring-primary",
+                                  "text-[0.7rem] inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-medium transition-colors hover:opacity-80 focus:outline-hidden focus:ring-2 focus:ring-offset-0 focus:ring-primary",
                                   getColorForName(flow.category),
                                 )}
                               >
@@ -1708,7 +1704,7 @@ export default function RecurringMoneyPage() {
               <button
                 type="button"
                 className={cn(
-                  "flex min-w-0 w-full flex-col gap-1 bg-card p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "flex min-w-0 w-full flex-col gap-1 bg-card p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   tab === "earnings" && "ring-2 ring-inset ring-green-500/50",
                 )}
                 onClick={() => setTab("earnings")}
@@ -1740,7 +1736,7 @@ export default function RecurringMoneyPage() {
               <button
                 type="button"
                 className={cn(
-                  "flex min-w-0 w-full flex-col gap-1 bg-card p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                  "flex min-w-0 w-full flex-col gap-1 bg-card p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                   tab === "expenses" && "ring-2 ring-inset ring-red-500/50",
                 )}
                 onClick={() => setTab("expenses")}
@@ -1860,7 +1856,7 @@ export default function RecurringMoneyPage() {
                       type="button"
                       onClick={() => setTab("investments")}
                       className={cn(
-                        "flex w-full min-w-0 flex-1 flex-col gap-1 bg-card p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
+                        "flex w-full min-w-0 flex-1 flex-col gap-1 bg-card p-3 text-left transition-colors hover:bg-accent/40 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring",
                         tab === "investments" &&
                           "ring-2 ring-inset ring-cyan-500/50",
                       )}
@@ -2609,7 +2605,7 @@ export default function RecurringMoneyPage() {
                 title={t.management.sortByAmount}
                 className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
                   sortBy === "amount"
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -2620,7 +2616,7 @@ export default function RecurringMoneyPage() {
                 title={t.management.sortByDate}
                 className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
                   sortBy === "date"
-                    ? "bg-background text-foreground shadow-sm"
+                    ? "bg-background text-foreground shadow-xs"
                     : "text-muted-foreground hover:text-foreground"
                 }`}
               >
@@ -2686,7 +2682,7 @@ export default function RecurringMoneyPage() {
                 onClick={() => setSuggestionsExpanded(value => !value)}
                 aria-expanded={suggestionsExpanded}
                 aria-controls="loan-suggestions-content"
-                className="flex w-full items-center justify-between gap-2 rounded-md py-1 text-left transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                className="flex w-full items-center justify-between gap-2 rounded-md py-1 text-left transition-colors hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 <span
                   role="heading"
@@ -2886,7 +2882,7 @@ export default function RecurringMoneyPage() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-gray-900/20 dark:bg-black/50 flex items-center justify-center p-4 z-[18000] overflow-y-auto"
+            className="fixed inset-0 bg-gray-900/20 dark:bg-black/50 flex items-center justify-center p-4 z-18000 overflow-y-auto"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -3118,7 +3114,7 @@ export default function RecurringMoneyPage() {
                             aria-pressed={selected}
                             data-testid={`recurring-frequency-option-${frequency.toLowerCase()}`}
                             className={cn(
-                              "inline-flex min-h-8 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
+                              "inline-flex min-h-8 items-center justify-center rounded-full border px-2 py-0.5 text-xs font-semibold transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50",
                               selected
                                 ? "border-neutral-900 bg-neutral-900 text-white dark:border-white dark:bg-white dark:text-neutral-900"
                                 : "border-border bg-background text-foreground hover:bg-accent",
@@ -3136,7 +3132,7 @@ export default function RecurringMoneyPage() {
                         disabled={isFrequencyDisabled}
                         aria-expanded={showMoreFrequencies}
                         data-testid="recurring-frequency-more"
-                        className="inline-flex min-h-8 items-center gap-1 rounded-full border border-dashed border-border bg-background px-2 py-0.5 text-xs font-semibold text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="inline-flex min-h-8 items-center gap-1 rounded-full border border-dashed border-border bg-background px-2 py-0.5 text-xs font-semibold text-muted-foreground transition-colors hover:bg-accent focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         {showMoreFrequencies
                           ? t.common.showLess

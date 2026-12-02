@@ -2,7 +2,6 @@ import { EntityStatus, EntityType, type Entity } from "@/types"
 
 const ACCOUNT_SCOPED_ENTITY_TYPES: readonly EntityType[] = [
   EntityType.CRYPTO_EXCHANGE,
-  EntityType.MARKET_FORECAST_PLATFORM,
 ]
 
 export const isAccountScopedEntity = (entityType: EntityType): boolean =>

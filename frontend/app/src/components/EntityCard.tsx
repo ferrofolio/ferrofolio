@@ -353,7 +353,7 @@ export function EntityCard({
                 src={imageSrc}
                 alt={entity.name}
                 fallbackSrc="entities/entity_placeholder.png"
-                className={`${isDisconnected ? "w-8 h-8 mr-2" : "w-10 h-10 mr-3"} flex-shrink-0 overflow-hidden rounded-md flex items-center justify-center`}
+                className={`${isDisconnected ? "w-8 h-8 mr-2" : "w-10 h-10 mr-3"} shrink-0 overflow-hidden rounded-md flex items-center justify-center`}
                 imgClassName="w-full h-full object-contain"
                 lightBgClassName="bg-white p-0.5"
               />
@@ -377,13 +377,13 @@ export function EntityCard({
                           variant="ghost"
                           size="icon"
                           className="h-6 w-6 text-muted-foreground"
-                          aria-label={t.common.notAvailableOnPlatform}
+                          aria-label={t.common.notAvailableOnServer}
                         >
                           <Info className="h-3.5 w-3.5" />
                         </Button>
                       </PopoverTrigger>
                       <PopoverContent className="w-64 text-sm">
-                        {t.common.notAvailableOnPlatform}
+                        {t.common.notAvailableOnServer}
                       </PopoverContent>
                     </Popover>
                   )}
@@ -393,7 +393,7 @@ export function EntityCard({
                     <AdaptiveLogo
                       src={`icons/external-integrations/${entity.provider}.png`}
                       alt={providerName}
-                      className="w-3 h-3 rounded-sm flex items-center justify-center overflow-hidden flex-shrink-0"
+                      className="w-3 h-3 rounded-sm flex items-center justify-center overflow-hidden shrink-0"
                       imgClassName="w-3 h-3 object-contain"
                       lightBgClassName="bg-white"
                     />
@@ -407,7 +407,7 @@ export function EntityCard({
                 )}
               </div>
             </div>
-            <div className="flex items-center gap-2 flex-shrink-0 flex-wrap justify-center w-full @xs:w-auto @sm:flex-nowrap @xs:justify-end">
+            <div className="flex items-center gap-2 shrink-0 flex-wrap justify-center w-full @xs:w-auto @sm:flex-nowrap @xs:justify-end">
               <FeaturesBadge
                 features={entity.features}
                 transactionKinds={entity.transaction_kinds}
@@ -469,7 +469,7 @@ export function EntityCard({
               {isCryptoWallet && effectiveStatus === EntityStatus.CONNECTED && (
                 <div className="mt-3 -mx-5 px-5 py-2.5 border-t border-b border-gray-200/60 dark:border-gray-700/60 bg-gray-50/40 dark:bg-gray-800/25">
                   <div className="flex items-center gap-3">
-                    <div className="flex items-center gap-1.5 flex-shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
                       <Wallet className="h-3 w-3 text-gray-400 dark:text-gray-500" />
                       <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
                         {entity.connected?.length === 1
@@ -524,7 +524,7 @@ export function EntityCard({
                 entity.accounts.length > 0 && (
                   <div className="mt-3 -mx-5 px-5 py-2.5 border-t border-b border-gray-200/60 dark:border-gray-700/60 bg-gray-50/40 dark:bg-gray-800/25">
                     <div className="flex items-center gap-3">
-                      <div className="flex items-center gap-1.5 flex-shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <Users className="h-3 w-3 text-gray-400 dark:text-gray-500" />
                         <span className="text-xs text-gray-500 dark:text-gray-400 whitespace-nowrap">
                           {entity.accounts.length === 1
@@ -616,10 +616,7 @@ export function EntityCard({
                       disabled={isLinkingExternal}
                       onClick={() => setShowExternalConfirmation(true)}
                     >
-                      <Unplug
-                        className="h-4 w-4 flex-shrink-0"
-                        strokeWidth={2.5}
-                      />
+                      <Unplug className="h-4 w-4 shrink-0" strokeWidth={2.5} />
                     </Button>
                   </div>
                 )}
@@ -651,7 +648,7 @@ export function EntityCard({
                       onClick={() => setShowRelinkConfirmation(true)}
                       disabled={entityFetching}
                     >
-                      <KeyRound className="mr-1 h-4 w-4 flex-shrink-0" />
+                      <KeyRound className="mr-1 h-4 w-4 shrink-0" />
                       {t.entities.relink}
                     </Button>
                     <Button
@@ -664,13 +661,13 @@ export function EntityCard({
                       {entityFetching ? (
                         <>
                           <LoadingSpinner size="sm" />
-                          <span className="ml-2 flex-shrink-0">
+                          <span className="ml-2 shrink-0">
                             {t.common.fetching}
                           </span>
                         </>
                       ) : (
                         <>
-                          <RefreshCw className="mr-2 h-4 w-4 flex-shrink-0" />
+                          <RefreshCw className="mr-2 h-4 w-4 shrink-0" />
                           {t.entities.fetchData}
                         </>
                       )}
@@ -682,10 +679,7 @@ export function EntityCard({
                       onClick={() => setShowExternalConfirmation(true)}
                       disabled={entityFetching}
                     >
-                      <Unplug
-                        className="h-4 w-4 flex-shrink-0"
-                        strokeWidth={2.5}
-                      />
+                      <Unplug className="h-4 w-4 shrink-0" strokeWidth={2.5} />
                     </Button>
                   </div>
                 )}
@@ -707,7 +701,7 @@ export function EntityCard({
                               onClick={onRelogin}
                               disabled={entityFetching}
                             >
-                              <KeyRound className="mr-1 h-4 w-4 flex-shrink-0" />
+                              <KeyRound className="mr-1 h-4 w-4 shrink-0" />
                               {t.entities.relogin}
                             </Button>
 
@@ -721,13 +715,13 @@ export function EntityCard({
                               {entityFetching ? (
                                 <>
                                   <LoadingSpinner size="sm" />
-                                  <span className="ml-2 flex-shrink-0">
+                                  <span className="ml-2 shrink-0">
                                     {t.common.fetching}
                                   </span>
                                 </>
                               ) : (
                                 <>
-                                  <RefreshCw className="mr-2 h-4 w-4 flex-shrink-0" />
+                                  <RefreshCw className="mr-2 h-4 w-4 shrink-0" />
                                   {getButtonText()}
                                 </>
                               )}
@@ -743,7 +737,7 @@ export function EntityCard({
                           disabled={entityFetching}
                         >
                           <Unplug
-                            className="h-4 w-4 flex-shrink-0"
+                            className="h-4 w-4 shrink-0"
                             strokeWidth={2.5}
                           />
                         </Button>
@@ -760,7 +754,7 @@ export function EntityCard({
                           onClick={onManage}
                           disabled={entityFetching || !onManage}
                         >
-                          <Settings className="mr-1 h-4 w-4 flex-shrink-0" />
+                          <Settings className="mr-1 h-4 w-4 shrink-0" />
                           {t.entities.manage}
                         </Button>
 
@@ -774,13 +768,13 @@ export function EntityCard({
                           {entityFetching ? (
                             <>
                               <LoadingSpinner size="sm" />
-                              <span className="ml-2 flex-shrink-0">
+                              <span className="ml-2 shrink-0">
                                 {t.common.fetching}
                               </span>
                             </>
                           ) : (
                             <>
-                              <RefreshCw className="mr-2 h-4 w-4 flex-shrink-0" />
+                              <RefreshCw className="mr-2 h-4 w-4 shrink-0" />
                               {getButtonText()}
                             </>
                           )}
@@ -793,7 +787,7 @@ export function EntityCard({
                           onClick={onAddAccount}
                           disabled={entityFetching || !onAddAccount}
                         >
-                          <Plus className="h-4 w-4 flex-shrink-0" />
+                          <Plus className="h-4 w-4 shrink-0" />
                         </Button>
                       </div>
                     )}
@@ -808,7 +802,7 @@ export function EntityCard({
                           onClick={onManage}
                           disabled={entityFetching || !onManage}
                         >
-                          <Wallet className="mr-1 h-4 w-4 flex-shrink-0" />
+                          <Wallet className="mr-1 h-4 w-4 shrink-0" />
                           {t.entities.manage}
                         </Button>
 
@@ -822,13 +816,13 @@ export function EntityCard({
                           {entityFetching ? (
                             <>
                               <LoadingSpinner size="sm" />
-                              <span className="ml-2 flex-shrink-0">
+                              <span className="ml-2 shrink-0">
                                 {t.common.fetching}
                               </span>
                             </>
                           ) : (
                             <>
-                              <RefreshCw className="mr-2 h-4 w-4 flex-shrink-0" />
+                              <RefreshCw className="mr-2 h-4 w-4 shrink-0" />
                               {getButtonText()}
                             </>
                           )}

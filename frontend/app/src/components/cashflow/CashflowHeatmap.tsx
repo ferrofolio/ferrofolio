@@ -232,11 +232,11 @@ export function CashflowHeatmap({
                         aria-label={formatLongDate(day.date)}
                         aria-pressed={isActive}
                         className={cn(
-                          "rounded-[3px] transition-transform hover:scale-110 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          "rounded-[3px] transition-transform hover:scale-110 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                           day.level === 0 && "bg-muted",
                           day.count > 0 ? "cursor-pointer" : "cursor-default",
                           day.date === today &&
-                            "outline outline-1 outline-offset-1 outline-foreground/60",
+                            "outline-solid outline-1 outline-offset-1 outline-foreground/60",
                           isActive && "ring-2 ring-primary",
                         )}
                         style={{
@@ -284,15 +284,15 @@ export function CashflowHeatmap({
             </div>
           </div>
           {fades.start && (
-            <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-card to-transparent" />
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-linear-to-r from-card to-transparent" />
           )}
           {fades.end && (
-            <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-gradient-to-l from-card to-transparent" />
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-6 bg-linear-to-l from-card to-transparent" />
           )}
         </div>
       </div>
 
-      <div className="mt-3 flex min-h-[1.75rem] flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground">
+      <div className="mt-3 flex min-h-7 flex-wrap items-center justify-between gap-x-4 gap-y-2 text-xs text-muted-foreground">
         <div
           data-testid="heatmap-details"
           className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1"

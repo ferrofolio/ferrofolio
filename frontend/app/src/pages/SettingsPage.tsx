@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react"
-import { Navigate, useSearchParams } from "react-router-dom"
+import { useSearchParams } from "react-router-dom"
 import { useI18n, type Locale } from "@/i18n"
 import {
   Card,
@@ -35,7 +35,6 @@ import { useDataDisplayMode } from "@/context/DataDisplayModeContext"
 import { DataDisplayMode } from "@/types"
 
 const APPLICATION_LOCALES: Locale[] = ["en-US", "es-ES", "it-IT", "de-DE"]
-const LEGACY_MCP_TAB = "mcp"
 const SETTINGS_TABS: string[] = ["general", "application", AI_SETTINGS_TAB]
 const GENERAL_TAB_SETTINGS: SettingsKey[] = ["general", "data", "assets"]
 export default function SettingsPage() {
@@ -48,7 +47,6 @@ export default function SettingsPage() {
     useDataDisplayMode()
   const [activeTab, setActiveTab] = useState(() => {
     const tab = searchParams.get("tab")
-    if (tab === LEGACY_MCP_TAB) return AI_SETTINGS_TAB
     // An unknown tab selects no panel of the fixed tabs.
     return tab && SETTINGS_TABS.includes(tab) ? tab : "general"
   })
@@ -62,12 +60,6 @@ export default function SettingsPage() {
     fetchSettings(GENERAL_TAB_SETTINGS)
     fetchExternalIntegrations()
   }, [])
-
-  if (searchParams.get("tab") === "integrations") {
-    const providerParams = new URLSearchParams(searchParams)
-    providerParams.set("tab", "providers")
-    return <Navigate to={`/entities?${providerParams.toString()}`} replace />
-  }
 
   if (isLoadingSettings) {
     return (
@@ -90,24 +82,24 @@ export default function SettingsPage() {
         className="w-full"
       >
         <div className="flex justify-center w-full">
-          <TabsList className="grid w-full max-w-[800px] h-auto min-h-[3rem] grid-cols-2 sm:grid-cols-3">
+          <TabsList className="grid w-full max-w-[800px] h-auto min-h-12 grid-cols-2 sm:grid-cols-3">
             <TabsTrigger
               value="general"
-              className="text-xs sm:text-sm px-1 sm:px-2 py-2 whitespace-normal text-center leading-tight min-h-[2.5rem] flex items-center justify-center gap-1"
+              className="text-xs sm:text-sm px-1 sm:px-2 py-2 whitespace-normal text-center leading-tight min-h-10 flex items-center justify-center gap-1"
             >
               <Settings2 className="h-4 w-4 shrink-0" />
               {t.settings.general}
             </TabsTrigger>
             <TabsTrigger
               value="application"
-              className="text-xs sm:text-sm px-1 sm:px-2 py-2 whitespace-normal text-center leading-tight min-h-[2.5rem] flex items-center justify-center gap-1"
+              className="text-xs sm:text-sm px-1 sm:px-2 py-2 whitespace-normal text-center leading-tight min-h-10 flex items-center justify-center gap-1"
             >
               <SlidersHorizontal className="h-4 w-4 shrink-0" />
               {t.settings.application}
             </TabsTrigger>
             <TabsTrigger
               value={AI_SETTINGS_TAB}
-              className="text-xs sm:text-sm px-1 sm:px-2 py-2 whitespace-normal text-center leading-tight min-h-[2.5rem] flex items-center justify-center gap-1"
+              className="text-xs sm:text-sm px-1 sm:px-2 py-2 whitespace-normal text-center leading-tight min-h-10 flex items-center justify-center gap-1"
             >
               <Bot className="h-4 w-4 shrink-0" />
               {t.settings.aiTab.title}
@@ -154,7 +146,7 @@ export default function SettingsPage() {
                           changeLocale(nextLocale)
                         }
                       }}
-                      className="flex h-10 w-full max-w-[200px] rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                      className="flex h-10 w-full max-w-[200px] rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                     >
                       {applicationLanguageOptions.map(option => (
                         <option key={option.code} value={option.code}>
@@ -183,7 +175,7 @@ export default function SettingsPage() {
                       className={cn(
                         "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
                         theme === "light"
-                          ? "bg-background text-foreground shadow-sm"
+                          ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -201,7 +193,7 @@ export default function SettingsPage() {
                       className={cn(
                         "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
                         theme === "dark"
-                          ? "bg-background text-foreground shadow-sm"
+                          ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -219,7 +211,7 @@ export default function SettingsPage() {
                       className={cn(
                         "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
                         theme === "system"
-                          ? "bg-background text-foreground shadow-sm"
+                          ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -253,7 +245,7 @@ export default function SettingsPage() {
                       className={cn(
                         "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
                         dataDisplayMode === DataDisplayMode.NONE
-                          ? "bg-background text-foreground shadow-sm"
+                          ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
@@ -266,7 +258,7 @@ export default function SettingsPage() {
                       className={cn(
                         "flex items-center gap-2 rounded-md px-3 py-1.5 text-sm font-medium transition-colors",
                         dataDisplayMode === DataDisplayMode.PRIVATE
-                          ? "bg-background text-foreground shadow-sm"
+                          ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >

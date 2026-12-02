@@ -386,7 +386,7 @@ export function FloatingBottomNav() {
                             index === activeIndex
                               ? "text-gray-900 dark:text-gray-100"
                               : "text-gray-500 dark:text-gray-400",
-                            "focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0",
+                            "focus:outline-hidden focus-visible:outline-hidden focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0",
                           )}
                           aria-label={item.label}
                           aria-current={
@@ -403,7 +403,7 @@ export function FloatingBottomNav() {
                         className={cn(
                           "p-0.5 w-max max-w-[calc(100vw-24px)] select-none rounded-lg",
                           "relative more-popover",
-                          "after:content-[''] after:absolute after:-bottom-[7px] after:right-3 after:h-4 after:w-4 after:rotate-45 after:scale-y-73 after:rounded-[4px] after:bg-popover after:border after:border-border after:border-t-0 after:border-l-0",
+                          "after:content-[''] after:absolute after:bottom-[-7px] after:right-3 after:h-4 after:w-4 after:rotate-45 after:scale-y-73 after:rounded-[4px] after:bg-popover after:border after:border-border after:border-t-0 after:border-l-0",
                         )}
                       >
                         <div className="relative z-20 flex max-h-[min(60svh,480px)] flex-col gap-1 overflow-y-auto">
@@ -445,7 +445,7 @@ export function FloatingBottomNav() {
                         "relative z-10 flex items-center justify-center",
                         "w-10 h-10 rounded-full",
                         "transition-colors",
-                        "focus:outline-none focus-visible:outline-none focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0",
+                        "focus:outline-hidden focus-visible:outline-hidden focus:ring-0 focus-visible:ring-0 focus-visible:ring-offset-0",
                         index === activeIndex
                           ? "text-gray-900 dark:text-gray-100"
                           : "text-gray-500 dark:text-gray-400",
@@ -465,7 +465,7 @@ export function FloatingBottomNav() {
 
       {pressTip.open ? (
         <div
-          className="fixed z-[999999] pointer-events-none"
+          className="fixed z-999999 pointer-events-none"
           style={{ left: pressTip.x, top: pressTip.y }}
         >
           <div className="rounded-md px-2 py-1 text-xs shadow-md bg-gray-900 text-white dark:bg-gray-100 dark:text-gray-900 -translate-x-1/2 -translate-y-full">

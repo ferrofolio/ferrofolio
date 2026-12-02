@@ -324,7 +324,7 @@ function EvolutionDateRange({
               value={customFrom}
               onChange={onFromChange}
               placeholder={t.evolutionChart.from}
-              contentClassName="z-[100000]"
+              contentClassName="z-100000"
             />
           </div>
           <div className="space-y-1">
@@ -333,7 +333,7 @@ function EvolutionDateRange({
               value={customTo}
               onChange={onToChange}
               placeholder={t.evolutionChart.to}
-              contentClassName="z-[100000]"
+              contentClassName="z-100000"
             />
           </div>
           <Button

@@ -110,7 +110,7 @@ export default function ManagementPage() {
                   size="icon"
                   className={
                     route.pinned
-                      ? "hover:bg-transparent focus-visible:bg-transparent active:bg-transparent rotate-[10deg]"
+                      ? "hover:bg-transparent focus-visible:bg-transparent active:bg-transparent rotate-10"
                       : "text-gray-400 md:text-current hover:bg-transparent focus-visible:bg-transparent active:bg-transparent"
                   }
                 />

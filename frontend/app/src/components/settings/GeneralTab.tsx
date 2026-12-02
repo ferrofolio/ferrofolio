@@ -538,7 +538,7 @@ export function GeneralTab() {
                       aria-pressed={selectedCurrency === currency}
                       onClick={() => requestCurrencyChange(currency)}
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full border pl-1 pr-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                        "inline-flex items-center gap-1.5 rounded-full border pl-1 pr-3 py-1 text-xs font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
                         selectedCurrency === currency
                           ? "border-foreground bg-foreground text-background"
                           : "border-border text-muted-foreground hover:text-foreground",
@@ -585,7 +585,7 @@ export function GeneralTab() {
                       aria-pressed={selectedCommodityWeightUnit === value}
                       onClick={() => handleCommodityWeightUnitChange(value)}
                       className={cn(
-                        "rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+                        "rounded-full border px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
                         selectedCommodityWeightUnit === value
                           ? "border-foreground bg-foreground text-background"
                           : "border-border text-muted-foreground hover:text-foreground",
@@ -833,7 +833,7 @@ export function GeneralTab() {
                                 entityHasPin,
                               ) ? (
                                 <div className="flex items-start gap-2 rounded-md bg-amber-500/10 p-2 m-1.5 text-xs">
-                                  <AlertTriangle className="mt-0.5 h-3 w-3 flex-shrink-0 text-amber-500" />
+                                  <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0 text-amber-500" />
                                   <p className="text-muted-foreground">
                                     {
                                       t.settings.dataSettings.autoRefresh
@@ -930,7 +930,7 @@ export function GeneralTab() {
                                 handleCancelEditStablecoin()
                               }
                             }}
-                            className="h-7 w-24 rounded-full border border-border/40 bg-background/40 px-3 text-xs uppercase focus:border-border/60 focus-visible:outline-none focus-visible:ring-0"
+                            className="h-7 w-24 rounded-full border border-border/40 bg-background/40 px-3 text-xs uppercase focus:border-border/60 focus-visible:outline-hidden focus-visible:ring-0"
                           />
                           <Button
                             type="button"
@@ -962,7 +962,7 @@ export function GeneralTab() {
                           <button
                             type="button"
                             onClick={() => handleStartEditStablecoin(index)}
-                            className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-primary/20 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                            className="ml-1 inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-primary/20 focus:outline-hidden focus:ring-2 focus:ring-primary/40"
                           >
                             <Edit2 className="h-3.5 w-3.5" />
                             <span className="sr-only">
@@ -976,7 +976,7 @@ export function GeneralTab() {
                           <button
                             type="button"
                             onClick={() => handleRemoveStablecoin(index)}
-                            className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-primary/20 focus:outline-none focus:ring-2 focus:ring-primary/40"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded-full hover:bg-primary/20 focus:outline-hidden focus:ring-2 focus:ring-primary/40"
                           >
                             <X className="h-3.5 w-3.5" />
                             <span className="sr-only">
@@ -1009,7 +1009,7 @@ export function GeneralTab() {
                           placeholder={
                             t.settings.assets.crypto.addStablecoinPlaceholder
                           }
-                          className="h-7 w-24 rounded-full border border-border/40 bg-background/40 px-3 text-xs uppercase focus:border-border/60 focus-visible:outline-none focus-visible:ring-0"
+                          className="h-7 w-24 rounded-full border border-border/40 bg-background/40 px-3 text-xs uppercase focus:border-border/60 focus-visible:outline-hidden focus-visible:ring-0"
                           autoCapitalize="characters"
                           autoComplete="off"
                         />
@@ -1039,7 +1039,7 @@ export function GeneralTab() {
                       <button
                         type="button"
                         onClick={handleStartAddStablecoin}
-                        className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-primary/50 px-2.5 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus:outline-none focus:ring-1 focus:ring-primary/30 focus:ring-offset-0"
+                        className="inline-flex items-center gap-1.5 rounded-full border border-dashed border-primary/50 px-2.5 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/10 focus:outline-hidden focus:ring-1 focus:ring-primary/30 focus:ring-offset-0"
                         aria-label={t.settings.assets.crypto.addStablecoin}
                       >
                         <PlusCircle className="h-3 w-3" />

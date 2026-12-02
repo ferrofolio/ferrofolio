@@ -6,7 +6,6 @@ import { AddWalletForm, AddWalletSubmitData } from "@/components/AddWalletForm"
 import { ManageWalletsView } from "@/components/ManageWalletsView"
 import { ManageAccountsDialog } from "@/components/ManageAccountsDialog"
 import { PinPad } from "@/components/PinPad"
-import { ShieldCheck } from "lucide-react"
 import { FeatureSelector } from "@/components/FeatureSelector"
 import { Button } from "@/components/ui/Button"
 import { LoadingSpinner } from "@/components/ui/LoadingSpinner"
@@ -30,7 +29,6 @@ import {
   ChevronDown,
   ExternalLink,
   Landmark,
-  MoreHorizontal,
   Settings,
   Wallet,
   Smartphone,
@@ -46,7 +44,6 @@ import {
   AddressSource,
 } from "@/types"
 import { createCryptoWallet } from "@/services/api"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import {
   useExternalEntityConnection,
   ExternalEntityConnectionModals,
@@ -121,11 +118,8 @@ export default function EntityIntegrationsPage() {
     isLoggingIn,
     selectedEntity,
     pinRequired,
-    challengeRequired,
     inAppConfirmation,
-    inAppOldTxsConfirmation,
     cancelInAppConfirmation,
-    cancelChallenge,
     selectEntity,
     scrape,
     view,
@@ -171,16 +165,6 @@ export default function EntityIntegrationsPage() {
   )
   const goToEnableBankingSetup = () =>
     navigate(`/entities?tab=providers&focus=${ENABLE_BANKING_PROVIDER}`)
-
-  useModalBackHandler(showManageAccounts, () => setShowManageAccounts(false))
-  useModalBackHandler(showAddWallet, () => setShowAddWallet(false))
-  useModalBackHandler(showManageWallets, () => setShowManageWallets(false))
-  useModalBackHandler(view === "login", () => setView("entities"))
-  useModalBackHandler(view === "external-login", () => setView("entities"))
-  useModalBackHandler(view === "features", () => setView("entities"))
-  useModalBackHandler(!!inAppConfirmation, cancelInAppConfirmation)
-  useModalBackHandler(pinRequired, () => setView("entities"))
-  useModalBackHandler(challengeRequired, () => setView("entities"))
 
   const isCryptoWalletConnected = (entity: any) => {
     return (
@@ -232,9 +216,6 @@ export default function EntityIntegrationsPage() {
   const connectedCryptoExchangeEntities = connectedEntities.filter(
     entity => entity.type === EntityType.CRYPTO_EXCHANGE,
   )
-  const connectedMarketForecastEntities = connectedEntities.filter(
-    entity => entity.type === EntityType.MARKET_FORECAST_PLATFORM,
-  )
 
   // Categorize unconnected entities by type
   const unconnectedFinancialEntities = unconnectedEntities.filter(
@@ -245,9 +226,6 @@ export default function EntityIntegrationsPage() {
   )
   const unconnectedCryptoExchangeEntities = unconnectedEntities.filter(
     entity => entity.type === EntityType.CRYPTO_EXCHANGE,
-  )
-  const unconnectedMarketForecastEntities = unconnectedEntities.filter(
-    entity => entity.type === EntityType.MARKET_FORECAST_PLATFORM,
   )
 
   const handleEntitySelect = (entity: any) => {
@@ -272,8 +250,7 @@ export default function EntityIntegrationsPage() {
   const handleRelogin = (entity: any) => {
     if (
       entity.type === EntityType.FINANCIAL_INSTITUTION ||
-      entity.type === EntityType.CRYPTO_EXCHANGE ||
-      entity.type === EntityType.MARKET_FORECAST_PLATFORM
+      entity.type === EntityType.CRYPTO_EXCHANGE
     ) {
       selectEntity(entity)
       handleLogin(entity)
@@ -283,8 +260,7 @@ export default function EntityIntegrationsPage() {
   const handleDisconnect = async (entity: any) => {
     if (
       entity.type === EntityType.FINANCIAL_INSTITUTION ||
-      entity.type === EntityType.CRYPTO_EXCHANGE ||
-      entity.type === EntityType.MARKET_FORECAST_PLATFORM
+      entity.type === EntityType.CRYPTO_EXCHANGE
     ) {
       const accountId = entity.accounts?.[0]?.id
       if (!accountId) return
@@ -592,44 +568,6 @@ export default function EntityIntegrationsPage() {
                         </motion.div>
                       </CollapsibleEntityCategory>
                     )}
-
-                    {/* Other */}
-                    {connectedMarketForecastEntities.length > 0 && (
-                      <CollapsibleEntityCategory
-                        contentId="connected-other"
-                        title={t.management.other}
-                        icon={<MoreHorizontal className="mr-2 h-5 w-5" />}
-                      >
-                        <motion.div
-                          className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
-                          variants={fadeListContainer}
-                          initial={false}
-                          animate="show"
-                        >
-                          {connectedMarketForecastEntities.map(entity => (
-                            <motion.div key={entity.id} variants={fadeListItem}>
-                              <EntityCard
-                                entity={entity}
-                                onSelect={() => handleEntitySelect(entity)}
-                                onRelogin={() => handleRelogin(entity)}
-                                onDisconnect={() => handleDisconnect(entity)}
-                                onManage={() => handleManage(entity)}
-                                onAddAccount={() => handleAddAccount(entity)}
-                                onExternalContinue={
-                                  handleContinueExternalEntityLink
-                                }
-                                onExternalDisconnect={
-                                  handleDisconnectExternalProvided
-                                }
-                                linkingExternalEntityId={
-                                  linkingExternalEntityId
-                                }
-                              />
-                            </motion.div>
-                          ))}
-                        </motion.div>
-                      </CollapsibleEntityCategory>
-                    )}
                   </motion.div>
                 )}
 
@@ -665,7 +603,7 @@ export default function EntityIntegrationsPage() {
                               <CardHeader className="pb-0 p-4">
                                 <CardTitle className="flex items-center justify-between gap-2 flex-wrap">
                                   <div className="flex items-center min-w-0 max-sm:w-full max-sm:justify-center">
-                                    <div className="w-12 h-12 mr-3 flex-shrink-0 relative select-none">
+                                    <div className="w-12 h-12 mr-3 shrink-0 relative select-none">
                                       <div className="absolute inset-0">
                                         <img
                                           src="icons/santander.png"
@@ -714,7 +652,7 @@ export default function EntityIntegrationsPage() {
                                     </span>
                                   </div>
                                   {!hasProviderIntegration && (
-                                    <div className="flex items-center gap-2 flex-shrink-0 max-sm:w-full max-sm:justify-center max-sm:flex-wrap">
+                                    <div className="flex items-center gap-2 shrink-0 max-sm:w-full max-sm:justify-center max-sm:flex-wrap">
                                       <Popover>
                                         <PopoverTrigger asChild>
                                           <Badge
@@ -858,42 +796,6 @@ export default function EntityIntegrationsPage() {
                       </motion.div>
                     </CollapsibleEntityCategory>
                   )}
-
-                  {/* Other */}
-                  {unconnectedMarketForecastEntities.length > 0 && (
-                    <CollapsibleEntityCategory
-                      contentId="available-other"
-                      title={t.management.other}
-                      icon={<MoreHorizontal className="mr-2 h-5 w-5" />}
-                      initiallyExpanded={false}
-                    >
-                      <motion.div
-                        className="grid grid-cols-1 gap-6 md:grid-cols-2 lg:grid-cols-3"
-                        variants={fadeListContainer}
-                      >
-                        {unconnectedMarketForecastEntities.map(entity => (
-                          <motion.div key={entity.id} variants={fadeListItem}>
-                            <EntityCard
-                              entity={entity}
-                              onSelect={() => handleEntitySelect(entity)}
-                              onRelogin={() => handleRelogin(entity)}
-                              onDisconnect={() => handleDisconnect(entity)}
-                              onManage={() => handleManage(entity)}
-                              onAddAccount={() => handleAddAccount(entity)}
-                              onExternalContinue={
-                                handleContinueExternalEntityLink
-                              }
-                              onExternalDisconnect={
-                                handleDisconnectExternalProvided
-                              }
-                              linkingExternalEntityId={linkingExternalEntityId}
-                              onExternalRelink={handleRelinkExternalProvided}
-                            />
-                          </motion.div>
-                        ))}
-                      </motion.div>
-                    </CollapsibleEntityCategory>
-                  )}
                 </motion.div>
               </motion.div>
             )}
@@ -916,7 +818,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 px-4 py-8"
+            className="fixed inset-0 z-70 flex items-center justify-center bg-black/60 px-4 py-8"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -947,7 +849,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 px-4 py-8"
+            className="fixed inset-0 z-70 flex items-center justify-center bg-black/60 px-4 py-8"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -988,7 +890,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 px-4 py-8"
+            className="fixed inset-0 z-70 flex items-center justify-center bg-black/60 px-4 py-8"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -1010,7 +912,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 px-4 py-8"
+            className="fixed inset-0 z-70 flex items-center justify-center bg-black/60 px-4 py-8"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -1028,9 +930,7 @@ export default function EntityIntegrationsPage() {
                 <CardContent className="flex flex-col items-center py-8">
                   <LoadingSpinner size="lg" />
                   <p className="mt-4 text-center text-muted-foreground">
-                    {inAppOldTxsConfirmation
-                      ? t.login.inAppOldTxsConfirmationMessage
-                      : t.login.inAppConfirmationMessage}
+                    {t.login.inAppConfirmationMessage}
                   </p>
                   <Button
                     variant="outline"
@@ -1054,7 +954,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 px-4 py-8"
+            className="fixed inset-0 z-70 flex items-center justify-center bg-black/60 px-4 py-8"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -1077,47 +977,6 @@ export default function EntityIntegrationsPage() {
         )}
       </AnimatePresence>
 
-      <AnimatePresence>
-        {challengeRequired && selectedEntity && (
-          <motion.div
-            key="challenge-modal"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            className="fixed inset-0 z-[70] flex items-center justify-center bg-black/60 px-4 py-8"
-          >
-            <motion.div
-              initial={{ scale: 0.95, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.95, opacity: 0 }}
-              className="relative w-full max-w-md mx-auto"
-            >
-              <Card className="w-full">
-                <CardHeader>
-                  <CardTitle className="flex items-center gap-2">
-                    <ShieldCheck className="h-5 w-5" />
-                    {t.login.challengeTitle} {selectedEntity.name}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent className="flex flex-col items-center py-8">
-                  <LoadingSpinner size="lg" />
-                  <p className="mt-4 text-center text-muted-foreground">
-                    {t.login.challengeMessage}
-                  </p>
-                  <Button
-                    variant="outline"
-                    className="mt-6"
-                    onClick={cancelChallenge}
-                  >
-                    {t.common.cancel}
-                  </Button>
-                </CardContent>
-              </Card>
-            </motion.div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
       {/* Add Wallet Modal */}
       <AnimatePresence>
         {showAddWallet && selectedEntity && (
@@ -1125,7 +984,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] p-2 md:p-4"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-70 p-2 md:p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -1151,7 +1010,7 @@ export default function EntityIntegrationsPage() {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] p-4"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-70 p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}

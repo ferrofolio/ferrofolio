@@ -5,7 +5,6 @@ import { EyeOff, Lock, ShieldCheck, SlidersHorizontal, X } from "lucide-react"
 
 import { Button } from "@/components/ui/Button"
 import { useI18n } from "@/i18n"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import {
   getCachedConsent,
   loadConsent,
@@ -58,8 +57,6 @@ export function TelemetryConsentDialog({
   const { t } = useI18n()
   const [isSaving, setIsSaving] = useState(false)
 
-  useModalBackHandler(isOpen, onClose)
-
   const enable = async () => {
     try {
       setIsSaving(true)
@@ -81,7 +78,7 @@ export function TelemetryConsentDialog({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-[18000] flex items-center justify-center bg-black/50 p-4"
+          className="fixed inset-0 z-18000 flex items-center justify-center bg-black/50 p-4"
           onClick={onClose}
         >
           <motion.div

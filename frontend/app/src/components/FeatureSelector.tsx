@@ -23,7 +23,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/Popover"
-import { InternalFeature, type Feature } from "@/types"
+import type { Feature } from "@/types"
 import { formatTimeAgo } from "@/lib/timeUtils"
 
 export function FeatureSelector() {
@@ -46,14 +46,10 @@ export function FeatureSelector() {
     selectedEntity.id,
   )
 
-  const { deep, twoFactorOldTxs } = fetchOptions
+  const { deep } = fetchOptions
 
   const setDeepScrape = (value: boolean) => {
     setFetchOptions({ ...fetchOptions, deep: value })
-  }
-
-  const setTwoFactorOldTxs = (value: boolean) => {
-    setFetchOptions({ ...fetchOptions, twoFactorOldTxs: value })
   }
 
   const availableFeatures = useMemo(
@@ -66,12 +62,6 @@ export function FeatureSelector() {
     availableFeatures.every(feature => selectedFeatures.includes(feature))
 
   const hasTransactionsSelected = selectedFeatures.includes("TRANSACTIONS")
-  const showTwoFactorOldTxs =
-    hasTransactionsSelected &&
-    availableFeatures.includes("TRANSACTIONS") &&
-    !!selectedEntity.internal_features?.includes(
-      InternalFeature.TWO_FACTOR_OLD_TXS,
-    )
   const lastTransactionsFetchRaw = selectedEntity.last_fetch?.TRANSACTIONS
   const hasTransactionsHistory =
     typeof lastTransactionsFetchRaw === "string" &&
@@ -104,10 +94,7 @@ export function FeatureSelector() {
   }
 
   const handleSubmit = () => {
-    scrape(selectedEntity, selectedFeatures, {
-      deep,
-      twoFactorOldTxs: showTwoFactorOldTxs && !!twoFactorOldTxs,
-    })
+    scrape(selectedEntity, selectedFeatures, { deep })
   }
 
   const handleCancel = () => {
@@ -185,29 +172,6 @@ export function FeatureSelector() {
             })}
           </div>
 
-          {showTwoFactorOldTxs && (
-            <div className="flex items-center justify-between gap-3 rounded-lg border px-3 py-2">
-              <label htmlFor="two-factor-old-txs" className="flex-1">
-                <div className="text-sm font-medium">
-                  {t.features.twoFactorOldTxs}
-                </div>
-                <div className="text-xs text-muted-foreground">
-                  {(
-                    t.features.twoFactorOldTxsEntityDescription as Record<
-                      string,
-                      string
-                    >
-                  )[selectedEntity.id] ?? t.features.twoFactorOldTxsDescription}
-                </div>
-              </label>
-              <Switch
-                id="two-factor-old-txs"
-                checked={!!twoFactorOldTxs}
-                onCheckedChange={setTwoFactorOldTxs}
-              />
-            </div>
-          )}
-
           <div className="flex justify-center">
             {availableFeatures.includes("TRANSACTIONS") && (
               <Popover>
@@ -243,7 +207,7 @@ export function FeatureSelector() {
 
           {showTransactionsLoadingNotice && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-200/50 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-              <Clock className="mt-[2px] h-4 w-4 flex-shrink-0" />
+              <Clock className="mt-[2px] h-4 w-4 shrink-0" />
               <span>{t.features.transactionsLoadingNotice}</span>
             </div>
           )}
@@ -254,7 +218,7 @@ export function FeatureSelector() {
               className="flex-1 whitespace-normal"
               onClick={handleCancel}
             >
-              <X className="mr-2 h-4 w-4 flex-shrink-0" />
+              <X className="mr-2 h-4 w-4 shrink-0" />
               {isEntityFetching
                 ? t.common.continueInBackground
                 : t.common.cancel}

@@ -377,7 +377,7 @@ const IconPicker = React.forwardRef<
                       categorizedIcons[item.categoryIndex].name
                     ] ?? categorizedIcons[item.categoryIndex].name}
                   </h3>
-                  <div className="h-[1px] bg-foreground/10 w-full" />
+                  <div className="h-px bg-foreground/10 w-full" />
                 </div>
               )
             }

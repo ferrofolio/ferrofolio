@@ -1290,7 +1290,7 @@ function RealEstateViewContent({
                       onClick={() => setSortBy(option.value)}
                       className={`px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm font-medium rounded-md transition-all ${
                         sortBy === option.value
-                          ? "bg-background text-foreground shadow-sm"
+                          ? "bg-background text-foreground shadow-xs"
                           : "text-muted-foreground hover:text-foreground"
                       }`}
                     >
@@ -1429,7 +1429,7 @@ function RealEstateViewContent({
                               )
                             }}
                             className={cn(
-                              "px-2 py-0.5 rounded-full text-xs font-semibold transition-colors hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-offset-0 focus:ring-primary",
+                              "px-2 py-0.5 rounded-full text-xs font-semibold transition-colors hover:opacity-80 focus:outline-hidden focus:ring-2 focus:ring-offset-0 focus:ring-primary",
                               getColorForName(position.entity),
                             )}
                           >
@@ -1779,7 +1779,7 @@ function RealEstateViewContent({
                   onClick={() => onSetHistoricSortBy(option.value)}
                   className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
                     historicSortBy === option.value
-                      ? "bg-background text-foreground shadow-sm"
+                      ? "bg-background text-foreground shadow-xs"
                       : "text-muted-foreground hover:text-foreground"
                   }`}
                 >
@@ -2168,7 +2168,7 @@ function RealEstateViewContent({
                                                 onClick={
                                                   handleTransactionRedirect
                                                 }
-                                                className="w-full rounded-md px-3 py-2 text-left transition-colors hover:bg-muted focus:outline-none focus:ring-2 focus:ring-offset-0 focus:ring-primary"
+                                                className="w-full rounded-md px-3 py-2 text-left transition-colors hover:bg-muted focus:outline-hidden focus:ring-2 focus:ring-offset-0 focus:ring-primary"
                                               >
                                                 <div className="flex items-center justify-between gap-3">
                                                   <div className="flex items-center gap-2">

@@ -1,4 +1,4 @@
-import { Routes, Route, Navigate, useSearchParams } from "react-router-dom"
+import { Routes, Route, Navigate } from "react-router-dom"
 import { Layout } from "@/components/layout/Layout"
 import EntityIntegrationsPage from "./pages/EntityIntegrationsPage"
 import DashboardPage from "./pages/DashboardPage"
@@ -12,7 +12,6 @@ import FactoringInvestmentPage from "./pages/FactoringInvestmentPage"
 import RealEstateCFInvestmentPage from "./pages/RealEstateCFInvestmentPage"
 import CryptoInvestmentPage from "./pages/CryptoInvestmentPage"
 import CommoditiesInvestmentPage from "./pages/CommoditiesInvestmentPage"
-import MarketForecastInvestmentPage from "./pages/MarketForecastInvestmentPage"
 import InvestmentsPage from "./pages/InvestmentsPage"
 import BankingPage from "./pages/BankingPage"
 import RealEstatePage from "./pages/RealEstatePage"
@@ -25,8 +24,6 @@ import CashflowPage from "./pages/CashflowPage"
 import CalculationsPage from "./pages/CalculationsPage"
 import { useAuth } from "./context/AuthContext"
 import SplashScreen from "./components/SplashScreen"
-import { RestrictedRegionScreen } from "./components/auth/RestrictedRegionScreen"
-import { useRegionRestriction } from "./hooks/useRegionRestriction"
 import { FinancialDataProvider } from "./context/FinancialDataContext"
 import { LabelsProvider } from "./context/LabelsContext"
 import { PinnedShortcutsProvider } from "./context/PinnedShortcutsContext"
@@ -38,16 +35,8 @@ import { EntityWorkflowProvider } from "./context/EntityWorkflowContext"
 import { FileImportJobProvider } from "./context/FileImportJobContext"
 import { useState, useEffect, useRef } from "react"
 
-function LegacyLabelsRedirect() {
-  const [searchParams] = useSearchParams()
-  const tab = searchParams.get("tab")
-  const target = tab === "rules" || tab === "automation" ? tab : "labels"
-  return <Navigate to={`/management/cashflow?tab=${target}`} replace />
-}
-
 function App() {
   const { isAuthenticated, isInitializing, hasConnectionFailed } = useAuth()
-  const regionRestricted = useRegionRestriction()
   const [showReleaseModal, setShowReleaseModal] = useState(false)
   const releaseModalDismissedRef = useRef(false)
   const [skippedVersions, setSkippedVersions] = useState<string[]>([])
@@ -55,7 +44,7 @@ function App() {
   // Load skipped versions from localStorage on mount
   useEffect(() => {
     try {
-      const stored = localStorage.getItem("finanze-skipped-versions")
+      const stored = localStorage.getItem("ferrofolio-skipped-versions")
       if (stored) {
         setSkippedVersions(JSON.parse(stored))
       }
@@ -68,7 +57,7 @@ function App() {
   useEffect(() => {
     try {
       localStorage.setItem(
-        "finanze-skipped-versions",
+        "ferrofolio-skipped-versions",
         JSON.stringify(skippedVersions),
       )
     } catch (error) {
@@ -102,12 +91,6 @@ function App() {
   }
 
   if (!isAuthenticated) {
-    if (regionRestricted === null) {
-      return <SplashScreen hasConnectionFailed={hasConnectionFailed} />
-    }
-    if (regionRestricted) {
-      return <RestrictedRegionScreen />
-    }
     return (
       <Routes>
         <Route path="/login" element={<LoginPage />} />
@@ -166,10 +149,6 @@ function App() {
                       element={<CryptoInvestmentPage />}
                     />
                     <Route
-                      path="/investments/market-forecast"
-                      element={<MarketForecastInvestmentPage />}
-                    />
-                    <Route
                       path="/investments/commodities"
                       element={<CommoditiesInvestmentPage />}
                     />
@@ -181,19 +160,6 @@ function App() {
                     <Route
                       path="/management/pending"
                       element={<PendingMoneyPage />}
-                    />
-                    <Route
-                      path="/management/auto-contributions"
-                      element={
-                        <Navigate
-                          to="/management/recurring?tab=investments"
-                          replace
-                        />
-                      }
-                    />
-                    <Route
-                      path="/management/labels"
-                      element={<LegacyLabelsRedirect />}
                     />
                     <Route
                       path="/management/cashflow"

@@ -899,7 +899,7 @@ export function SavingsCalculator() {
     }
 
     return (
-      <div className="rounded-lg border border-border/50 bg-popover/95 backdrop-blur-sm p-3 shadow-lg">
+      <div className="rounded-lg border border-border/50 bg-popover/95 backdrop-blur-xs p-3 shadow-lg">
         <p className="text-sm font-medium text-foreground/90 mb-2">
           {chartView === "yearly"
             ? `${t.calculations.savings.yearsLabel.replace("{years}", String(label))}${isRetirement ? ` (${t.calculations.savings.retirementPhase})` : ""}`
@@ -1276,7 +1276,7 @@ export function SavingsCalculator() {
                         "{number}",
                         String(index + 1),
                       )}
-                      className="text-sm font-medium bg-transparent border-none outline-none placeholder:text-foreground focus:placeholder:text-muted-foreground w-full min-w-0"
+                      className="text-sm font-medium bg-transparent border-none outline-hidden placeholder:text-foreground focus:placeholder:text-muted-foreground w-full min-w-0"
                     />
                     {scenarios.length > 1 && (
                       <Button
@@ -1813,7 +1813,11 @@ export function SavingsCalculator() {
                                       return balance
                                     }}
                                     position="top"
-                                    formatter={formatYAxisTick}
+                                    formatter={value =>
+                                      typeof value === "number"
+                                        ? formatYAxisTick(value)
+                                        : value
+                                    }
                                     fontSize={9}
                                     fill="hsl(var(--muted-foreground))"
                                   />

@@ -5,14 +5,8 @@ export interface GitHubRelease {
   name: string
   published_at: string
   body: string
-  assets: GitHubReleaseAsset[]
-}
-
-export interface GitHubReleaseAsset {
-  name: string
-  browser_download_url: string
-  size: number
-  download_count: number
+  draft?: boolean
+  prerelease?: boolean
 }
 
 export interface ReleaseUpdateInfo {

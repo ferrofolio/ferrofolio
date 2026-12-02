@@ -10,7 +10,6 @@ import { createPortal } from "react-dom"
 import { AnimatePresence, motion } from "framer-motion"
 import { AlertTriangle, RefreshCw, X } from "lucide-react"
 import { useI18n } from "@/i18n"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { Badge } from "@/components/ui/Badge"
 import { Button } from "@/components/ui/Button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/Card"
@@ -34,7 +33,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="min-w-0 space-y-0.5">
       <dt className="text-xs text-muted-foreground">{label}</dt>
-      <dd className="break-words text-sm">{children}</dd>
+      <dd className="wrap-break-word text-sm">{children}</dd>
     </div>
   )
 }
@@ -56,8 +55,6 @@ export function AIServerDetailsDialog({
   const [failed, setFailed] = useState(false)
   const [loading, setLoading] = useState(false)
   const requestRef = useRef(0)
-
-  useModalBackHandler(open, onClose)
 
   const load = useCallback(async () => {
     if (!provider) return
@@ -241,7 +238,7 @@ export function AIServerDetailsDialog({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-[16000] flex items-center justify-center bg-black/50 p-2 sm:p-4"
+          className="fixed inset-0 z-16000 flex items-center justify-center bg-black/50 p-2 sm:p-4"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}

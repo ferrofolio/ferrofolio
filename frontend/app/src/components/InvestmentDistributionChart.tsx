@@ -6,6 +6,7 @@ import {
   ResponsiveContainer,
   Tooltip,
   Sector,
+  type PieSectorShapeProps,
 } from "recharts"
 import { Card } from "@/components/ui/Card"
 import {
@@ -94,6 +95,26 @@ interface InvestmentDistributionChartProps {
   orbitBubbles?: OrbitBubbleItem[]
   orbitBubblesCollapsedHidden?: boolean
   chartHeightClassName?: string
+}
+
+// Draws a slice of the inner ring, enlarged to the given radii while hovered.
+// The hovered slice is tracked by the chart (Cell mouse events), not in the
+// tooltip state that drives the active shape of Recharts.
+function renderInnerSector(
+  props: PieSectorShapeProps,
+  hoveredIndex: number,
+  hoveredInnerRadius: number,
+  hoveredOuterRadius: number,
+) {
+  return props["data-recharts-item-index"] === hoveredIndex ? (
+    <Sector
+      {...props}
+      innerRadius={hoveredInnerRadius}
+      outerRadius={hoveredOuterRadius}
+    />
+  ) : (
+    <Sector {...props} />
+  )
 }
 
 const RADIAN = Math.PI / 180
@@ -354,13 +375,13 @@ export const InvestmentDistributionChart: React.FC<
                     const ringInner = ringOuter - ringThickness
                     const activeOuter = ringOuter + 3
                     const activeInner = ringInner - 2
-                    const activeShape = (props: any) => (
-                      <Sector
-                        {...props}
-                        innerRadius={activeInner}
-                        outerRadius={activeOuter}
-                      />
-                    )
+                    const sectorShape = (props: PieSectorShapeProps) =>
+                      renderInnerSector(
+                        props,
+                        activeInnerIndex,
+                        activeInner,
+                        activeOuter,
+                      )
                     return (
                       <Pie
                         data={innerData}
@@ -373,8 +394,7 @@ export const InvestmentDistributionChart: React.FC<
                         stroke="hsl(var(--background))"
                         strokeWidth={centerContent ? 1 : 2}
                         paddingAngle={5}
-                        activeIndex={activeInnerIndex}
-                        activeShape={activeShape}
+                        shape={sectorShape}
                       >
                         {innerData.map((entry, index) => (
                           <Cell
@@ -559,7 +579,7 @@ export const InvestmentDistributionChart: React.FC<
               {badges.map((badge, i) => (
                 <span
                   key={i}
-                  className="inline-flex items-center gap-1.5 rounded-full bg-muted/80 backdrop-blur-sm border border-border/50 px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-sm"
+                  className="inline-flex items-center gap-1.5 rounded-full bg-muted/80 backdrop-blur-xs border border-border/50 px-2.5 py-1 text-xs font-medium text-muted-foreground shadow-xs"
                 >
                   {badge.icon}
                   {badge.sensitive ? (
@@ -612,13 +632,13 @@ export const InvestmentDistributionChart: React.FC<
                 const ringInner = ringOuter - ringThickness
                 const activeOuter = ringOuter + 3
                 const activeInner = ringInner - 2
-                const activeShape = (props: any) => (
-                  <Sector
-                    {...props}
-                    innerRadius={activeInner}
-                    outerRadius={activeOuter}
-                  />
-                )
+                const sectorShape = (props: PieSectorShapeProps) =>
+                  renderInnerSector(
+                    props,
+                    activeInnerIndex,
+                    activeInner,
+                    activeOuter,
+                  )
                 return (
                   <Pie
                     data={innerData}
@@ -630,8 +650,7 @@ export const InvestmentDistributionChart: React.FC<
                     innerRadius={ringInner}
                     stroke="hsl(var(--background))"
                     strokeWidth={2}
-                    activeIndex={activeInnerIndex}
-                    activeShape={activeShape}
+                    shape={sectorShape}
                   >
                     {innerData.map((entry, index) => (
                       <Cell
@@ -707,7 +726,7 @@ export const InvestmentDistributionChart: React.FC<
             >
               <div className="flex items-center gap-2 min-w-0 flex-1">
                 <div
-                  className="w-3 h-3 rounded-full flex-shrink-0"
+                  className="w-3 h-3 rounded-full shrink-0"
                   style={{ backgroundColor: item.color }}
                 />
                 <span
@@ -717,7 +736,7 @@ export const InvestmentDistributionChart: React.FC<
                   {item.name}
                 </span>
               </div>
-              <div className="text-right flex-shrink-0 ml-2">
+              <div className="text-right shrink-0 ml-2">
                 <div className="font-medium text-gray-900 dark:text-gray-100">
                   <Sensitive>
                     {showOriginalCurrency &&
@@ -777,7 +796,7 @@ export const InvestmentDistributionLegend: React.FC<LegendProps> = ({
           >
             <div className="flex items-center gap-2 min-w-0 flex-1">
               <div
-                className="w-3 h-3 rounded-full flex-shrink-0"
+                className="w-3 h-3 rounded-full shrink-0"
                 style={{ backgroundColor: item.color }}
               />
               <span
@@ -787,7 +806,7 @@ export const InvestmentDistributionLegend: React.FC<LegendProps> = ({
                 {item.name}
               </span>
             </div>
-            <div className="text-right flex-shrink-0 ml-2">
+            <div className="text-right shrink-0 ml-2">
               <div className="font-medium text-gray-900 dark:text-gray-100">
                 <Sensitive>
                   {showOriginalCurrency &&

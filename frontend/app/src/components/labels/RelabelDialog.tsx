@@ -353,7 +353,7 @@ export function RelabelDialog({
               onClick={() => setIncludeExternal(value => !value)}
               aria-pressed={includeExternal}
               disabled={running}
-              className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
             >
               <ExternalSuggestionsIcon className="hidden h-9 w-9 sm:flex" />
               <span className="min-w-0 flex-1 space-y-0.5">
@@ -424,7 +424,7 @@ export function RelabelDialog({
           )}
           {result?.external?.external_provider && (
             <p
-              className="mt-2 break-words text-xs text-muted-foreground"
+              className="mt-2 wrap-break-word text-xs text-muted-foreground"
               data-testid="relabel-provider-used"
             >
               {(result.external.external_provider !== externalProvider ||

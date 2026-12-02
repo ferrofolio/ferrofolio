@@ -50,12 +50,10 @@ import { cn } from "@/lib/utils"
 import { copyToClipboard } from "@/lib/clipboard"
 import {
   buildExternalEntityCallbackUrl,
-  buildIntegrationCallbackUrl,
   EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER,
   getIntegrationFamilyName,
   getIntegrationMethodName,
   getIntegrationName,
-  INTEGRATION_CALLBACK_PLACEHOLDER,
   type IntegrationHintUrls,
   resolveIntegrationHintPlaceholders,
 } from "@/lib/integrations"
@@ -83,7 +81,7 @@ import { ChatGPTIntegrationPanel } from "@/components/integrations/ChatGPTIntegr
 
 const LOCAL_MODELS_ID = "LOCAL_MODELS"
 const CHATGPT_ID = "CHATGPT"
-const OAUTH_INTEGRATIONS = new Set(["GOOGLE_SHEETS", CHATGPT_ID])
+const OAUTH_INTEGRATIONS = new Set([CHATGPT_ID])
 const SERVER_DETAILS_INTEGRATIONS = new Set(["OPENAI_COMPATIBLE"])
 const URL_FIELDS = ["base_url", "server_url"]
 const LOOPBACK_HOST_REGEX = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/i
@@ -293,7 +291,7 @@ function PrivateKeyField({
             placeholder={copy.manualPlaceholder || String(label)}
             rows={6}
             className={cn(
-              "w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm font-mono shadow-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+              "w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm font-mono shadow-xs focus-visible:outline-hidden focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
               hasError ? "border-red-500" : undefined,
             )}
           />
@@ -345,7 +343,6 @@ export function ProvidersTab() {
 
   const [hintUrls, setHintUrls] = useState<IntegrationHintUrls>({
     [EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER]: null,
-    [INTEGRATION_CALLBACK_PLACEHOLDER]: null,
   })
 
   useEffect(() => {
@@ -361,10 +358,6 @@ export function ProvidersTab() {
         setHintUrls({
           [EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER]:
             buildExternalEntityCallbackUrl(serverUrl, origin),
-          [INTEGRATION_CALLBACK_PLACEHOLDER]: buildIntegrationCallbackUrl(
-            serverUrl,
-            origin,
-          ),
         })
       })
       .catch(() => {
@@ -999,9 +992,9 @@ export function ProvidersTab() {
               >
                 {part.label}
                 {isCopied ? (
-                  <Check className="h-3 w-3 flex-shrink-0" />
+                  <Check className="h-3 w-3 shrink-0" />
                 ) : (
-                  <Clipboard className="h-3 w-3 flex-shrink-0" />
+                  <Clipboard className="h-3 w-3 shrink-0" />
                 )}
               </button>
             )
@@ -1307,7 +1300,7 @@ export function ProvidersTab() {
                   src={iconSrc}
                   alt={title}
                   className={cn(
-                    "object-contain rounded flex-shrink-0 pointer-events-none select-none",
+                    "object-contain rounded shrink-0 pointer-events-none select-none",
                     embedded ? "h-8 w-8" : "h-12 w-12",
                   )}
                   draggable={false}
@@ -1327,7 +1320,7 @@ export function ProvidersTab() {
                 />
                 <div className="min-w-0">
                   <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <CardTitle className="text-lg break-words">
+                    <CardTitle className="text-lg wrap-break-word">
                       {headerTitle}
                     </CardTitle>
                   </div>
@@ -1338,12 +1331,12 @@ export function ProvidersTab() {
                   )}
                   {isUnavailable && (
                     <p className="text-xs text-muted-foreground">
-                      {t.common.notAvailableOnPlatform}
+                      {t.common.notAvailableOnServer}
                     </p>
                   )}
                 </div>
               </div>
-              <div className="flex items-center space-x-1 flex-shrink-0">
+              <div className="flex items-center space-x-1 shrink-0">
                 <Badge
                   className={cn(
                     "hidden sm:flex",
@@ -1362,7 +1355,7 @@ export function ProvidersTab() {
                 </Badge>
                 <span
                   className={cn(
-                    "sm:hidden h-2.5 w-2.5 rounded-full flex-shrink-0",
+                    "sm:hidden h-2.5 w-2.5 rounded-full shrink-0",
                     isEnabled
                       ? "bg-green-500"
                       : isExpired

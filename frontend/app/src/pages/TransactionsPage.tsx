@@ -17,7 +17,6 @@ import {
   type AccountTx,
   type StockTx,
   type CryptoCurrencyTx,
-  type MarketForecastTx,
   type FundTx,
   type FundPortfolioTx,
   type FactoringTx,
@@ -86,7 +85,6 @@ import {
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog"
 import { TransactionsCalendarView } from "@/components/transactions/TransactionsCalendarView"
 import { useLocation, useNavigate } from "react-router-dom"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { Input } from "@/components/ui/Input"
 import {
   TransactionLabels,
@@ -117,7 +115,6 @@ const INVESTMENT_PRODUCT_TYPES: ProductType[] = [
   ProductType.FACTORING,
   ProductType.REAL_ESTATE_CF,
   ProductType.CRYPTO,
-  ProductType.MARKET_FORECAST,
 ]
 
 const scopeTxTypes = (scope: TxScope): TxType[] => {
@@ -220,7 +217,7 @@ function TransactionPagination({
         <span
           aria-live="polite"
           aria-label={`${t.transactions.page} ${currentPage}`}
-          className="min-w-[1.5rem] select-none px-1 text-center text-sm font-bold text-gray-600 dark:text-gray-300"
+          className="min-w-6 select-none px-1 text-center text-sm font-bold text-gray-600 dark:text-gray-300"
         >
           {currentPage}
         </span>
@@ -355,8 +352,6 @@ export default function TransactionsPage() {
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false)
   const [isDeletingTransaction, setIsDeletingTransaction] = useState(false)
 
-  useModalBackHandler(isDialogOpen, () => setIsDialogOpen(false))
-  useModalBackHandler(isDeleteDialogOpen, () => setIsDeleteDialogOpen(false))
   const [historicEntryName, setHistoricEntryName] = useState<string | null>(
     initialHistoricEntryNameRef.current,
   )
@@ -1163,61 +1158,6 @@ export default function TransactionsPage() {
         )
       }
 
-      case ProductType.MARKET_FORECAST: {
-        const marketForecastTx = tx as MarketForecastTx
-        return (
-          <>
-            {commonFields}
-            {marketForecastTx.symbol && (
-              <div className={detailRowClass}>
-                <span className={detailLabelClass}>
-                  {t.transactions.symbol}:
-                </span>{" "}
-                {marketForecastTx.symbol}
-              </div>
-            )}
-            {marketForecastTx.size !== undefined && (
-              <div className={detailRowClass}>
-                <span className={detailLabelClass}>{t.transactions.size}:</span>{" "}
-                <Sensitive>{marketForecastTx.size.toLocaleString()}</Sensitive>
-              </div>
-            )}
-            {Number(marketForecastTx.price || 0) !== 0 && (
-              <div className={detailRowClass}>
-                <span className={detailLabelClass}>
-                  {t.transactions.price}:
-                </span>{" "}
-                <Sensitive>
-                  {formatCurrency(
-                    marketForecastTx.price,
-                    locale,
-                    settings.general.defaultCurrency,
-                    tx.currency,
-                  )}
-                </Sensitive>
-              </div>
-            )}
-            {grossAmountField}
-            {marketForecastTx.retentions != null &&
-              marketForecastTx.retentions > 0 && (
-                <div className={detailRowClass}>
-                  <span className={detailLabelClass}>
-                    {t.transactions.retentions}:
-                  </span>{" "}
-                  <Sensitive>
-                    {formatCurrency(
-                      marketForecastTx.retentions,
-                      locale,
-                      settings.general.defaultCurrency,
-                      tx.currency,
-                    )}
-                  </Sensitive>
-                </div>
-              )}
-          </>
-        )
-      }
-
       case ProductType.FUND: {
         const fundTx = tx as FundTx
         return (
@@ -1628,16 +1568,6 @@ export default function TransactionsPage() {
           cryptoTx.price ||
           cryptoTx.fees > 0 ||
           (cryptoTx.retentions != null && cryptoTx.retentions > 0)
-        )
-      }
-      case ProductType.MARKET_FORECAST: {
-        const marketForecastTx = tx as MarketForecastTx
-        return !!(
-          marketForecastTx.symbol ||
-          marketForecastTx.size ||
-          Number(marketForecastTx.price || 0) !== 0 ||
-          (marketForecastTx.retentions != null &&
-            marketForecastTx.retentions > 0)
         )
       }
       default:
@@ -2181,7 +2111,7 @@ export default function TransactionsPage() {
                                               : undefined
                                           }
                                           className={cn(
-                                            "min-w-0 font-medium text-sm text-gray-900 dark:text-gray-100 whitespace-normal break-words leading-snug",
+                                            "min-w-0 font-medium text-sm text-gray-900 dark:text-gray-100 whitespace-normal wrap-break-word leading-snug",
                                             hasDetails && "cursor-pointer",
                                           )}
                                         >
@@ -2190,7 +2120,7 @@ export default function TransactionsPage() {
                                         <div className="mt-1 flex items-center justify-between gap-3">
                                           <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
                                             <Badge
-                                              className={`${getTransactionTypeColor(tx.type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal break-words leading-tight`}
+                                              className={`${getTransactionTypeColor(tx.type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal wrap-break-word leading-tight`}
                                               onClick={() =>
                                                 handleBadgeClick(
                                                   "transactionType",
@@ -2209,7 +2139,7 @@ export default function TransactionsPage() {
                                               </span>
                                             </Badge>
                                             <Badge
-                                              className={`${getProductTypeColor(tx.product_type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal break-words leading-tight max-w-[11rem]`}
+                                              className={`${getProductTypeColor(tx.product_type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal wrap-break-word leading-tight max-w-44`}
                                               onClick={() =>
                                                 handleBadgeClick(
                                                   "productType",
@@ -2235,7 +2165,7 @@ export default function TransactionsPage() {
                                                   tx.entity.id,
                                                 )
                                               }
-                                              className="text-xs justify-center text-center leading-tight max-w-[11rem]"
+                                              className="text-xs justify-center text-center leading-tight max-w-44"
                                             />
                                             {isLabelableTx(tx) && (
                                               <TransactionLabels
@@ -2443,7 +2373,7 @@ export default function TransactionsPage() {
                                           : undefined
                                       }
                                       className={cn(
-                                        "min-w-0 font-medium text-sm text-gray-900 dark:text-gray-100 whitespace-normal break-words leading-snug",
+                                        "min-w-0 font-medium text-sm text-gray-900 dark:text-gray-100 whitespace-normal wrap-break-word leading-snug",
                                         hasDetails && "cursor-pointer",
                                       )}
                                     >
@@ -2452,7 +2382,7 @@ export default function TransactionsPage() {
                                     <div className="mt-1 flex items-center justify-between gap-3">
                                       <div className="min-w-0 flex-1 flex flex-wrap items-center gap-2">
                                         <Badge
-                                          className={`${getTransactionTypeColor(tx.type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal break-words leading-tight`}
+                                          className={`${getTransactionTypeColor(tx.type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal wrap-break-word leading-tight`}
                                           title={
                                             t.enums?.transactionType?.[
                                               tx.type
@@ -2480,7 +2410,7 @@ export default function TransactionsPage() {
                                           </span>
                                         </Badge>
                                         <Badge
-                                          className={`${getProductTypeColor(tx.product_type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal break-words leading-tight max-w-[11rem]`}
+                                          className={`${getProductTypeColor(tx.product_type)} text-xs inline-flex items-center justify-center gap-1 cursor-pointer hover:opacity-80 transition-opacity text-center whitespace-normal wrap-break-word leading-tight max-w-44`}
                                           onClick={() =>
                                             handleBadgeClick(
                                               "productType",
@@ -2506,7 +2436,7 @@ export default function TransactionsPage() {
                                               tx.entity.id,
                                             )
                                           }
-                                          className="text-xs justify-center text-center leading-tight max-w-[11rem]"
+                                          className="text-xs justify-center text-center leading-tight max-w-44"
                                         />
                                         {isLabelableTx(tx) && (
                                           <TransactionLabels

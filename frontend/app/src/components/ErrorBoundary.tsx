@@ -23,7 +23,7 @@ function ErrorFallback({
   return (
     <div
       className={`flex w-full flex-col items-center justify-center gap-3 p-8 text-center ${
-        isApp ? "min-h-[100svh]" : "min-h-[50vh]"
+        isApp ? "min-h-svh" : "min-h-[50vh]"
       }`}
     >
       <h1 className="text-lg font-semibold">{t.errorBoundary.title}</h1>

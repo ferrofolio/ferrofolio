@@ -847,7 +847,7 @@ function StocksViewContent({
                             aria-label={t.investments.showAllStocks}
                             title={t.investments.showAllStocks}
                             data-testid="selected-stock-chip"
-                            className="inline-flex max-w-full lg:max-w-[12rem] items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
+                            className="inline-flex max-w-full lg:max-w-48 items-center gap-1 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary transition-colors hover:bg-primary/20"
                           >
                             <span className="truncate">
                               {selectedStock.name}
@@ -888,7 +888,7 @@ function StocksViewContent({
                     onClick={() => setSortBy(option.value)}
                     className={`px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm font-medium rounded-md transition-all ${
                       sortBy === option.value
-                        ? "bg-background text-foreground shadow-sm"
+                        ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -1079,7 +1079,7 @@ function StocksViewContent({
                                 )
                               }}
                               className={cn(
-                                "px-2 py-0.5 rounded-full text-xs font-semibold transition-colors hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-offset-0 focus:ring-primary",
+                                "px-2 py-0.5 rounded-full text-xs font-semibold transition-colors hover:opacity-80 focus:outline-hidden focus:ring-2 focus:ring-offset-0 focus:ring-primary",
                                 getColorForName(position.entity),
                               )}
                             >

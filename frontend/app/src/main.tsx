@@ -7,19 +7,13 @@ import { AppProvider } from "@/context/AppContext"
 import { I18nProvider } from "@/i18n"
 import { ThemeProvider } from "@/context/ThemeContext"
 import { AuthProvider } from "@/context/AuthContext"
-import { ModalRegistryProvider } from "@/context/ModalRegistryContext"
 import { DataDisplayModeProvider } from "@/context/DataDisplayModeContext"
-import { initE2eMockExternalLogin } from "@/lib/dev/initE2eMockExternalLogin"
-import { initE2eMockChallengeWindow } from "@/lib/dev/initE2eMockChallengeWindow"
 import { ErrorBoundary } from "@/components/ErrorBoundary"
 import { initTelemetry } from "@/lib/telemetry"
 import { registerServiceWorker } from "@/lib/serviceWorker"
 import { ServiceWorkerUpdatePrompt } from "@/components/ServiceWorkerUpdatePrompt"
 
 async function bootstrap(): Promise<void> {
-  initE2eMockExternalLogin()
-  initE2eMockChallengeWindow()
-
   await initTelemetry().catch(console.error)
 
   createRoot(document.getElementById("root")!).render(
@@ -28,13 +22,11 @@ async function bootstrap(): Promise<void> {
         <DataDisplayModeProvider>
           <I18nProvider>
             <ErrorBoundary scope="app">
-              <ModalRegistryProvider>
-                <AuthProvider>
-                  <AppProvider>
-                    <App />
-                  </AppProvider>
-                </AuthProvider>
-              </ModalRegistryProvider>
+              <AuthProvider>
+                <AppProvider>
+                  <App />
+                </AppProvider>
+              </AuthProvider>
               <ServiceWorkerUpdatePrompt />
             </ErrorBoundary>
           </I18nProvider>

@@ -160,7 +160,7 @@ export function LabelFilterSelect({
       </span>
       <button
         type="button"
-        className="flex-shrink-0 rounded-full p-0.5 hover:bg-secondary-foreground/10"
+        className="shrink-0 rounded-full p-0.5 hover:bg-secondary-foreground/10"
         onClick={event => {
           event.stopPropagation()
           removeChip(chip)
@@ -219,7 +219,7 @@ export function LabelFilterSelect({
           <input
             type="text"
             placeholder={t.common.searchOptions}
-            className="w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            className="w-full rounded border border-input bg-background px-2 py-1 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
             value={searchTerm}
             onChange={event => setSearchTerm(event.target.value)}
             onClick={event => event.stopPropagation()}

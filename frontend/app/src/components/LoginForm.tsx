@@ -69,15 +69,10 @@ export function LoginForm() {
 
   const credentialFields = Object.entries(
     selectedEntity.credentials_template || {},
-  ).filter(
-    ([, type]) =>
-      type !== CredentialType.INTERNAL && type !== CredentialType.INTERNAL_TEMP,
-  )
+  ).filter(([, type]) => type !== CredentialType.INTERNAL_TEMP)
 
   const isSecureCredentialType = (type: string) =>
-    type === CredentialType.PASSWORD ||
-    type === CredentialType.PIN ||
-    type === CredentialType.API_TOKEN
+    type === CredentialType.PIN || type === CredentialType.API_TOKEN
 
   const sortedFields = [...credentialFields].sort((a, b) => {
     const [, typeA] = a
@@ -102,7 +97,7 @@ export function LoginForm() {
             <PopoverTrigger asChild>
               <button
                 type="button"
-                className="text-muted-foreground hover:text-foreground transition-colors flex-shrink-0"
+                className="text-muted-foreground hover:text-foreground transition-colors shrink-0"
               >
                 <LockKeyhole className="h-3.5 w-3.5" />
               </button>
@@ -141,17 +136,14 @@ export function LoginForm() {
                 {isSecure ? (
                   <SecretInput {...fieldProps} />
                 ) : (
-                  <Input
-                    {...fieldProps}
-                    type={type === CredentialType.EMAIL ? "email" : "text"}
-                  />
+                  <Input {...fieldProps} type="text" />
                 )}
               </div>
             )
           })}
           {entityNote && (
             <div className="flex items-start gap-2 rounded-lg border border-blue-200/50 bg-blue-50 px-3 py-2 text-xs text-blue-800 dark:border-blue-500/30 dark:bg-blue-500/10 dark:text-blue-100">
-              <Info className="mt-[2px] h-4 w-4 flex-shrink-0" />
+              <Info className="mt-[2px] h-4 w-4 shrink-0" />
               <span>{entityNote}</span>
             </div>
           )}
@@ -178,7 +170,7 @@ export function LoginForm() {
           )}
           {showTransactionsLoadingNotice && (
             <div className="flex items-start gap-2 rounded-lg border border-amber-200/50 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-100">
-              <Clock className="mt-[2px] h-4 w-4 flex-shrink-0" />
+              <Clock className="mt-[2px] h-4 w-4 shrink-0" />
               <span>{t.features.transactionsLoadingNotice}</span>
             </div>
           )}

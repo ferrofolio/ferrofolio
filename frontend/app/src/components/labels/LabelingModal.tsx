@@ -11,7 +11,6 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/Card"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { useI18n } from "@/i18n"
 import { cn } from "@/lib/utils"
 
@@ -39,7 +38,6 @@ export function LabelingModal({
   testId,
 }: LabelingModalProps) {
   const { t } = useI18n()
-  useModalBackHandler(isOpen, onClose)
 
   return createPortal(
     <AnimatePresence>
@@ -49,7 +47,7 @@ export function LabelingModal({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2 }}
-          className="fixed inset-0 z-[18000] flex items-center justify-center bg-black/50 px-3 pb-4 pt-10 sm:px-4"
+          className="fixed inset-0 z-18000 flex items-center justify-center bg-black/50 px-3 pb-4 pt-10 sm:px-4"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}

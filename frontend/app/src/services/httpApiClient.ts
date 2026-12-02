@@ -4,7 +4,7 @@ import { BASE_URL } from "@/env"
 
 let apiBaseUrl: string | null = null
 
-const SESSION_TOKEN_KEY = "finanze_api_session"
+const SESSION_TOKEN_KEY = "ferrofolio_api_session"
 
 const readSessionToken = (): string | null => {
   if (typeof window === "undefined") return null

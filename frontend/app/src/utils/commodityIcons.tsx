@@ -56,15 +56,15 @@ export const getChemicalSymbolColor = (
 ): string => {
   switch (commodityType) {
     case CommodityType.GOLD:
-      return "bg-gradient-to-br from-yellow-400 to-yellow-600"
+      return "bg-linear-to-br from-yellow-400 to-yellow-600"
     case CommodityType.SILVER:
-      return "bg-gradient-to-br from-gray-200 to-gray-500"
+      return "bg-linear-to-br from-gray-200 to-gray-500"
     case CommodityType.PLATINUM:
-      return "bg-gradient-to-br from-gray-400 to-gray-700"
+      return "bg-linear-to-br from-gray-400 to-gray-700"
     case CommodityType.PALLADIUM:
-      return "bg-gradient-to-br from-gray-300 to-gray-600"
+      return "bg-linear-to-br from-gray-300 to-gray-600"
     default:
-      return "bg-gradient-to-br from-gray-400 to-gray-600"
+      return "bg-linear-to-br from-gray-400 to-gray-600"
   }
 }
 

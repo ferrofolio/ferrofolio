@@ -129,7 +129,7 @@ export function MultiSelect({
                   <span className="truncate">{option.label}</span>
                   <button
                     type="button"
-                    className="hover:bg-secondary-foreground/10 rounded-full p-0.5 flex-shrink-0"
+                    className="hover:bg-secondary-foreground/10 rounded-full p-0.5 shrink-0"
                     onClick={e => {
                       e.stopPropagation()
                       removeOption(option.value)
@@ -154,7 +154,7 @@ export function MultiSelect({
                 <span className="truncate">{option.label}</span>
                 <button
                   type="button"
-                  className="hover:bg-secondary-foreground/10 rounded-full p-0.5 flex-shrink-0"
+                  className="hover:bg-secondary-foreground/10 rounded-full p-0.5 shrink-0"
                   onClick={e => {
                     e.stopPropagation()
                     removeOption(option.value)
@@ -184,7 +184,7 @@ export function MultiSelect({
             ref={inputRef}
             type="text"
             placeholder={t.common.searchOptions}
-            className="w-full px-2 py-1 text-sm border border-input rounded bg-background text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+            className="w-full px-2 py-1 text-sm border border-input rounded bg-background text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
             value={searchTerm}
             onChange={e => setSearchTerm(e.target.value)}
             onClick={e => e.stopPropagation()}

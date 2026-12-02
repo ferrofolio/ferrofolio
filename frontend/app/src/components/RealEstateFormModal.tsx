@@ -11,7 +11,6 @@ import { DatePicker } from "@/components/ui/DatePicker"
 import { Switch } from "@/components/ui/Switch"
 import { ConfirmationDialog } from "@/components/ui/ConfirmationDialog"
 import { UnassignedFlowsDialog } from "@/components/ui/UnassignedFlowsDialog"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import {
   Popover,
   PopoverTrigger,
@@ -1366,8 +1365,6 @@ export function RealEstateFormModal({
     }
   }, [hasUnsavedChanges, onClose])
 
-  useModalBackHandler(isOpen, handleClose)
-
   const getFrequencyLabel = (
     freq?: FlowFrequency | string,
     lowercase = false,
@@ -1407,14 +1404,14 @@ export function RealEstateFormModal({
     <AnimatePresence>
       {isOpen && (
         <motion.div
-          className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] p-0 sm:p-2"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center z-70 p-0 sm:p-2"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.2, ease: "easeOut" }}
         >
           <motion.div
-            className="bg-card text-card-foreground rounded-none sm:rounded-lg max-w-4xl w-full max-h-[95vh] relative z-[80] shadow-xl flex flex-col"
+            className="bg-card text-card-foreground rounded-none sm:rounded-lg max-w-4xl w-full max-h-[95vh] relative z-80 shadow-xl flex flex-col"
             initial={{ opacity: 0, scale: 0.95, y: 10 }}
             animate={{ opacity: 1, scale: 1, y: 0 }}
             exit={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -2296,7 +2293,7 @@ export function RealEstateFormModal({
                           type="button"
                           size="sm"
                           onClick={() => addFlow(RealEstateFlowSubtype.LOAN)}
-                          className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-sm"
+                          className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-xs"
                         >
                           <Plus size={16} className="sm:mr-1" />
                           <span className="hidden sm:inline">
@@ -2472,7 +2469,7 @@ export function RealEstateFormModal({
                           return (
                             <div
                               key={originalIndex}
-                              className={`-mx-4 px-4 py-4 border-y border-x-0 rounded-none sm:mx-0 sm:border sm:rounded-lg ${isLinked ? "border-blue-300 dark:border-blue-600 bg-blue-50/30 dark:bg-blue-950/20" : "border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/[0.03]"}`}
+                              className={`-mx-4 px-4 py-4 border-y border-x-0 rounded-none sm:mx-0 sm:border sm:rounded-lg ${isLinked ? "border-blue-300 dark:border-blue-600 bg-blue-50/30 dark:bg-blue-950/20" : "border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/3"}`}
                             >
                               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-3 gap-3">
                                 <div className="flex items-end gap-2 flex-1 mr-2">
@@ -2754,7 +2751,7 @@ export function RealEstateFormModal({
                                   <Label>
                                     {t.realEstate.loans.loanTypeLabel}
                                   </Label>
-                                  <div className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1">
+                                  <div className="flex flex-wrap items-center gap-2 min-h-10 py-1">
                                     {[
                                       {
                                         value: "MORTGAGE",
@@ -3077,7 +3074,7 @@ export function RealEstateFormModal({
                                   <Label>
                                     {t.realEstate.loans.interestTypeLabel}
                                   </Label>
-                                  <div className="flex flex-wrap items-center gap-2 min-h-[2.5rem] py-1">
+                                  <div className="flex flex-wrap items-center gap-2 min-h-10 py-1">
                                     {[
                                       {
                                         value: "FIXED",
@@ -3648,7 +3645,7 @@ export function RealEstateFormModal({
                           type="button"
                           size="sm"
                           onClick={() => addFlow(RealEstateFlowSubtype.COST)}
-                          className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-sm"
+                          className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-xs"
                         >
                           <Plus size={16} className="sm:mr-1" />
                           <span className="hidden sm:inline">
@@ -3806,7 +3803,7 @@ export function RealEstateFormModal({
                           return (
                             <div
                               key={originalIndex}
-                              className="-mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/[0.03] sm:mx-0 sm:border sm:rounded-lg"
+                              className="-mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/3 sm:mx-0 sm:border sm:rounded-lg"
                             >
                               <div className="flex items-center justify-between mb-3">
                                 <div className="flex items-end gap-2 flex-1 mr-2">
@@ -4100,7 +4097,7 @@ export function RealEstateFormModal({
                                         e.target.value as FlowFrequency,
                                       )
                                     }
-                                    className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-white [&>option]:bg-white [&>option]:dark:bg-gray-800 [&>option]:text-gray-900 [&>option]:dark:text-white"
+                                    className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-white [&>option]:bg-white dark:[&>option]:bg-gray-800 [&>option]:text-gray-900 dark:[&>option]:text-white"
                                   >
                                     <option value={FlowFrequency.DAILY}>
                                       {t.realEstate.frequency.daily}
@@ -4242,7 +4239,7 @@ export function RealEstateFormModal({
                           type="button"
                           size="sm"
                           onClick={() => addFlow(RealEstateFlowSubtype.SUPPLY)}
-                          className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-sm"
+                          className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-xs"
                         >
                           <Plus size={16} className="sm:mr-1" />
                           <span className="hidden sm:inline">
@@ -4405,7 +4402,7 @@ export function RealEstateFormModal({
                           return (
                             <div
                               key={originalIndex}
-                              className="-mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/[0.03] sm:mx-0 sm:border sm:rounded-lg"
+                              className="-mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/3 sm:mx-0 sm:border sm:rounded-lg"
                             >
                               <div className="flex items-center justify-between mb-3">
                                 <div className="flex items-end gap-2 flex-1 mr-2">
@@ -4553,7 +4550,7 @@ export function RealEstateFormModal({
                                         e.target.value as FlowFrequency,
                                       )
                                     }
-                                    className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-white [&>option]:bg-white [&>option]:dark:bg-gray-800 [&>option]:text-gray-900 [&>option]:dark:text-white"
+                                    className="w-full p-2 border border-gray-300 dark:border-gray-600 rounded-md bg-white dark:bg-gray-800 text-gray-900 dark:text-white [&>option]:bg-white dark:[&>option]:bg-gray-800 [&>option]:text-gray-900 dark:[&>option]:text-white"
                                   >
                                     <option value={FlowFrequency.DAILY}>
                                       {t.realEstate.frequency.daily}
@@ -4696,7 +4693,7 @@ export function RealEstateFormModal({
                             type="button"
                             size="sm"
                             onClick={() => addFlow(RealEstateFlowSubtype.RENT)}
-                            className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-sm"
+                            className="bg-white dark:bg-gray-100 hover:bg-gray-100 dark:hover:bg-gray-200 text-black border border-gray-300 dark:border-gray-400 shadow-xs"
                           >
                             <Plus size={16} className="sm:mr-1" />
                             <span className="hidden sm:inline">
@@ -4911,7 +4908,7 @@ export function RealEstateFormModal({
                             return (
                               <div
                                 key={originalIndex}
-                                className="-mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/[0.03] sm:mx-0 sm:border sm:rounded-lg"
+                                className="-mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/3 sm:mx-0 sm:border sm:rounded-lg"
                               >
                                 <div className="flex items-center justify-between mb-3">
                                   <div className="flex items-end gap-2 flex-1 mr-2">
@@ -5152,7 +5149,7 @@ export function RealEstateFormModal({
                           (a, idx) => (
                             <div
                               key={idx}
-                              className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-2 items-end -mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/[0.03] sm:mx-0 sm:border sm:rounded-lg"
+                              className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-12 gap-2 items-end -mx-4 px-4 py-4 border-y border-x-0 rounded-none border-gray-200 dark:border-gray-700 bg-muted/30 dark:bg-white/3 sm:mx-0 sm:border sm:rounded-lg"
                             >
                               <div className="col-span-12 md:col-span-4">
                                 <Label>
@@ -5336,7 +5333,7 @@ export function RealEstateFormModal({
               />
             </div>
 
-            <div className="flex-shrink-0 border-t border-border p-2 rounded-b-lg">
+            <div className="shrink-0 border-t border-border p-2 rounded-b-lg">
               <div className="flex justify-end gap-3">
                 <Button variant="outline" onClick={handleClose}>
                   {t.common.cancel}

@@ -1,5 +1,4 @@
 import React, { useState } from "react"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { Button } from "@/components/ui/Button"
 import { Switch } from "@/components/ui/Switch"
 import { Label } from "@/components/ui/Label"
@@ -31,8 +30,6 @@ export function DeletePropertyDialog({
   const { t } = useI18n()
   const [removeRelatedFlows, setRemoveRelatedFlows] = useState(true)
 
-  useModalBackHandler(isOpen, onCancel)
-
   if (!isOpen) return null
 
   const handleConfirm = () => {
@@ -40,7 +37,7 @@ export function DeletePropertyDialog({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[10001]">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-10001">
       <Card className="w-full max-w-md mx-4">
         <CardHeader>
           <CardTitle>{t.realEstate.deleteProperty}</CardTitle>

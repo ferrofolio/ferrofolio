@@ -155,7 +155,7 @@ export function SettleManualInvestmentDialog({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          className="fixed inset-0 bg-black/50 flex items-center justify-center pt-10 px-4 pb-4 z-[18000]"
+          className="fixed inset-0 bg-black/50 flex items-center justify-center pt-10 px-4 pb-4 z-18000"
         >
           <motion.div
             initial={{ opacity: 0, scale: 0.95, y: 10 }}

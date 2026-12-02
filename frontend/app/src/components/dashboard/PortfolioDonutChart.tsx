@@ -161,7 +161,6 @@ export function PortfolioDonutChart({
       FACTORING: "/investments/factoring",
       REAL_ESTATE_CF: "/investments/real-estate-cf",
       CRYPTO: "/investments/crypto",
-      MARKET_FORECAST: "/investments/market-forecast",
       COMMODITY: "/investments/commodities",
       PENDING_FLOWS: "/management/pending",
       CASH: "/banking",
@@ -265,7 +264,7 @@ export function PortfolioDonutChart({
       if (!entityIcon) return null
       if (entityIcon.type === "asset") {
         return (
-          <span className={`flex-shrink-0 ${iconSize}`}>
+          <span className={`shrink-0 ${iconSize}`}>
             {getIconForAssetType(
               entityIcon.assetType,
               iconClass,
@@ -277,7 +276,7 @@ export function PortfolioDonutChart({
       if (entityIcon.type === "image") {
         return (
           <div
-            className={`${isLongLabel ? "w-4 h-4" : "w-5 h-5"} flex-shrink-0 overflow-hidden rounded`}
+            className={`${isLongLabel ? "w-4 h-4" : "w-5 h-5"} shrink-0 overflow-hidden rounded`}
           >
             <img
               src={entityIcon.url}
@@ -297,7 +296,7 @@ export function PortfolioDonutChart({
       }
       return (
         <div
-          className={`${iconSize} rounded-full flex-shrink-0`}
+          className={`${iconSize} rounded-full shrink-0`}
           style={{ backgroundColor: color }}
         />
       )
@@ -323,13 +322,13 @@ export function PortfolioDonutChart({
           {isEntity ? (
             renderEntityIcon()
           ) : (
-            <span className={`flex-shrink-0 ${iconSize}`}>
+            <span className={`shrink-0 ${iconSize}`}>
               {getIconForAssetType(assetType!, iconClass)}
             </span>
           )}
           <span
             className={cn(
-              "font-medium max-w-[90px] whitespace-normal break-words leading-tight",
+              "font-medium max-w-[90px] whitespace-normal wrap-break-word leading-tight",
               isLongLabel ? "text-[10px]" : "text-xs",
             )}
           >
@@ -378,7 +377,7 @@ export function PortfolioDonutChart({
           return (
             <span
               key={idx}
-              className="relative flex-shrink-0 w-5 h-5 flex items-center justify-center"
+              className="relative shrink-0 w-5 h-5 flex items-center justify-center"
               style={marginStyle}
             >
               {getIconForAssetType(
@@ -393,7 +392,7 @@ export function PortfolioDonutChart({
           return (
             <div
               key={idx}
-              className="relative w-5 h-5 flex-shrink-0 overflow-hidden rounded"
+              className="relative w-5 h-5 shrink-0 overflow-hidden rounded"
               style={marginStyle}
             >
               <img
@@ -415,7 +414,7 @@ export function PortfolioDonutChart({
         return (
           <div
             key={idx}
-            className="relative w-4 h-4 rounded-full flex-shrink-0"
+            className="relative w-4 h-4 rounded-full shrink-0"
             style={{ backgroundColor: color, ...marginStyle }}
           />
         )
@@ -423,7 +422,7 @@ export function PortfolioDonutChart({
       return (
         <span
           key={idx}
-          className="relative flex-shrink-0 w-5 h-5 flex items-center justify-center"
+          className="relative shrink-0 w-5 h-5 flex items-center justify-center"
           style={marginStyle}
         >
           {getIconForAssetType((item as DistributionItem).type, "h-4 w-4")}
@@ -526,7 +525,7 @@ export function PortfolioDonutChart({
             </Button>
             <AnimatedPopup
               open={isOptionsOpen}
-              className="absolute right-0 mt-2 w-80 rounded-md shadow-md bg-popover z-[99999] border p-4 text-popover-foreground"
+              className="absolute right-0 mt-2 w-80 rounded-md shadow-md bg-popover z-99999 border p-4 text-popover-foreground"
             >
               <div className="space-y-3">
                 <div className="flex items-center justify-between">
@@ -692,7 +691,7 @@ export function PortfolioDonutChart({
             </AnimatedPopup>
             {isOptionsOpen && (
               <div
-                className="fixed inset-0 z-[99998]"
+                className="fixed inset-0 z-99998"
                 onClick={() => setIsOptionsOpen(false)}
               />
             )}
@@ -702,7 +701,7 @@ export function PortfolioDonutChart({
 
       <div className="flex flex-col xl:flex-row xl:items-center items-center">
         <div className="w-full xl:flex-1 flex justify-center">
-          <div className="relative w-full max-w-[280px] xl:max-w-[240px] 2xl:max-w-[280px] aspect-square flex-shrink-0">
+          <div className="relative w-full max-w-[280px] xl:max-w-[240px] 2xl:max-w-[280px] aspect-square shrink-0">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie

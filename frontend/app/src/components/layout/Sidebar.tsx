@@ -140,13 +140,6 @@ export function Sidebar() {
         hasData: hasProductEntries(ProductType.CRYPTO),
       },
       {
-        path: "/investments/market-forecast",
-        label: t.common.marketForecast,
-        productType: ProductType.MARKET_FORECAST,
-        key: "market-forecast",
-        hasData: hasProductEntries(ProductType.MARKET_FORECAST),
-      },
-      {
         path: "/investments/commodities",
         label: t.common.commodities,
         productType: ProductType.COMMODITY,
@@ -310,7 +303,7 @@ export function Sidebar() {
       ? "w-16"
       : "w-64"
   const containerClass = cn(
-    "relative h-screen flex-shrink-0 overflow-x-hidden",
+    "relative h-screen shrink-0 overflow-x-hidden",
     overlayVisible ? "" : "transition-all duration-300",
     containerWidthClass,
   )

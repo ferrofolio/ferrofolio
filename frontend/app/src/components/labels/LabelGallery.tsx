@@ -59,7 +59,7 @@ export function LabelGallery({
           value={query}
           onChange={event => setQuery(event.target.value)}
           placeholder={t.labels.searchLabels}
-          className="h-9 w-full rounded-full border border-input bg-background pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          className="h-9 w-full rounded-full border border-input bg-background pl-9 pr-3 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
         />
       </div>
 
@@ -124,7 +124,7 @@ function LabelTile({
         if (!label.protected && event.key === "Enter") onEdit()
       }}
       data-testid={`label-card-${label.key ?? label.id}`}
-      className={`flex items-center gap-3 rounded-xl border bg-card p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-ring${label.protected ? "" : " cursor-pointer"}`}
+      className={`flex items-center gap-3 rounded-xl border bg-card p-3 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-ring${label.protected ? "" : " cursor-pointer"}`}
       style={{ borderColor: hexToRgba(color, 0.6) }}
     >
       <div

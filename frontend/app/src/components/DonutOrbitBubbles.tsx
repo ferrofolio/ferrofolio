@@ -224,7 +224,7 @@ export const DonutOrbitBubbles: React.FC<DonutOrbitBubblesProps> = ({
     <div
       className={cn(
         "absolute inset-0 pointer-events-none",
-        hoveredIndex !== null ? "z-20" : "z-[5]",
+        hoveredIndex !== null ? "z-20" : "z-5",
       )}
     >
       <AnimatePresence>
@@ -300,7 +300,7 @@ export const DonutOrbitBubbles: React.FC<DonutOrbitBubblesProps> = ({
                   <motion.div
                     key="collapsed"
                     className={cn(
-                      "cursor-pointer select-none border border-border shadow-sm rounded-full",
+                      "cursor-pointer select-none border border-border shadow-xs rounded-full",
                       "flex items-center justify-center bg-popover",
                     )}
                     style={{

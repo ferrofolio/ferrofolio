@@ -64,7 +64,7 @@ function LayoutContent({ children }: LayoutProps) {
 
   return (
     <>
-      <div className="flex h-screen h-[100svh] min-h-0 overflow-hidden bg-gray-50 dark:bg-black text-gray-900 dark:text-gray-100">
+      <div className="flex h-screen h-svh min-h-0 overflow-hidden bg-gray-50 dark:bg-black text-gray-900 dark:text-gray-100">
         {!isNarrowView && <Sidebar />}
         <main
           ref={scrollRootRef}
@@ -125,7 +125,7 @@ function LayoutContent({ children }: LayoutProps) {
                   title={t.telemetryConsent.reportAction}
                   aria-label={t.telemetryConsent.reportAction}
                   data-testid="toast-enable-error-reporting"
-                  className="shrink-0 rounded p-0.5 text-red-400 transition-colors hover:text-red-500 focus:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  className="shrink-0 rounded p-0.5 text-red-400 transition-colors hover:text-red-500 focus:outline-hidden focus-visible:ring-1 focus-visible:ring-ring"
                 >
                   <MessageSquareWarning className="h-3.5 w-3.5" />
                 </button>

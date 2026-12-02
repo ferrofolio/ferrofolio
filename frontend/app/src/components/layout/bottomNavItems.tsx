@@ -93,11 +93,6 @@ export function useBottomNavCatalog(): Record<BottomNavItemId, BottomNavEntry> {
         t.common.cryptoInvestments,
         ProductType.CRYPTO,
       ),
-      "market-forecast": asset(
-        "/investments/market-forecast",
-        t.common.marketForecast,
-        ProductType.MARKET_FORECAST,
-      ),
       commodities: asset(
         "/investments/commodities",
         t.common.commodities,

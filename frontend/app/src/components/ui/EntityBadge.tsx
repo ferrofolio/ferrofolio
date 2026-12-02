@@ -31,7 +31,7 @@ export function EntityBadge({
       variant="outline"
       title={title}
       className={cn(
-        "gap-1 whitespace-normal break-words px-2.5 py-0.5 text-xs font-semibold",
+        "gap-1 whitespace-normal wrap-break-word px-2.5 py-0.5 text-xs font-semibold",
         getColorForName(name),
         isClickable && "cursor-pointer transition-opacity hover:opacity-80",
         className,

@@ -45,7 +45,6 @@ import {
 } from "@/components/ui/Popover"
 import { RealEstateFormModal } from "@/components/RealEstateFormModal"
 import { FlowFrequency } from "@/types"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 export default function RealEstateDetailsPage() {
   const { t, locale } = useI18n()
   const { showToast } = useAppContext()
@@ -58,9 +57,6 @@ export default function RealEstateDetailsPage() {
   const [isEditModalOpen, setIsEditModalOpen] = useState(false)
   const [property, setProperty] = useState<RealEstate | null>(null)
   const [isExpensesExpanded, setIsExpensesExpanded] = useState(false)
-
-  useModalBackHandler(isDeleteDialogOpen, () => setIsDeleteDialogOpen(false))
-  useModalBackHandler(isEditModalOpen, () => setIsEditModalOpen(false))
 
   useEffect(() => {
     setIsExpensesExpanded(false)
@@ -250,13 +246,13 @@ export default function RealEstateDetailsPage() {
             <ArrowLeft className="w-5 h-5" />
           </Button>
           <div className="flex-1 min-w-0">
-            <h1 className="text-2xl font-bold text-gray-900 dark:text-white leading-snug break-words">
+            <h1 className="text-2xl font-bold text-gray-900 dark:text-white leading-snug wrap-break-word">
               {property.basic_info.name}
             </h1>
             {property.location.address && (
               <div className="flex items-start gap-2 text-sm text-gray-600 dark:text-gray-400 mt-2 pr-1">
-                <MapPin className="w-5 h-5 flex-shrink-0 mt-0.5" />
-                <span className="leading-relaxed break-words">
+                <MapPin className="w-5 h-5 shrink-0 mt-0.5" />
+                <span className="leading-relaxed wrap-break-word">
                   {property.location.address}
                 </span>
               </div>
@@ -578,7 +574,7 @@ export default function RealEstateDetailsPage() {
                                 tabIndex={0}
                                 aria-label={t.common.viewDetails}
                                 title={t.common.viewDetails}
-                                className="inline-flex items-center cursor-pointer text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 outline-none"
+                                className="inline-flex items-center cursor-pointer text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 outline-hidden"
                               >
                                 <Info className="w-4 h-4" />
                               </span>

@@ -26,7 +26,7 @@ export function EmptyState(props: EmptyStateProps) {
     >
       <div className="relative flex h-12 w-12 items-center justify-center">
         <div className="absolute inset-0 rounded-2xl bg-muted/70 rotate-6" />
-        <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-background shadow-sm">
+        <div className="relative flex h-12 w-12 items-center justify-center rounded-2xl border border-border bg-background shadow-xs">
           {iconNode ??
             (Icon ? (
               <Icon

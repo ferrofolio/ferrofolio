@@ -370,14 +370,14 @@ export function RealEstateStats({
                 <button
                   type="button"
                   onClick={() => setAnnual(false)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${!annual ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${!annual ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                 >
                   {t.realEstate.analysis.monthly}
                 </button>
                 <button
                   type="button"
                   onClick={() => setAnnual(true)}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${annual ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"}`}
+                  className={`px-3 py-1 text-xs font-medium rounded-md transition-all ${annual ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground"}`}
                 >
                   {t.realEstate.analysis.annual}
                 </button>

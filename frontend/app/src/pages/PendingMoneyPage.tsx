@@ -70,7 +70,6 @@ import {
   settlePendingFlow,
   getPendingFlows,
 } from "@/services/api"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 
 type PendingFlowFormState = Omit<CreatePendingFlowRequest, "status"> & {
   status: FlowStatus
@@ -133,12 +132,6 @@ export default function PendingMoneyPage() {
   const loadingRef = useRef(false)
   const fetchIdRef = useRef(0)
   const observerRef = useRef<IntersectionObserver | null>(null)
-
-  useModalBackHandler(isDialogOpen, () => setIsDialogOpen(false))
-  useModalBackHandler(isDeleteDialogOpen, () => setIsDeleteDialogOpen(false))
-  useModalBackHandler(isCompleteDialogOpen, () =>
-    setIsCompleteDialogOpen(false),
-  )
 
   const [formData, setFormData] = useState<PendingFlowFormState>({
     name: "",
@@ -658,7 +651,7 @@ export default function PendingMoneyPage() {
           "p-4 border rounded-lg",
           isInactive
             ? "opacity-60 bg-gray-50 dark:bg-black"
-            : "bg-card shadow-sm",
+            : "bg-card shadow-xs",
         )}
       >
         <div className="flex items-start justify-between gap-2">
@@ -969,7 +962,7 @@ export default function PendingMoneyPage() {
               title={t.management.sortByAmount}
               className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
                 sortBy === FlowSortField.AMOUNT
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -980,7 +973,7 @@ export default function PendingMoneyPage() {
               title={t.management.sortByDate}
               className={`px-3 py-1.5 text-sm font-medium rounded-md transition-all ${
                 sortBy === FlowSortField.DATE
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground"
               }`}
             >
@@ -1052,7 +1045,7 @@ export default function PendingMoneyPage() {
           options={categoryOptions}
           value={categoryFilter}
           onChange={setCategoryFilter}
-          className="hidden sm:block min-w-[180px] md:min-w-[220px] flex-grow max-w-full"
+          className="hidden sm:block min-w-[180px] md:min-w-[220px] grow max-w-full"
         />
       </div>
     </>
@@ -1181,7 +1174,7 @@ export default function PendingMoneyPage() {
               className={cn(
                 "flex items-center gap-2 px-4 py-1.5 text-sm font-medium rounded-md transition-all",
                 activeTab === FlowType.EARNING
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -1199,7 +1192,7 @@ export default function PendingMoneyPage() {
               className={cn(
                 "flex items-center gap-2 px-4 py-1.5 text-sm font-medium rounded-md transition-all",
                 activeTab === FlowType.EXPENSE
-                  ? "bg-background text-foreground shadow-sm"
+                  ? "bg-background text-foreground shadow-xs"
                   : "text-muted-foreground hover:text-foreground",
               )}
             >
@@ -1259,7 +1252,7 @@ export default function PendingMoneyPage() {
               options={categoryOptions}
               value={categoryFilter}
               onChange={setCategoryFilter}
-              className="flex-grow min-w-0"
+              className="grow min-w-0"
             />
           </div>
 
@@ -1364,7 +1357,7 @@ export default function PendingMoneyPage() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.2 }}
-            className="fixed inset-0 bg-gray-900/20 dark:bg-black/50 flex items-center justify-center p-4 z-[18000]"
+            className="fixed inset-0 bg-gray-900/20 dark:bg-black/50 flex items-center justify-center p-4 z-18000"
           >
             <motion.div
               initial={{ opacity: 0, scale: 0.95, y: 10 }}
@@ -1609,7 +1602,7 @@ export default function PendingMoneyPage() {
               <span className="block mt-3">
                 <select
                   className={cn(
-                    "w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "w-full rounded-md border bg-background px-3 py-2 text-sm text-foreground shadow-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring",
                     settleAccountError
                       ? "border-red-500 focus-visible:ring-red-500"
                       : "border-input",

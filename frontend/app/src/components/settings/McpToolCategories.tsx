@@ -62,7 +62,7 @@ function ToolNamesPopover({
         aria-label={label}
         className="w-80 max-w-[calc(100vw-2rem)] p-3"
       >
-        <h4 className="break-words text-sm font-medium">{label}</h4>
+        <h4 className="wrap-break-word text-sm font-medium">{label}</h4>
         <ul className="mt-2 max-h-64 space-y-1 overflow-y-auto">
           {names.map(name => (
             <li key={name}>
@@ -112,7 +112,7 @@ export function McpToolCategories({
     <div className="border-t pt-3">
       <button
         type="button"
-        className="flex w-full items-center gap-2 rounded-sm py-2 text-left text-sm font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+        className="flex w-full items-center gap-2 rounded-sm py-2 text-left text-sm font-medium focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
         aria-label={text.title}
         aria-expanded={expanded}
         aria-controls={contentId}
@@ -123,7 +123,7 @@ export function McpToolCategories({
           aria-hidden="true"
           className={`h-4 w-4 shrink-0 ${expanded ? "rotate-90" : ""}`}
         />
-        <span className="min-w-0 flex-1 break-words">{text.title}</span>
+        <span className="min-w-0 flex-1 wrap-break-word">{text.title}</span>
         <span
           role="status"
           aria-live="polite"
@@ -219,7 +219,7 @@ export function McpToolCategories({
                     >
                       <th
                         scope="row"
-                        className="break-words py-3 pr-2 text-left font-normal"
+                        className="wrap-break-word py-3 pr-2 text-left font-normal"
                       >
                         {name}
                         <span className="mt-0.5 block text-xs tabular-nums text-muted-foreground">

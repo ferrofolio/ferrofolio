@@ -57,7 +57,7 @@ export function LabelSelector({
           onChange={event => setQuery(event.target.value)}
           placeholder={t.labels.searchLabels}
           disabled={disabled}
-          className="h-8 w-full rounded-md border border-input bg-background pl-8 pr-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
+          className="h-8 w-full rounded-md border border-input bg-background pl-8 pr-2 text-sm text-foreground placeholder:text-muted-foreground focus:outline-hidden focus:ring-2 focus:ring-ring"
         />
       </div>
       <div className="flex max-h-48 flex-wrap gap-1.5 overflow-y-auto py-0.5">
@@ -79,7 +79,7 @@ export function LabelSelector({
               data-testid={`label-option-${label.key ?? label.id}`}
               className={cn(
                 "inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-all",
-                selected ? "shadow-sm" : "opacity-70 hover:opacity-100",
+                selected ? "shadow-xs" : "opacity-70 hover:opacity-100",
               )}
               style={{
                 backgroundColor: selected

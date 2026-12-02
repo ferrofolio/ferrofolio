@@ -13,8 +13,6 @@
     "update": "Aggiorna",
     "reload": "Ricarica",
     "newVersionReady": "È pronta una nuova versione di Ferrofolio.",
-    "export": "Esporta",
-    "success": "Successo",
     "error": "Errore",
     "unexpectedError": "Si è verificato un errore imprevisto",
     "somethingWentWrong": "Qualcosa è andato storto",
@@ -25,16 +23,11 @@
     "fetchErrorEntity": "Errore nel recupero dei dati da {entity}",
     "loginError": "Accesso non riuscito",
     "loginErrorEntity": "Accesso non riuscito su {entity}",
-    "importSuccess": "Dati inseriti dall'utente importati con successo",
-    "importError": "Errore durante l'importazione dei dati",
-    "exportSuccess": "Dati esportati su Google Sheets",
-    "exportError": "Errore durante l'esportazione dei dati",
     "logout": "Esci",
     "settings": "Impostazioni",
     "dashboard": "Riepilogo",
     "entities": "Integrazioni",
     "darkMode": "Modalità Scura",
-    "lightMode": "Modalità Chiara",
     "light": "Chiaro",
     "dark": "Scuro",
     "system": "Sistema",
@@ -50,11 +43,8 @@
     "edit": "Modifica",
     "editing": "Modifica in corso",
     "upload": "Carica",
-    "comingSoon": "Prossimamente",
     "confirm": "Conferma",
     "unlock": "Sblocca",
-    "configuredInSettings": "Le esportazioni si configurano nelle impostazioni",
-    "configure": "Configura",
     "setup": "Configura",
     "disconnectSuccess": "Entità disconnessa con successo",
     "disconnectError": "Errore durante la disconnessione dell'entità",
@@ -64,9 +54,7 @@
     "noDataAvailable": "Nessun dato disponibile",
     "retry": "Riprova",
     "viewDetails": "Vedi dettagli",
-    "integrations": "Integrazioni",
     "transactions": "Transazioni",
-    "accounts": "Conti",
     "investments": "Investimenti",
     "myAssets": "I Miei Beni",
     "stocksEtfs": "Azioni ed ETF",
@@ -75,15 +63,10 @@
     "factoringInvestments": "Factoring",
     "realEstateCfInvestments": "Crowdfunding Immobiliare",
     "cryptoInvestments": "Crypto",
-    "marketForecast": "Previsione di Mercato",
-    "distributionByEntity": "Distribuzione per Entità",
-    "distributionByAsset": "Distribuzione per Bene",
     "distribution": "Distribuzione",
-    "assets": "Beni",
     "crypto": "Cripto",
     "commodities": "Materie Prime",
     "stocks": "Azioni",
-    "all": "Tutto",
     "funds": "Fondi",
     "deposits": "Depositi",
     "factoring": "Factoring",
@@ -92,7 +75,7 @@
     "copy": "Copia",
     "copied": "Copiato",
     "each": "ciascuno",
-    "incompatibleLoginPlatform": "L'accesso a questa entità non è ancora disponibile sul server.",
+    "manualLoginUnavailable": "L'accesso a questa entità non è ancora disponibile sul server.",
     "selectOptions": "Seleziona opzioni...",
     "searchOptions": "Cerca opzioni...",
     "noOptionsFound": "Nessuna opzione trovata",
@@ -109,10 +92,9 @@
     "continueInBackground": "Continua in background",
     "connectingToServer": "Connessione al server...",
     "serverCannotReach": "Impossibile raggiungere il server. Controlla l'indirizzo del backend nelle impostazioni e assicurati che il server sia in esecuzione.",
-    "details": "Dettagli",
     "optional": "Opzionale",
     "clear": "Cancella",
-    "notAvailableOnPlatform": "Non disponibile su questa piattaforma",
+    "notAvailableOnServer": "Non disponibile su questo server",
     "unknown": "Sconosciuto",
     "unknownEntity": "Entità sconosciuta",
     "unknownToken": "Token sconosciuto"
@@ -123,31 +105,20 @@
     "latestVersion": "Ultima versione",
     "publishedOn": "Pubblicata il",
     "whatsNew": "Novità",
-    "releaseNotes": "Note di rilascio",
     "skipThisVersion": "Salta versione"
   },
   "investments": {
-    "type": "Tipo",
-    "status": "Stato",
-    "state": "Stato",
-    "lastInvest": "Ultimo Investimento",
     "maturity": "Scadenza",
-    "creation": "Creato",
     "investment": "Investimento",
     "interest": "Interesse",
     "annually": "annuale",
     "lateInterest": "mora",
-    "lateInterestInfo": "Questo investimento ha superato la data di scadenza e sta generando interessi al tasso di mora.",
     "expected": "Previsto",
-    "expectedAtMaturity": "Previsto a Scadenza",
     "profit": "Profitto",
-    "profitability": "redditività",
     "expectedProfit": "Profitto previsto",
-    "pending": "In sospeso",
     "gross": "lordo",
     "openInfoSheet": "Vedi scheda del fondo",
     "issuer": "Emittente",
-    "symbol": "Simbolo",
     "shares": "Quote",
     "price": "Prezzo",
     "averageBuyPrice": "Prezzo medio di acquisto",
@@ -157,12 +128,10 @@
     "portfolio": "Portafoglio",
     "ofInvestmentType": "di {type}",
     "noPositionsFound": "Nessuna posizione di {type} trovata per le entità selezionate",
-    "noPositionsAvailable": "Nessun {type} disponibile",
     "noInvestmentsRegistered": "Nessun investimento registrato",
     "numberOfAssets": "Numero di beni",
     "asset": "bene",
     "assets": "beni",
-    "entry": "voce",
     "byAsset": "Per bene",
     "viewEvolution": "Vedi evoluzione",
     "showAllFunds": "Mostra tutti i fondi",
@@ -200,7 +169,6 @@
       "title": "Derivati",
       "singular": "derivato",
       "plural": "derivati",
-      "includeDerivatives": "Includi Derivati",
       "size": "Dimensione",
       "direction": {
         "LONG": "Long",
@@ -217,12 +185,8 @@
         "OTHER": "Altro"
       },
       "detail": {
-        "positionDetails": "Dettagli Posizione",
         "overview": "Panoramica",
-        "symbol": "Simbolo",
         "underlying": "Sottostante",
-        "direction": "Direzione",
-        "contractType": "Tipo di Contratto",
         "pricing": "Prezzi",
         "entryPrice": "Prezzo di Entrata",
         "markPrice": "Prezzo Attuale",
@@ -235,8 +199,6 @@
         "liquidationPrice": "Prezzo di Liquidazione"
       }
     },
-    "weightedAverageInterest": "Interesse Medio Ponderato",
-    "weightedAverageProfitability": "Redditività Media Ponderata",
     "states": {
       "UNDER_REVIEW": "In revisione",
       "FUNDED": "Finanziato",
@@ -266,22 +228,16 @@
     "businessTypes": {
       "EQUITY": "Equity",
       "LENDING": "Prestito",
-      "RENT": "Affitto",
-      "SOLD": "Vendita",
-      "RENT_AND_SOLD": "Affitto e vendita",
-      "DONATION": "Donazione"
+      "SOLD": "Vendita"
     },
     "historicSection": {
       "heading": "Investimenti passati",
-      "showToggle": "Vedi completati",
-      "hideToggle": "Nascondi completati",
       "toggleShort": {
         "show": "Completati",
         "hide": "Completati"
       },
       "empty": "Nessun progetto completato disponibile.",
       "emptyFiltered": "Nessun progetto completato per le entità selezionate.",
-      "invested": "Investito",
       "returned": "Restituito",
       "repaid": "Rimborsato",
       "netReturn": "Rendimento netto",
@@ -294,10 +250,7 @@
       "transactionsSummaryShort": "Riepilogo",
       "noTransactions": "Nessuna transazione correlata registrata.",
       "viewTransactions": "Vedi transazioni",
-      "showDetails": "Mostra dettagli",
-      "hideDetails": "Nascondi dettagli",
       "originalMaturity": "Scadenza originale",
-      "effectiveMaturity": "Scadenza effettiva",
       "extendedMaturity": "Scadenza estesa",
       "extendableMaturity": "Scadenza prorogabile",
       "initialMaturityDate": "Data di scadenza iniziale",
@@ -305,53 +258,6 @@
       "sortMaturity": "Scadenza",
       "sortStartDate": "Data di inizio",
       "sortInvested": "Importo"
-    }
-  },
-  "marketForecast": {
-    "untitledMarket": "Mercato senza titolo",
-    "chartPreviewUnavailable": "L'anteprima del grafico non è disponibile per questa previsione di mercato.",
-    "status": {
-      "open": "Aperta",
-      "closed": "Chiusa"
-    },
-    "labels": {
-      "shares": "Quote",
-      "entry": "Entrata",
-      "initialInvestment": "Investimento iniziale",
-      "realizedPnl": "P&L realizzato",
-      "tradingActivity": "Attività di trading",
-      "mark": "Prezzo attuale",
-      "resolves": "Si risolve",
-      "closed": "Chiusa",
-      "value": "Valore",
-      "bought": "Acquistato",
-      "sold": "Venduto",
-      "viewMarket": "Vedi mercato"
-    },
-    "summary": {
-      "openExposure": "Esposizione aperta",
-      "costBasis": "Costo base",
-      "openPositions": "Posizioni aperte",
-      "closedPositions": "posizioni",
-      "realizedPnl": "realizzato",
-      "pnlHistory": "PnL",
-      "unrealizedPnl": "PnL non realizzato",
-      "averageExposure": "Esposizione media"
-    },
-    "empty": {
-      "connectionTitle": "Collega una piattaforma di previsioni di mercato",
-      "connectionDescription": "Le previsioni di mercato usano dati collegati e non possono essere inserite manualmente.",
-      "openTitle": "Nessuna previsione di mercato aperta",
-      "openDescription": "Gli account collegati non hanno previsioni di mercato attive al momento.",
-      "pnlTitle": "Nessuno storico PnL",
-      "pnlDescription": "Lo storico PnL apparirà quando sarà disponibile attività sulle previsioni di mercato."
-    },
-    "sections": {
-      "openTitle": "Aperte",
-      "openDescription": "Mercati attivi con performance mark-to-market attuale.",
-      "closedTitle": "Chiuse",
-      "closedDescription": "Mercati regolati e profitto o perdita realizzati.",
-      "positions": "posizioni"
     }
   },
   "toast": {
@@ -364,14 +270,9 @@
     "enterCredentials": "Inserisci le credenziali per",
     "externalLogin": "Accesso Esterno per",
     "externalLoginInProgress": "Accesso in corso. Completa l'accesso nella finestra aperta.",
-    "externalLoginComplete": "Accesso completato con successo.",
     "credentials": {
-      "PASSWORD": "Password",
       "PIN": "PIN",
-      "EMAIL": "Email",
       "PHONE": "Numero di Telefono",
-      "ID": "Documento d'Identità",
-      "USER": "Nome Utente",
       "API_TOKEN": "Token API"
     },
     "credentialFields": {
@@ -380,8 +281,7 @@
       "identifier": "Nome utente o indirizzo wallet"
     },
     "entityNotes": {
-      "e0000000-0000-0000-0000-000000000003": "Includi il prefisso internazionale nel numero di telefono (es. +34612345678)",
-      "e0000000-0000-0000-0000-000000000016": "Questa integrazione è in beta e non è stata testata adeguatamente. Crea la chiave API nell'app Trading 212 con gli ambiti account, portfolio e history (orders, dividends e transactions)."
+      "e0000000-0000-0000-0000-000000000003": "Includi il prefisso internazionale nel numero di telefono (es. +34612345678)"
     },
     "addAccountName": "Assegna un nome a questo conto",
     "accountNamePlaceholder": "Nome del conto (opzionale)",
@@ -390,63 +290,38 @@
     "credentialsSecurityTitle": "I tuoi dati sono al sicuro",
     "credentialsSecurityBody": "Le tue credenziali e tutti i dati mostrati qui sono archiviati localmente in modo crittografato. Non saranno mai condivisi con nessuno, a meno che tu non lo scelga esplicitamente. Non condividere mai la password dell'app con nessuno, poiché permetterebbe di accedere a tutti questi dati. Inoltre, questa app è open source e puoi verificare tu stesso come vengono archiviati e gestiti i dati.",
     "title": "Benvenuto in Ferrofolio",
-    "subtitle": "I tuoi dati finanziari sono crittografati",
     "welcomeBack": "Bentornato, {username}!",
     "signupTitle": "Crea un account Ferrofolio",
-    "signupSubtitle": "Configura il tuo account per gestire le tue finanze",
     "changePasswordTitle": "Cambia Chiave di Crittografia",
-    "changePasswordSubtitle": "Inserisci la tua chiave di crittografia attuale e quella nuova",
-    "usernameLabel": "Nome Utente",
-    "usernamePlaceholder": "Inserisci il tuo nome utente",
-    "nameLabel": "Nome",
     "namePlaceholder": "Inserisci il tuo nome",
-    "passwordLabel": "Chiave di crittografia",
     "passwordPlaceholder": "Inserisci la tua chiave di crittografia",
-    "oldPasswordLabel": "Chiave di crittografia attuale",
     "oldPasswordPlaceholder": "Inserisci la tua chiave di crittografia attuale",
-    "newPasswordLabel": "Nuova chiave di crittografia",
     "newPasswordPlaceholder": "Inserisci la tua nuova chiave di crittografia",
-    "repeatPasswordLabel": "Ripeti chiave di crittografia",
     "repeatPasswordPlaceholder": "Ripeti la tua chiave di crittografia",
     "passwordsDontMatch": "Le chiavi di crittografia non corrispondono",
-    "invalidPassword": "Chiave di crittografia non valida",
     "invalidCredentials": "Credenziali non valide",
     "userNotFound": "Utente non trovato",
     "unexpectedErrorContact": "Qualcosa è andato storto, contatta il team di Ferrofolio.",
-    "serverError": "Si è verificato un errore imprevisto. Riprova.",
     "changePasswordSuccess": "Chiave di crittografia cambiata con successo",
     "changePasswordError": "Errore durante il cambio della chiave di crittografia",
     "changePassword": "Cambia chiave di crittografia",
     "signup": "Registrati",
-    "login": "Accedi",
     "viewErrorDetails": "Vedi dettagli tecnici",
     "errorDetailsTitle": "Dettagli tecnici",
     "rememberSession": "Ricordami",
-    "biometricSaved": "Accesso biometrico abilitato",
-    "biometricError": "Impossibile abilitare l'accesso biometrico",
     "usernameInfoTooltip": "Non è un'email né un account cloud. È solo un nome locale, come un soprannome o il tuo nome.",
     "invalidUsername": "Il nome utente deve contenere almeno 2 caratteri e può contenere solo lettere, numeri e _ - . $ € #",
     "invalidPasswordFormat": "La chiave di crittografia deve contenere almeno 8 caratteri",
     "inAppConfirmationTitle": "Conferma l'accesso su",
-    "inAppConfirmationMessage": "Apri l'app dell'istituto finanziario sul tuo telefono e conferma la richiesta di accesso.",
-    "inAppOldTxsConfirmationMessage": "Apri l'app dell'istituto finanziario sul tuo telefono e conferma la richiesta di accesso ai movimenti più vecchi.",
-    "challengeTitle": "Verifica di sicurezza per",
-    "challengeMessage": "Completa la verifica di sicurezza per continuare.",
-    "regionRestricted": {
-      "title": "Non disponibile nel tuo paese",
-      "description": "Ferrofolio non può essere utilizzata nel tuo paese o regione attuale. Ci scusiamo per l'inconveniente."
-    }
+    "inAppConfirmationMessage": "Apri l'app dell'istituto finanziario sul tuo telefono e conferma la richiesta di accesso."
   },
   "pinpad": {
     "enterCode": "Inserisci il codice a {length} cifre per",
     "authenticatorHint": "Inserisci il codice della tua app di autenticazione.",
     "codeDelayTip": "Info: a volte il codice 2FA può metterci un po' ad arrivare",
-    "twoFactorOldTxsHint": "I dati principali sono già stati recuperati. Inserisci il codice aggiuntivo per recuperare anche i movimenti più vecchi dei conti.",
-    "twoFactorOldTxsHintDestination": "I dati principali sono già stati recuperati. Inserisci il codice aggiuntivo inviato a {destination} per recuperare anche i movimenti più vecchi dei conti.",
     "cancelConfirmationTitle": "Annullare la verifica?",
     "cancelLoginDescription": "Vuoi uscire dal processo di accesso?",
     "cancelFetchDescription": "Vuoi uscire dal processo di recupero?",
-    "cancelOldTxsDescription": "I dati principali sono già salvati. Vuoi saltare i movimenti più vecchi dei conti?",
     "pendingRequests": "Altre entità richiedono un codice",
     "switchToEntity": "{entity}",
     "otpInputLabel": "Codice di verifica"
@@ -476,7 +351,6 @@
     "LINK_EXPIRED": "Il link di connessione è scaduto. Ricollega l'entità per continuare.",
     "PARTIALLY_COMPLETED": "Non tutte le fonti sono state caricate correttamente per {entity}.",
     "PARTIALLY_COMPLETED_FEATURES": "Alcune funzionalità non sono state caricate per {entity}: {features}.",
-    "OLD_TXS_MAIN_DEVICE_SIGNATURE_REQUIRED": "{entity} non ha consentito di recuperare i movimenti più vecchi di 3 mesi. Richiedili prima nell'app di {entity} sul tuo dispositivo principale, approva la firma lì e aggiorna di nuovo.",
     "COOLDOWN_WITH_WAIT": "Attendi {time} prima di riprovare con {entity}.",
     "DISABLED": "Importazione dati disabilitata nelle impostazioni.",
     "UNSUPPORTED_FILE_FORMAT": "Il tipo di file selezionato non è supportato. Carica un file CSV, TSV, XLS, XLSX, HTML o PDF.",
@@ -528,19 +402,9 @@
     "requires": "Richiede",
     "integrations": "integrazioni",
     "cannotConnect": "Impossibile connettersi",
-    "requiresExternalIntegrations": "Richiede configurazione dell'integrazione",
     "setupIntegrationsMessage": "Configura le integrazioni richieste per connettere questa entità:",
     "goToProviders": "Configura provider",
-    "userEntered": "Inserito dall'utente",
-    "importData": "Importa",
-    "runImport": "Importa dati",
-    "confirmUserEntered": "Importa dati",
-    "confirmUserEnteredDescription": "Questo importerà i dati dai tuoi Google Sheets configurati.",
     "available": "Entità disponibili",
-    "setupUserEntered": "Configura Dati Utente",
-    "userEnteredDescription": "Importa i dati dai tuoi Google Sheets configurati per il monitoraggio manuale.",
-    "userEnteredAvailableDescription": "Configura Google Sheets per importare dati finanziari.",
-    "configureInSettings": "Configura nelle Impostazioni",
     "relogin": "Accedi di nuovo",
     "disconnect": "Disconnetti",
     "confirmDisconnect": "Conferma Disconnessione",
@@ -552,9 +416,6 @@
     "financialInstitutions": "Istituti Finanziari",
     "cryptoWallets": "Wallet Cripto",
     "cryptoExchanges": "Exchange Cripto",
-    "commodities": "Materie Prime",
-    "commoditiesDescription": "Integra le tue materie prime con valore di mercato in tempo reale",
-    "manualDataEntry": "Dati utente",
     "manage": "Gestisci",
     "addAccount": "Aggiungi Conto",
     "manageAccounts": "Gestisci Conti",
@@ -567,7 +428,6 @@
     "selectProvider": "Seleziona Provider",
     "selectCountry": "Seleziona Paese",
     "selectInstitution": "Seleziona Istituto",
-    "loadingInstitutions": "Caricamento istituti...",
     "noInstitutionsFound": "Nessun istituto trovato",
     "searchInstitutions": "Cerca per nome o BIC...",
     "changeCountry": "Cambia",
@@ -611,24 +471,16 @@
     "fetchSelected": "Recupera",
     "deepScrape": "Forza recupero completo",
     "deepScrapeDescription": "Sostituisce la cronologia delle transazioni recuperate con quella disponibile, applicando le esclusioni. I dati precedenti all'intervallo disponibile del fornitore potrebbero andare persi. Può richiedere tempo e restano validi i limiti del fornitore.",
-    "twoFactorOldTxs": "Includi movimenti più vecchi dei conti",
-    "twoFactorOldTxsDescription": "Recupera i movimenti dei conti oltre il limite abituale di 3 mesi. Alla fine verrà richiesto un codice di verifica aggiuntivo.",
-    "twoFactorOldTxsEntityDescription": {
-      "e0000000-0000-0000-0000-000000000011": "Recupera i movimenti dei conti oltre il limite abituale di 3 mesi. Prima di aggiornare, richiedi i movimenti più vecchi di 3 mesi nell'app di Cajamar sul tuo dispositivo principale e approva la firma lì."
-    },
-    "twoFactorOldTxsSkipped": "I movimenti più vecchi dei conti di {entity} sono stati saltati",
     "advancedOptions": "Opzioni avanzate",
     "availableFeatures": "Funzionalità Disponibili",
     "supportedProducts": "Prodotti Supportati",
-    "transactionsLoadingNotice": "Recuperare le transazioni per la prima volta o forzare un recupero completo può richiedere diversi minuti a seconda della quantità di dati.",
-    "jumpToPin": "Hai già il codice 2FA? Vai al PIN"
+    "transactionsLoadingNotice": "Recuperare le transazioni per la prima volta o forzare un recupero completo può richiedere diversi minuti a seconda della quantità di dati."
   },
   "settings": {
     "title": "Impostazioni",
     "general": "Generale",
     "generalDescription": "Configura le impostazioni generali",
     "application": "Applicazione",
-    "applicationDescription": "Regola le preferenze salvate localmente su questo dispositivo",
     "applicationDisclaimerDescription": "Queste impostazioni sono salvate solo su questa finestra/dispositivo; se usi un altro dispositivo o applicazione non saranno condivise.",
     "applicationLanguageTitle": "Lingua",
     "applicationLanguageDescription": "Scegli la lingua usata nell'app, usata anche per formattare date, numeri e valute.",
@@ -745,13 +597,10 @@
         "entitiesDescription": "Se nessuna viene selezionata, verranno aggiornate tutte le entità compatibili",
         "entitiesPlaceholder": "Seleziona entità...",
         "allEntities": "Tutte le compatibili",
-        "selectedCount": "{count} selezionate",
         "noEntitiesAvailable": "Nessuna entità compatibile disponibile",
-        "pinWarning": "PIN richiesto",
         "pinWarningTooltip": "Le entità che richiedono un PIN non si aggiorneranno se la sessione è scaduta"
       }
     },
-    "integrations": "Integrazioni",
     "legal": {
       "title": "Legale",
       "description": "Ferrofolio è software libero. Il suo codice sorgente è disponibile per chiunque lo usi.",
@@ -793,7 +642,6 @@
           "connections": "Connessioni e aggiornamento"
         }
       },
-      "tabTitle": "MCP",
       "title": "Server MCP",
       "description": "Consenti ad assistenti IA e client compatibili con MCP di consultare i tuoi dati Ferrofolio tramite il Model Context Protocol.",
       "enableLabel": "Attiva server MCP",
@@ -827,68 +675,16 @@
       "updateError": "Impossibile aggiornare le impostazioni MCP",
       "regenerateError": "Impossibile rigenerare il token di accesso"
     },
-    "sheetsIntegration": "Google Sheets",
-    "sheetsIntegrationDescription": "Configura le tue credenziali API di Google Sheets per abilitare l'importazione e l'esportazione dei dati",
-    "clientId": "ID Client",
-    "clientIdPlaceholder": "Inserisci il tuo ID Client OAuth2 di Google",
-    "clientSecret": "Secret Client",
-    "clientSecretPlaceholder": "Inserisci il tuo Secret Client OAuth2 di Google",
-    "export": "Esportazione",
-    "sheets": "Google Sheets",
-    "sheetsDescription": "Configura le impostazioni di esportazione dei dati",
-    "globals": "Impostazioni Globali",
-    "investments": "Investimenti",
-    "position": "Posizione",
-    "contributions": "Contributi",
-    "transactions": "Transazioni",
-    "historic": "Dati Storici",
-    "scrape": "Importazione",
-    "import": "Importa dati",
-    "importDescription": "Configura le impostazioni per l'importazione dei dati",
-    "enabled": "Abilitato",
-    "disabled": "Disabilitato",
-    "save": "Salva",
     "saveSuccess": "Impostazioni salvate con successo",
     "saveError": "Errore durante il salvataggio delle impostazioni",
     "fetchError": "Errore durante il recupero delle impostazioni",
     "validationError": "Correggi gli errori di validazione prima di salvare",
-    "spreadsheetId": "ID Foglio di Calcolo",
-    "spreadsheetIdPlaceholder": "Inserisci l'ID del foglio di calcolo",
-    "range": "Intervallo",
-    "rangePlaceholder": "Inserisci l'intervallo",
-    "data": "Dati",
-    "dataPlaceholder": "Inserisci il/i tipo/i di dati",
-    "selectDataTypes": "Seleziona tipi di dati...",
     "dateFormat": "Formato Data",
     "dateFormatPlaceholder": "%Y-%m-%d",
     "datetimeFormat": "Formato Data e Ora",
     "datetimeFormatPlaceholder": "%Y-%m-%dT%H:%M:%S",
-    "filters": "Filtri",
-    "optional": "Opzionale",
-    "extraSettings": "Impostazioni avanzate",
-    "exportCurrentDate": "Esporta data corrente",
-    "noItems": "Nessun elemento configurato",
-    "noFilters": "Nessun filtro configurato",
-    "addFilter": "Aggiungi Filtro",
-    "field": "Campo",
-    "valuesPlaceholder": "Valori (separati da virgola)",
-    "configuration": "Configurazione",
-    "requiredField": "Questo campo è obbligatorio",
-    "saving": "Salvataggio...",
-    "contributionsDataOptions": {
-      "periodic": "Periodici"
-    },
-    "transactionsDataOptions": {
-      "investment": "Investimento",
-      "account": "Conto"
-    },
     "errors": {
-      "spreadsheetIdRequired": "L'ID del Foglio di Calcolo è obbligatorio nelle Impostazioni Globali quando l'esportazione è abilitata",
-      "rangeRequired": "L'intervallo è obbligatorio. ",
-      "dataRequired": "I dati sono obbligatori. ",
-      "importSpreadsheetIdRequired": "L'ID del Foglio di Calcolo è obbligatorio nelle Impostazioni Globali di Importazione",
-      "clientIdRequired": "L'ID Client è richiesto quando si configura l'integrazione con Google Sheets",
-      "clientSecretRequired": "Il Secret Client è richiesto quando si configura l'integrazione con Google Sheets"
+      "dataRequired": "I dati sono obbligatori. "
     },
     "integrationHintButton": "Vedi istruzioni",
     "privateKeyField": {
@@ -902,64 +698,6 @@
       "manualPlaceholder": "-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----"
     },
     "integration": {
-      "GOOGLE_SHEETS": {
-        "name": "Google Sheets",
-        "description": "Configura Google Sheets per abilitare l'importazione e l'esportazione dei dati.",
-        "help": "Come ottenere le credenziali",
-        "hint": {
-          "title": "Configura l'accesso a Google Sheets",
-          "steps": [
-            [
-              "Apri la ",
-              {
-                "type": "link",
-                "label": "Google Cloud Console",
-                "url": "https://console.cloud.google.com/"
-              },
-              ", crea o seleziona un progetto e abilita la ",
-              {
-                "type": "link",
-                "label": "API di Google Sheets",
-                "url": "https://console.cloud.google.com/apis/library/sheets.googleapis.com"
-              },
-              "."
-            ],
-            [
-              "Configura la ",
-              {
-                "type": "link",
-                "label": "schermata di consenso OAuth",
-                "url": "https://console.cloud.google.com/auth/overview"
-              },
-              " e pubblicala **In produzione** (può restare non verificata), altrimenti l'accesso scade ogni 7 giorni."
-            ],
-            [
-              "Crea un ",
-              {
-                "type": "link",
-                "label": "client OAuth",
-                "url": "https://console.cloud.google.com/auth/clients"
-              },
-              " di tipo **Applicazione web** (i client di tipo App desktop non sono più supportati)."
-            ],
-            [
-              "Aggiungi questo URL agli **URI di reindirizzamento autorizzati** ",
-              {
-                "type": "copylink",
-                "label": "{{integrationCallbackUrl}}",
-                "url": "{{integrationCallbackUrl}}"
-              },
-              ". Questo campo è **molto importante**."
-            ],
-            [
-              "Incolla l'**ID client** e il **Client secret** qui sotto, premi Configura e autorizza l'accesso con il tuo account Google."
-            ],
-            [
-              "*Google potrebbe avvisare che l'app non è verificata, essendo la tua app puoi continuare da \"Avanzate\".*"
-            ]
-          ]
-        }
-      },
       "ETHERSCAN": {
         "description": "Configura la tua API Etherscan per aumentare la frequenza di recupero dei dati per le reti ETH e BSC (a pagamento) (consigliato solo se il recupero standard fallisce, o se usi un'API a pagamento).",
         "help": "Come ottenere una chiave API",
@@ -1219,7 +957,6 @@
         "description": "Accedi con il tuo account ChatGPT per usare i modelli inclusi nel tuo piano ChatGPT. Richiede ChatGPT Plus o Pro, l'utilizzo conta per i limiti del tuo piano e le richieste vengono elaborate da OpenAI."
       }
     },
-    "disableIntegration": "Disabilita integrazione",
     "integrationEnabledSuccess": "Integrazione {integration} abilitata con successo",
     "integrationAwaitingAuthorization": "In attesa dell'autorizzazione nel browser...",
     "integrationExpired": "Accesso scaduto",
@@ -1239,7 +976,6 @@
       "LOCAL_MODELS": "Runtime locale o server",
       "OPENAI_COMPATIBLE": "API compatibile"
     },
-    "aiConnectedMethods": "{count}/{total} connessi",
     "chatgpt": {
       "continue": "Continua con ChatGPT",
       "usingPlan": "Stai usando il tuo piano ChatGPT",
@@ -1251,14 +987,13 @@
       "invalidAddress": "Quell'indirizzo non contiene una risposta di accesso. Copia l'indirizzo completo dal browser."
     },
     "integrationDisabledSuccess": "Integrazione {integration} disabilitata con successo",
-    "integrationRequiredMessage": "Abilita l'integrazione Google Sheets in Integrazioni per configurare queste impostazioni.",
     "integrationInsecureKeyWarning": "Questa connessione non è cifrata (http), quindi la chiave API viene inviata in chiaro. Usa https o solo una rete di cui ti fidi.",
     "localModels": {
       "builtInMode": "Motore integrato",
       "serverMode": "Il mio server llama.cpp",
       "builtInNotice": "I modelli vengono eseguiti sul server con il motore integrato. Si avvia solo quando serve e si ferma dopo un po' di inattività.",
       "serverNotice": "Inserisci l'URL di un server llama.cpp avviato in modalità router (senza -m). Ollama, LM Studio o un llama-server con un solo modello vanno in Custom AI.",
-      "envUrlNotice": "L'ambiente del server definisce già FINANZE_LLAMA_SERVER_URL = {url}{key}. Lascia i campi vuoti per usarlo, i valori inseriti qui lo sostituiscono.",
+      "envUrlNotice": "L'ambiente del server definisce già FERROFOLIO_LLAMA_SERVER_URL = {url}{key}. Lascia i campi vuoti per usarlo, i valori inseriti qui lo sostituiscono.",
       "envKeySuffix": " e una chiave API",
       "precedence": "Priorità: valori inseriti, poi l'ambiente e poi il motore integrato.",
       "overridesEnvironment": "facoltativo, sostituisce l'ambiente",
@@ -1384,7 +1119,7 @@
     "aiModels": {
       "title": "Modelli di IA",
       "description": "Elenco di priorità predefinito per tutte le funzioni con IA, come i suggerimenti di etichettatura o l'importazione di file. Ogni funzione salta i modelli che non possono fare ciò che le serve.",
-      "priorityNotice": "I modelli vengono provati in ordine. I metodi non disponibili su questa piattaforma o che richiedono l'accesso vengono saltati e, se uno fallisce, l'attività passa al successivo.",
+      "priorityNotice": "I modelli vengono provati in ordine. I metodi non disponibili su questo server o che richiedono l'accesso vengono saltati e, se uno fallisce, l'attività passa al successivo.",
       "privacyNotice": "Ogni funzione invia solo i dati necessari al modello che la esegue.",
       "customModelNotice": "Alcuni modelli possono essere lenti e costosi. Per la maggior parte delle attività sono consigliati modelli più veloci ed economici.",
       "empty": "Aggiungi i modelli che le tue funzioni con IA devono usare.",
@@ -1407,31 +1142,15 @@
     }
   },
   "dashboard": {
-    "title": "Pannello",
-    "welcome": "Benvenuto in Ferrofolio",
-    "summary": "Riepilogo Finanziario",
     "recentTransactions": "Transazioni Recenti",
     "maturity": "Scadenza",
-    "assetDistribution": "Distribuzione",
     "assetDistributionByType": "Prodotto",
     "assetDistributionByEntity": "Fonte",
     "ongoingProjects": "Investimenti in corso",
-    "noOngoingProjects": "Nessun investimento in corso al momento.",
-    "stockPositions": "Azioni e Fondi",
-    "variableIncomeTitle": "Azioni e Fondi",
-    "accountsOverview": "Panoramica Conti",
-    "investmentPerformance": "Performance degli Investimenti",
     "viewAll": "Vedi tutti",
-    "lastUpdated": "Ultimo aggiornamento",
     "daysLeft": "g rimanenti",
     "daysDelay": "g di ritardo",
     "value": "Valore",
-    "roi": "ROI",
-    "shares": "quote",
-    "data": "Dati",
-    "from": "Da",
-    "netWorth": "Patrimonio Netto",
-    "invested": "Investito",
     "investedAmount": "Valore Iniziale",
     "upcomingFlows": "Prossimi",
     "manageFlows": "Gestisci",
@@ -1446,9 +1165,6 @@
     "noDataSubtitle": "Connetti le tue entità finanziarie nella sezione integrazioni per vedere il tuo pannello, puoi anche aggiungere e importare i tuoi dati!",
     "connectEntitiesButton": "Connetti Entità",
     "totalValue": "Valore Totale",
-    "shareOfTotal": "Quota del Totale",
-    "ofPortfolioShareShort": "del totale",
-    "stake": "Quota",
     "stakeInFunds": "Quota in Fondi",
     "stakeInStocks": "Quota in Azioni",
     "stakeInCryptos": "Quota in Crypto",
@@ -1480,18 +1196,12 @@
     "avgAnnualIncrease": "Aumento medio annuo di mercato",
     "avgAnnualCryptoIncrease": "Aumento medio annuo crypto",
     "avgAnnualCommodityIncrease": "Aumento medio annuo materie prime",
-    "run": "Calcola",
     "reset": "Ripristina",
-    "active": "Proiezione per {date}",
     "disclaimer": "Tutti i valori sono stimati per la data futura selezionata. Sono incluse le rivalutazioni configurate nel settore immobiliare. Vengono considerati solo i prestiti nei pagamenti ricorrenti.",
     "cashDeltaEntity": "Contante Proiezione",
     "cashDeltaLabel": "Contante Proiezione",
     "notShowing": "Questo è nascosto in modalità proiezione",
-    "upcomingAt": "In arrivo entro {date}",
     "close": "Chiudi",
-    "calculating": "Calcolo della proiezione in corso...",
-    "pendingPaymentsLegendLabel": "Pagamenti in sospeso proiettati",
-    "pendingPaymentsLegend": "Pagamenti in contanti in sospeso proiettati di {amount} (uscite future non ancora conteggiate nel totale beni)",
     "negativeCashWarningTitle": "Proiezione non fattibile",
     "negativeCashWarning": "Il contante proiettato sarebbe {amount} (negativo). I contributi automatici, le spese o i pagamenti del debito superano il contante futuro disponibile. Modifica le ipotesi o i flussi.",
     "includeRealEstateTaxes": "Includi tasse immobiliari"
@@ -1506,9 +1216,7 @@
     "from": "Da",
     "to": "A",
     "clear": "Cancella",
-    "productTypes": "Prodotti",
     "options": "Opzioni",
-    "area": "Area",
     "stacked": "Impilato",
     "lines": "Linee",
     "showTotal": "Totale",
@@ -1516,14 +1224,12 @@
     "selectAll": "Seleziona tutto",
     "clearAll": "Cancella tutto",
     "ranges": {
-      "1D": "1D",
       "ALL": "Tutto",
       "1Y": "1A",
       "6M": "6M",
       "3M": "3M",
       "1M": "1M",
-      "1W": "1S",
-      "YTD": "YTD"
+      "1W": "1S"
     }
   },
   "evolutionChart": {
@@ -1562,28 +1268,6 @@
   },
   "export": {
     "title": "Esporta e Importa",
-    "intro": "Coordina come i dati fluiscono tra Ferrofolio e i tuoi fogli di calcolo.",
-    "description": "Esporta i tuoi dati finanziari su Google Sheets.",
-    "googleSheetsTitle": "Google Sheets",
-    "googleSheetsExportDialogTitle": "Esportazione Google Sheets",
-    "googleSheetsImportDialogTitle": "Importazione Google Sheets",
-    "spreadsheetId": "ID Foglio di Calcolo",
-    "configuredSections": "Dati Configurati",
-    "disabledMessage": "L'esportazione su Google Sheets è attualmente disabilitata. Puoi abilitarla nelle impostazioni.",
-    "sheetNotFound": "Il foglio {sheetName} non esiste",
-    "options": "Opzioni di esportazione",
-    "excludeManual": "Escludi dati manuali",
-    "excludeManualDescription": "Non includere dati importati o inseriti manualmente",
-    "noSectionsConfigured": "Nessuna sezione configurata",
-    "badges": {
-      "configured": "Configurato",
-      "notConfigured": "Non configurato"
-    },
-    "integrationRequiredMessage": "Connetti Google Sheets per importare o esportare posizioni delle entità su più fogli con configurazioni completamente personalizzabili.",
-    "importTitle": "Importa dati utente",
-    "importDescription": "Importa gli ultimi dati manuali dal tuo foglio di calcolo configurato.",
-    "importDisabledDescription": "L'importazione dati utente è disabilitata. Abilitala nelle impostazioni per consentire aggiornamenti manuali.",
-    "importButton": "Importa",
     "import": {
       "entityLabel": "Entità di Destinazione",
       "entityPlaceholder": "Seleziona o crea entità",
@@ -1607,7 +1291,6 @@
       "dialogTitle": "Esporta dati su file",
       "dialogDescription": "Scegli cosa includere in questa esportazione e seleziona il formato del file desiderato.",
       "featureLabel": "Cosa vuoi esportare?",
-      "featurePlaceholder": "Seleziona cosa vuoi esportare",
       "productsLabel": "Prodotti",
       "productsHint": "Seleziona almeno un prodotto.",
       "productsInfo": "Questa funzionalità non è specifica per prodotto. Verranno inclusi tutti i dati correlati.",
@@ -1756,9 +1439,7 @@
       "errors": {
         "featureRequired": "Seleziona cosa vuoi importare per continuare.",
         "productRequired": "Seleziona un prodotto per continuare.",
-        "fileRequired": "Scegli un file da importare.",
-        "dateFormatRequired": "Inserisci il formato data usato nel file.",
-        "datetimeFormatRequired": "Inserisci il formato data e ora usato nel file."
+        "fileRequired": "Scegli un file da importare."
       },
       "toast": {
         "success": "File importato con successo. Aggiornamento dei tuoi dati in corso...",
@@ -1785,7 +1466,6 @@
         "confirm": "Importa dati"
       }
     },
-    "googleSheetsImportDisclaimer": "I fogli agiscono come una fonte dati simulata. Il loro contenuto viene ricreato completamente a ogni importazione e non modifica i dati manuali o reali. Se vuoi rimuovere i dati importati, elimina semplicemente il foglio o il suo contenuto e importa di nuovo.",
     "tabs": {
       "export": "Esporta",
       "import": "Importa"
@@ -1795,7 +1475,6 @@
         "EXPORT": "Modelli di esportazione",
         "IMPORT": "Modelli di importazione"
       },
-      "cardEmpty": "Nessun modello ancora.",
       "cardCountLabel": "{count} modelli",
       "cardNotConfigured": "Non configurato",
       "manageButton": "Gestisci",
@@ -1810,8 +1489,6 @@
       "productsLabel": "Prodotti",
       "allProducts": "Disponibile per tutti i prodotti.",
       "fieldsLabel": "Campi",
-      "sourceField": "Campo di origine",
-      "typeLabel": "Tipo",
       "selectFeaturePlaceholder": "Scegli una funzionalità per vedere i campi disponibili.",
       "selectProductsPlaceholder": "Seleziona almeno un prodotto per continuare.",
       "noFieldsPlaceholder": "Nessun campo disponibile per la combinazione selezionata.",
@@ -1821,10 +1498,7 @@
         "excluded": "Escluso"
       },
       "customNameLabel": "Etichetta colonna personalizzata",
-      "fieldHumanLabel": "Campo",
       "finalColumnLabel": "Etichetta",
-      "columnNameUnset": "Non personalizzato",
-      "fieldKeyLabel": "Chiave campo",
       "editTitle": "Modifica modello",
       "newTitle": "Nuovo modello",
       "nameLabel": "Nome",
@@ -1833,14 +1507,11 @@
       "productsStep": "Limita a prodotti",
       "productsStepSingle": "Limita a prodotti (singolo)",
       "productsStepMultiple": "Limita a prodotti (multiplo)",
-      "productsHint": "Lascia vuoto per includere tutti i prodotti.",
       "noProducts": "Questa funzionalità non è specifica per prodotto.",
       "fieldsStep": "Campi e ordine",
       "newTemplateButton": "Nuovo modello",
       "deleteTitle": "Elimina modello",
       "deleteMessage": "Sei sicuro di voler eliminare {name}? Questa azione non può essere annullata.",
-      "templateSelectLabel": "Modello",
-      "templateSelectPlaceholder": "Usa tutti i dati disponibili",
       "templateSelectInfo": "I modelli controllano quali colonne vengono elaborate. Senza selezionarne uno, verranno usati tutti i campi disponibili.",
       "templateSelectNoOptions": "Nessun modello ancora disponibile per questa funzionalità.",
       "templateSelectRequired": "Seleziona un modello per continuare.",
@@ -1875,9 +1546,6 @@
         "noMatches": "Nessuna colonna è stata mappata. Imposta manualmente le etichette personalizzate.",
         "error": "Non è stato possibile analizzare il file. Riprova."
       },
-      "defaultValueBadge": "Valore predefinito",
-      "defaultValueHint": "Valore predefinito quando omesso",
-      "defaultValueExplanation": "Se non fornisci questo campo nei tuoi dati di importazione, verrà usato questo valore predefinito:",
       "defaultValueFormLabel": "Valore predefinito",
       "defaultValuePlaceholder": "Inserisci un valore predefinito",
       "defaultValueNoneOption": "Nessun valore predefinito",
@@ -2010,21 +1678,15 @@
     "transactionTypes": "Tipi di Transazione",
     "fromDate": "Data Iniziale",
     "toDate": "Data Finale",
-    "apply": "Applica",
     "search": "Cerca",
     "clear": "Cancella",
-    "results": "Risultati",
     "noTransactionsFound": "Nessuna transazione trovata",
     "items": "elementi",
     "date": "Data",
     "name": "Nome",
-    "type": "Tipo",
     "product": "Prodotto",
     "amount": "Importo",
-    "entity": "Entità",
     "source": "Fonte",
-    "virtual": "(Virtuale)",
-    "ref": "Rif",
     "orderDate": "Data Ordine",
     "ticker": "Ticker",
     "shares": "Quote",
@@ -2033,7 +1695,6 @@
     "fees": "Commissioni",
     "market": "Mercato",
     "retentions": "Ritenute",
-    "interests": "Interessi",
     "avgBalance": "Saldo Medio",
     "interestRate": "Tasso di Interesse",
     "grossAmount": "Importo Lordo",
@@ -2046,14 +1707,8 @@
     "addManualTransaction": "Aggiungi",
     "previous": "Precedente",
     "next": "Successivo",
-    "contractType": "Tipo di Contratto",
-    "direction": "Direzione",
-    "size": "Quantità",
-    "underlyingSymbol": "Sottostante",
     "page": "Pagina",
-    "of": "di",
     "selectEntities": "Seleziona entità...",
-    "selectAccounts": "Seleziona conti...",
     "selectProductTypes": "Seleziona tipi di prodotto...",
     "selectTransactionTypes": "Seleziona tipi di transazione...",
     "scope": {
@@ -2069,7 +1724,6 @@
       "transactionType": "Tipo di transazione",
       "pickDate": "Seleziona una data",
       "detailsSection": "Dettagli aggiuntivi",
-      "refHelper": "Il riferimento viene generato automaticamente e non può essere modificato dopo il salvataggio.",
       "suggestions": {
         "label": "Suggerimenti",
         "stocks": "Azioni ed ETF",
@@ -2365,14 +2019,12 @@
       "enable": "Usa un provider esterno",
       "description": "Etichetta con un modello esterno i movimenti che nessuna regola riconosce.",
       "moreSettings": "Altre impostazioni",
-      "noProviders": "Nessun provider disponibile.",
       "provider": "Provider",
       "connected": "Collegato",
       "notConnected": "Non collegato",
       "unavailableHere": "Non disponibile su questo server",
-      "providerUnavailable": "{provider} non è disponibile su questa piattaforma e questa voce verrà saltata. Le altre priorità pronte possono ancora funzionare. Le impostazioni vengono conservate per le piattaforme supportate.",
+      "providerUnavailable": "{provider} non è disponibile su questo server e questa voce verrà saltata. Le altre priorità pronte possono ancora funzionare. Le impostazioni vengono conservate.",
       "connectProvider": "Configuralo nelle integrazioni",
-      "connectRequired": "Collega il provider o disattiva i suggerimenti esterni per salvare.",
       "model": "Modello",
       "decisionModel": "Modello decisionale",
       "customModel": "Altro modello",
@@ -2391,7 +2043,7 @@
       "upstreamProviderPlaceholder": "Provider (opzionale)",
       "upstreamProviderHint": "Fissa questa voce a un provider upstream. Se fallisce, può essere usata la priorità di etichettatura successiva.",
       "priorityTitle": "Priorità dei provider",
-      "platformPriorityNotice": "I provider vengono provati in ordine. I metodi non disponibili su questa piattaforma o che richiedono l'accesso vengono saltati. Anche un errore può passare l'etichettatura alla voce successiva.",
+      "priorityNotice": "I provider vengono provati in ordine. I metodi non disponibili su questo server o che richiedono l'accesso vengono saltati. Anche un errore può passare l'etichettatura alla voce successiva.",
       "addProvider": "Aggiungi provider",
       "editProvider": "Modifica {provider}",
       "removeProvider": "Rimuovi {provider}",
@@ -2405,7 +2057,7 @@
         "expired": "Accesso scaduto",
         "unavailableHere": "Non disponibile qui"
       },
-      "noEligibleProvider": "Nessun provider configurato è pronto su questa piattaforma. L'elenco delle priorità viene conservato.",
+      "noEligibleProvider": "Nessun provider configurato è pronto su questo server. L'elenco delle priorità viene conservato.",
       "duplicateProvider": "Ogni combinazione di provider, modello e upstream deve essere unica.",
       "minConfidence": "Confidenza minima (%)",
       "minConfidenceHint": "I suggerimenti sotto questa confidenza vengono scartati.",
@@ -2503,7 +2155,6 @@
     "topCounterparties": "Movimenti principali",
     "budget": {
       "title": "Andamento del budget",
-      "saved": "Risparmiato",
       "needs": "Necessità",
       "wants": "Desideri",
       "targetInfo": "Obiettivi dal budget ricorrente attuale, applicati a ogni mese intero del periodo; le percentuali obiettivo sono calcolate sulle entrate ricorrenti. Gli importi effettivi coprono le date selezionate in Attività. Le spese per necessità e desideri seguono le sottocategorie delle etichette di spesa. Le spese senza etichetta sono considerate necessarie; quelle con entrambe le sottocategorie vengono contate una sola volta come desideri. L'importo investito include i movimenti netti etichettati come risparmio più acquisti e investimenti meno vendite e rimborsi di capitale. I movimenti di denaro collegati a investimenti sono conteggiati solo tramite l'operazione di investimento.",
@@ -2519,7 +2170,6 @@
       "unlinked": "Non collegato",
       "empty": "Nessuna voce di budget per questi mesi",
       "openBudget": "Apri budget",
-      "difference": "Differenza",
       "available": "Disponibile",
       "exceeded": "Superato",
       "remaining": "Rimanente",
@@ -2579,7 +2229,6 @@
   "enums": {
     "dataSource": {
       "REAL": "Reale",
-      "SHEETS": "Sheets",
       "MANUAL": "Manuale"
     },
     "transactionType": {
@@ -2622,8 +2271,7 @@
       "PENDING_FLOWS": "In sospeso",
       "BOND": "Obbligazione",
       "DERIVATIVE": "Derivato",
-      "CREDIT": "Credito",
-      "MARKET_FORECAST": "Market Forecast"
+      "CREDIT": "Credito"
     },
     "assetType": {
       "EQUITY": "Azionario",
@@ -2706,7 +2354,6 @@
     "title": "Aggiungi wallet a {entityName}",
     "fields": {
       "name": "Nome wallet",
-      "address": "Indirizzo",
       "addresses": "Indirizzi",
       "addressNumber": "Indirizzo {number}"
     },
@@ -2750,7 +2397,6 @@
     },
     "submit": "Aggiungi wallet",
     "derived": {
-      "useXpub": "Usa chiave pubblica estesa (xpub)",
       "manualTab": "Indirizzo",
       "xpubTab": "XPUB",
       "xpubLabel": "Chiave Pubblica Estesa",
@@ -2759,9 +2405,6 @@
       "scriptTypeLabel": "Tipo di Script",
       "scriptTypePlaceholder": "Seleziona tipo di script",
       "scriptTypeRequired": "Il tipo di script è obbligatorio.",
-      "advancedOptions": "Opzioni avanzate",
-      "accountLabel": "Indice conto",
-      "accountHint": "Il valore predefinito è 0. Cambia solo se necessario.",
       "previewButton": "Anteprima indirizzi",
       "previewError": "Impossibile derivare gli indirizzi. Controlla lo xpub e riprova.",
       "invalidXpub": "Chiave pubblica estesa non valida. Controllala e riprova.",
@@ -2785,10 +2428,7 @@
     "walletNamePlaceholder": "Inserisci il nome del wallet",
     "wallets": "wallet",
     "wallet": "wallet",
-    "manage": "Gestisci",
-    "filterByWallet": "Filtra per wallet",
     "walletFilterPlaceholder": "Seleziona wallet",
-    "clearFilters": "Cancella filtri",
     "viewAllTokens": "Vedi tutti i token",
     "viewAddresses": "Vedi indirizzi",
     "showAddresses": "Mostra indirizzi",
@@ -2811,29 +2451,21 @@
     "initialInvestment": "Investimento",
     "averageBuyPrice": "Prezzo",
     "currency": "Valuta",
-    "noCommodities": "Nessuna materia prima registrata",
     "addFirstCommodity": "Aggiungi la tua prima voce di materia prima per iniziare",
     "saveError": "Errore nel salvataggio delle materie prime",
     "saveSuccess": "Materie prime salvate con successo",
     "deleteConfirmTitle": "Elimina materia prima",
-    "deleteConfirmMessage": "Sei sicuro di voler eliminare \"{{name}}\"? Questa modifica non viene applicata finché non salvi, quindi puoi ancora annullare prima di salvare.",
-    "kpis": {
-      "entries": "Voci",
-      "totalWeight": "Peso Totale",
-      "initialInvestment": "Investimento"
-    }
+    "deleteConfirmMessage": "Sei sicuro di voler eliminare \"{{name}}\"? Questa modifica non viene applicata finché non salvi, quindi puoi ancora annullare prima di salvare."
   },
   "importErrors": {
     "title": "Avvisi di Importazione",
     "description": "I tuoi dati sono stati importati con successo, ma alcune righe sono state saltate a causa di errori. Rivedi e correggi i seguenti problemi:",
     "previewDescription": "Non siamo ancora riusciti a includere queste righe nell'anteprima. Correggi i seguenti problemi prima di eseguire l'importazione completa:",
-    "sheetNotFound": "Foglio Non Trovato",
     "missingField": "Campo Mancante",
     "validationError": "Errore di Validazione",
     "unexpectedColumn": "Colonna Inaspettata",
     "unknownError": "Errore Sconosciuto",
     "duplicated": "Transazione Duplicata",
-    "sheetNotFoundMessage": "Il foglio {entry} non è stato trovato",
     "missingFieldMessage": "Campi obbligatori mancanti in {entry}:",
     "validationErrorMessage": "Errori di validazione in {entry}:",
     "unexpectedColumnMessage": "Colonne ignorate in {entry}:",
@@ -2842,45 +2474,8 @@
     "duplicatedMessage": "Saltata in {entry}: il riferimento {ref} è già usato da un'altra transazione di questa entità.",
     "unknownErrorMessage": "Errore sconosciuto in {entry}"
   },
-  "countries": {
-    "AT": "Austria",
-    "BE": "Belgio",
-    "BG": "Bulgaria",
-    "CY": "Cipro",
-    "CZ": "Repubblica Ceca",
-    "DE": "Germania",
-    "DK": "Danimarca",
-    "EE": "Estonia",
-    "ES": "Spagna",
-    "FI": "Finlandia",
-    "FR": "Francia",
-    "GB": "Regno Unito",
-    "GR": "Grecia",
-    "HR": "Croazia",
-    "HU": "Ungheria",
-    "IE": "Irlanda",
-    "IS": "Islanda",
-    "IT": "Italia",
-    "LI": "Liechtenstein",
-    "LT": "Lituania",
-    "LU": "Lussemburgo",
-    "LV": "Lettonia",
-    "MT": "Malta",
-    "NL": "Paesi Bassi",
-    "NO": "Norvegia",
-    "PL": "Polonia",
-    "PT": "Portogallo",
-    "RO": "Romania",
-    "SE": "Svezia",
-    "SI": "Slovenia",
-    "SK": "Slovacchia",
-    "XX": "Altro"
-  },
   "banking": {
     "title": "Banca",
-    "subtitle": "Gestisci i tuoi conti, carte e prestiti",
-    "showNumbers": "Mostra dettagli",
-    "hideNumbers": "Nascondi dettagli",
     "totalBalance": "Saldo Totale",
     "totalCreditCardUsed": "Utilizzo carte di credito",
     "totalDebt": "Debito Residuo",
@@ -2890,39 +2485,20 @@
     "cards": "Carte",
     "loans": "Prestiti",
     "loansAndCredits": "Prestiti e Crediti",
-    "credit": "credito",
     "creditDrawn": "Importo Utilizzato",
     "creditLimit": "Limite di Credito",
     "availableCredit": "Disponibile",
     "card": "carta",
     "loan": "prestito",
-    "available": "Disponibile",
     "used": "Utilizzato",
-    "limit": "Limite",
     "utilization": "Utilizzo",
-    "inactive": "Inattiva",
     "principalOutstanding": "Capitale Residuo",
-    "monthlyInstallment": "Rata Mensile",
     "installment": "Rata",
     "next": "Prossimo",
-    "installmentByFrequency": {
-      "WEEKLY": "Rata Settimanale",
-      "BIWEEKLY": "Rata Bisettimanale",
-      "SEMIMONTHLY": "Rata Bimensile",
-      "MONTHLY": "Rata Mensile",
-      "BIMONTHLY": "Rata Bimestrale",
-      "QUARTERLY": "Rata Trimestrale",
-      "SEMIANNUAL": "Rata Semestrale",
-      "YEARLY": "Rata Annuale"
-    },
     "interestRate": "Tasso di Interesse",
-    "nextPayment": "Prossimo Pagamento",
     "originalAmount": "Importo Originale",
     "principalPaid": "Capitale Pagato",
     "repaymentProgress": "Progresso Rimborso",
-    "noData": "Nessun Dato Bancario Disponibile",
-    "noDataDescription": "Connetti i tuoi conti bancari per visualizzare informazioni su conti, carte e prestiti.",
-    "paymentDate": "Data di Pagamento",
     "retainedAmount": "Importo Trattenuto",
     "pendingTransfers": "Trasferimenti in Sospeso",
     "sortByAmount": "Ordina per importo",
@@ -2957,20 +2533,13 @@
     "pendingMoney": "In sospeso",
     "pendingMoneyDescription": "Gestisci le tue entrate e uscite occasionali",
     "autoContributions": "Contributi",
-    "autoContributionsDescription": "Rivedi i tuoi contributi periodici di investimento",
     "cashflow": "Attività",
     "cashflowDescription": "Analizza entrate e spese, organizza i movimenti con etichette e regole",
-    "labels": "Etichette e regole",
-    "labelsDescription": "Organizza i movimenti dei tuoi conti con le etichette",
     "tabs": {
       "overview": "Panoramica",
       "earnings": "Entrate",
       "expenses": "Uscite",
       "investments": "Investimenti"
-    },
-    "overview": {
-      "suggestionsHint": "{count} spese ricorrenti suggerite dai tuoi prestiti",
-      "review": "Rivedi"
     },
     "upcoming": {
       "title": "Prossimi",
@@ -3010,7 +2579,6 @@
     "date": "Data",
     "enabled": "Abilitato",
     "disabled": "Disabilitato",
-    "saveAll": "Salva Tutto",
     "deleteConfirm": "Sei sicuro di voler eliminare questo {type}?",
     "deleteConfirmTitle": "Elimina {type}",
     "deleteLinkedWarning": "Nota: Questo {type} è collegato a un'operazione immobiliare. Eliminarlo influirà sull'immobile correlato.",
@@ -3044,8 +2612,6 @@
       "SEMIANNUALLY": "Semestrale",
       "YEARLY": "Annuale"
     },
-    "pendingEarnings": "Entrate in Sospeso",
-    "pendingExpenses": "Uscite in Sospeso",
     "totalPendingEarnings": "Totale entrate in sospeso",
     "totalPendingExpenses": "Totale uscite in sospeso",
     "noPendingEarnings": "Nessuna entrata in sospeso",
@@ -3069,7 +2635,6 @@
       "COMPLETED": "Completato"
     },
     "unsavedChanges": "Hai modifiche non salvate",
-    "requiredFields": "Campi obbligatori",
     "sortBy": "Ordina",
     "sortByAmount": "Importo",
     "sortByDate": "Data",
@@ -3089,8 +2654,6 @@
     "remainingCash": "Liquidità residua",
     "remainingCashDescription": "Entrate mensili rimanenti dopo spese ricorrenti e investimenti ({percentage}% delle entrate).",
     "monthlyInvestedAmount": "Investito",
-    "savingsRate": "Tasso di risparmio",
-    "investedRate": "Tasso investito",
     "ofEarnings": "delle entrate",
     "expensesOverrunTitle": "Sforamento del budget",
     "expensesOverrunMessage": "Le uscite superano le entrate del {percentage}% questo mese.",
@@ -3099,12 +2662,9 @@
       "loanPayment": "Rata di {loanName}",
       "loanName": "Prestito",
       "loanCategory": "Prestiti",
-      "monthly": "mensile",
-      "until": "Fino a",
       "add": "Aggiungi",
       "acceptedSuccess": "Suggerimento prestito accettato",
-      "acceptedError": "Errore nell'accettazione del suggerimento",
-      "found": "trovati"
+      "acceptedError": "Errore nell'accettazione del suggerimento"
     },
     "contributionFrequency": {
       "WEEKLY": "Settimanale",
@@ -3116,21 +2676,14 @@
       "SEMIANNUAL": "Semestrale",
       "YEARLY": "Annuale"
     },
-    "monthlyAverageContributions": "Contributi automatici mensili",
     "contributionsShort": "Contributi",
     "contributionsPopoverTitle": "Contributi automatici",
     "contributionsPopoverDetails": "{count} contributi periodici attivi per un totale di {amount} al mese.",
     "contributionsPopoverCta": "Vedi dettagli",
-    "noContributions": "Nessun contributo configurato",
-    "monthlyAverage": "Media mensile",
-    "targetType": "Tipo di Destinazione",
     "targetSubtype": "Sottotipo destinazione",
     "target": "Destinazione",
-    "alias": "Alias",
     "noAutoContributionsTitle": "Nessun contributo automatico",
     "noAutoContributionsDescription": "Configura contributi periodici di investimento nelle tue integrazioni per monitorare i tuoi investimenti automatizzati, oppure aggiungili manualmente qui!",
-    "goToIntegrations": "Vai alle Integrazioni",
-    "contributionsDistribution": "Distribuzione dei contributi",
     "other": "Altro",
     "monthlyAverageContribution": "Mensile",
     "source": "Fonte",
@@ -3146,7 +2699,6 @@
       "cryptoTargetIdentifier": "Simbolo o indirizzo del contratto",
       "currency": "Valuta",
       "suggestions": "Suggerimenti",
-      "noSuggestions": "Nessun suggerimento disponibile",
       "unsavedBadge": "Non salvato",
       "warnings": {
         "isin": "Controlla il formato dell'ISIN (2 lettere seguite da 10 caratteri alfanumerici).",
@@ -3207,7 +2759,6 @@
         "amount": "Capitale rimborsato",
         "date": "Data",
         "interests": "Interessi",
-        "retentions": "Ritenute",
         "fees": "Commissioni",
         "confirm": "Ammortizza",
         "invalidAmount": "Inserisci un importo valido",
@@ -3232,7 +2783,6 @@
         "title": "Annulla liquidazione",
         "message": "L'investimento verrà ripristinato come attivo e le transazioni create alla liquidazione verranno rimosse.",
         "confirm": "Annulla liquidazione",
-        "success": "Investimento ripristinato",
         "error": "Impossibile annullare la liquidazione"
       },
       "actions": {
@@ -3270,8 +2820,6 @@
           "entityNameExists": "Esiste già un'entità con questo nome"
         },
         "genericError": "Non siamo riusciti a creare quella posizione con i valori forniti.",
-        "pendingChangesTitle": "Aggiornamenti manuali in bozza",
-        "pendingChangesDescription": "Rivedi i beni manuali prima di salvare.",
         "status": {
           "new": "Nuovo",
           "updated": "Aggiornato"
@@ -3291,9 +2839,7 @@
         },
         "form": {
           "createTitle": "Aggiungi un conto",
-          "createDescription": "Compila i dettagli del conto per monitorarlo manualmente.",
-          "editTitle": "Modifica conto bancario",
-          "editDescription": "Aggiorna il conto bancario manuale selezionato."
+          "editTitle": "Modifica conto bancario"
         },
         "fields": {
           "type": "Tipo di conto",
@@ -3325,9 +2871,7 @@
         },
         "form": {
           "createTitle": "Aggiungi una carta",
-          "createDescription": "Fornisci le informazioni della carta per gestirla manualmente.",
-          "editTitle": "Modifica carta",
-          "editDescription": "Aggiorna la carta manuale selezionata."
+          "editTitle": "Modifica carta"
         },
         "fields": {
           "type": "Tipo di carta",
@@ -3352,9 +2896,7 @@
         },
         "form": {
           "createTitle": "Aggiungi un prestito",
-          "createDescription": "Inserisci i dettagli del prestito per gestirlo manualmente.",
-          "editTitle": "Modifica prestito",
-          "editDescription": "Aggiorna il prestito manuale selezionato."
+          "editTitle": "Modifica prestito"
         },
         "fields": {
           "type": "Tipo di prestito",
@@ -3362,9 +2904,7 @@
           "interestRate": "Tasso di interesse",
           "currentInstallment": "Rata attuale",
           "principalOutstanding": "Capitale residuo",
-          "principalPaid": "Capitale pagato",
           "interestType": "Tipo di interesse",
-          "nextPaymentDate": "Prossima data di pagamento",
           "euriborRate": "Tasso Euribor",
           "fixedYears": "Anni a tasso fisso",
           "creation": "Data di inizio",
@@ -3374,7 +2914,6 @@
           "customYearsPlaceholder": "Anni",
           "installmentFrequency": "Frequenza rata",
           "fixedInterestRate": "Tasso di interesse fisso",
-          "trackLoan": "Aggiorna prestito automaticamente",
           "trackLoanLabel": "Auto-aggiorna",
           "trackLoanInfo": "Ricalcola automaticamente la rata, gli interessi e il capitale residuo nel tempo. Solo per prestiti a tasso fisso."
         },
@@ -3403,9 +2942,7 @@
         },
         "form": {
           "createTitle": "Aggiungi una linea di credito",
-          "createDescription": "Inserisci i dettagli della linea di credito per gestirla manualmente.",
-          "editTitle": "Modifica linea di credito",
-          "editDescription": "Aggiorna la linea di credito manuale selezionata."
+          "editTitle": "Modifica linea di credito"
         },
         "fields": {
           "creditLimit": "Limite di credito",
@@ -3428,9 +2965,7 @@
         },
         "form": {
           "createTitle": "Aggiungi portafoglio di fondi",
-          "createDescription": "Configura un portafoglio per raggruppare i fondi monitorati manualmente.",
-          "editTitle": "Modifica portafoglio di fondi",
-          "editDescription": "Aggiorna il portafoglio di fondi manuale selezionato."
+          "editTitle": "Modifica portafoglio di fondi"
         },
         "fields": {
           "name": "Nome portafoglio",
@@ -3446,7 +2981,6 @@
         "quickDrafts": {
           "title": "Portafogli di fondi esistenti",
           "description": "Rivedi questi portafogli prima di salvare per collegare subito i fondi.",
-          "entity": "Entità: {{name}}",
           "actions": {
             "edit": "Modifica portafoglio in bozza",
             "delete": "Rimuovi portafoglio in bozza"
@@ -3468,9 +3002,7 @@
         },
         "form": {
           "createTitle": "Aggiungi fondo",
-          "createDescription": "Compila i dettagli del fondo per monitorarlo manualmente.",
-          "editTitle": "Modifica fondo",
-          "editDescription": "Aggiorna il fondo manuale selezionato."
+          "editTitle": "Modifica fondo"
         },
         "fields": {
           "isin": "ISIN",
@@ -3485,7 +3017,6 @@
         "helpers": {
           "investmentExclusive": "Puoi compilare solo uno tra investimento iniziale o prezzo medio di acquisto.",
           "portfolioRecommendation": "Crea prima un portafoglio di fondi per raggruppare le posizioni al suo interno.",
-          "portfolioLinkHint": "Collegare un fondo a un portafoglio aiuta ad aggregare la performance tra fondi.",
           "unknownLinkedPortfolio": "Portafoglio collegato in precedenza",
           "keepingLinkedPortfolio": "Abbiamo mantenuto il collegamento con il portafoglio precedente. Crea o aggiorna i portafogli di fondi per cambiarlo."
         },
@@ -3506,9 +3037,7 @@
         },
         "form": {
           "createTitle": "Aggiungi azione",
-          "createDescription": "Fornisci i dettagli dell'azione per monitorarla manualmente.",
-          "editTitle": "Modifica azione",
-          "editDescription": "Aggiorna l'azione manuale selezionata."
+          "editTitle": "Modifica azione"
         },
         "fields": {
           "ticker": "Ticker",
@@ -3538,9 +3067,7 @@
         },
         "form": {
           "createTitle": "Aggiungi crypto",
-          "createDescription": "Fornisci i dettagli della criptovaluta per monitorarla manualmente.",
-          "editTitle": "Modifica crypto",
-          "editDescription": "Aggiorna la criptovaluta manuale selezionata."
+          "editTitle": "Modifica crypto"
         },
         "fields": {
           "symbol": "Simbolo",
@@ -3552,17 +3079,9 @@
           "investmentCurrency": "Valuta di investimento"
         },
         "helpers": {
-          "searchBySymbol": "Cerca per simbolo",
-          "searchByName": "Cerca per nome",
-          "symbolPlaceholder": "es. BTC, ETH",
-          "namePlaceholder": "es. Bitcoin, Ethereum",
           "unitPrice": "Prezzo unitario",
           "marketValue": "Valore di mercato",
           "selectPlatform": "Piattaforme disponibili",
-          "platformHint": "Seleziona una piattaforma per compilare automaticamente l'entità.",
-          "searchResults": "Risultati della ricerca",
-          "noResults": "Nessun risultato trovato",
-          "clearSelection": "Cancella selezione",
           "existing": "Esistente"
         },
         "validation": {
@@ -3579,13 +3098,10 @@
         },
         "form": {
           "createTitle": "Aggiungi deposito",
-          "createDescription": "Inserisci le informazioni del deposito per gestirlo manualmente.",
-          "editTitle": "Modifica deposito",
-          "editDescription": "Aggiorna il deposito manuale selezionato."
+          "editTitle": "Modifica deposito"
         },
         "fields": {
           "amount": "Importo",
-          "expectedInterests": "Interessi previsti",
           "interestRate": "Tasso di interesse",
           "creation": "Data di inizio",
           "maturity": "Scadenza"
@@ -3601,15 +3117,12 @@
         },
         "form": {
           "createTitle": "Aggiungi factoring",
-          "createDescription": "Fornisci i dettagli del factoring per monitorarlo manualmente.",
-          "editTitle": "Modifica factoring",
-          "editDescription": "Aggiorna la voce di factoring manuale selezionata."
+          "editTitle": "Modifica factoring"
         },
         "fields": {
           "amount": "Importo",
           "interestRate": "Tasso di interesse",
           "lateInterestRate": "Tasso di interesse di mora",
-          "profitability": "Redditività",
           "start": "Data di inizio",
           "maturity": "Scadenza",
           "type": "Tipo",
@@ -3626,16 +3139,13 @@
         },
         "form": {
           "createTitle": "Aggiungi crowdfunding immobiliare",
-          "createDescription": "Inserisci i dettagli del progetto per monitorarlo manualmente.",
-          "editTitle": "Modifica crowdfunding immobiliare",
-          "editDescription": "Aggiorna la posizione manuale di crowdfunding immobiliare selezionata."
+          "editTitle": "Modifica crowdfunding immobiliare"
         },
         "fields": {
           "amount": "Importo",
           "pendingAmount": "Importo in sospeso",
           "interestRate": "Tasso di interesse",
           "extendedInterestRate": "Tasso di interesse esteso",
-          "profitability": "Redditività",
           "start": "Data di inizio",
           "maturity": "Scadenza",
           "extendedMaturity": "Scadenza estesa",
@@ -3666,8 +3176,6 @@
         "YEARLY": "Annuale"
       },
       "scenarios": "Scenari",
-      "addScenario": "Aggiungi scenario",
-      "removeScenario": "Rimuovi scenario",
       "scenarioName": "Scenario {number}",
       "annualReturn": "Rendimento annuo (%)",
       "annualReturnPlaceholder": "Rendimento previsto",
@@ -3676,14 +3184,11 @@
       "targetAmount": "Importo obiettivo",
       "targetAmountPlaceholder": "Saldo finale desiderato",
       "retirement": "Pensione",
-      "enableRetirement": "Calcola fase pensionistica",
       "withdrawalAmount": "Prelievo per periodo",
       "withdrawalAmountPlaceholder": "Importo da prelevare",
       "withdrawalYears": "Anni di prelievo",
       "withdrawalYearsPlaceholder": "Anni di pensione",
       "calculate": "Calcola",
-      "results": "Risultati",
-      "noResults": "Configura e calcola per vedere i risultati",
       "finalBalance": "Saldo finale",
       "totalContributions": "Contributi totali",
       "totalRevaluation": "Guadagni totali",
@@ -3702,11 +3207,6 @@
         "month": "Mese {period}",
         "quarter": "Trimestre {period}"
       },
-      "balance": "Saldo",
-      "contributed": "Contribuito",
-      "gains": "Guadagni",
-      "withdrawal": "Prelievo",
-      "remaining": "Rimanente",
       "chart": {
         "capital": "Capitale",
         "gains": "Guadagni",
@@ -3716,10 +3216,7 @@
       "errors": {
         "calculationFailed": "Il calcolo non è riuscito. Controlla i tuoi dati.",
         "atLeastOneScenario": "Aggiungi almeno uno scenario.",
-        "invalidYears": "Inserisci anni di investimento validi.",
-        "invalidContributionOrTarget": "Inserisci un contributo periodico o un importo obiettivo per scenario.",
-        "invalidRetirement": "Inserisci l'importo di prelievo o gli anni di prelievo per la pensione.",
-        "invalidAnnualReturn": "Inserisci una percentuale di rendimento annuo valida."
+        "invalidRetirement": "Inserisci l'importo di prelievo o gli anni di prelievo per la pensione."
       },
       "mode": {
         "label": "Modalità di calcolo",
@@ -3733,9 +3230,7 @@
         "retirementDesc": "Calcola il contributo necessario per il reddito pensionistico desiderato"
       },
       "summary": {
-        "title": "Riepilogo",
-        "scenario": "Scenario",
-        "compare": "Confronta scenari"
+        "title": "Riepilogo"
       },
       "yearlyView": "Per Anno",
       "periodView": "Per Periodo",
@@ -3749,7 +3244,6 @@
     "title": "Immobiliare",
     "linkedToPosition": "Collegato a prestito",
     "notLinked": "Non collegato",
-    "properties": "Proprietà",
     "summary": "Riepilogo",
     "addProperty": "Aggiungi",
     "editProperty": "Modifica",
@@ -3791,7 +3285,6 @@
       "totalExpenses": "Totale spese",
       "totalCost": "Costo totale",
       "purchaseConceptDescription": "Concetto di spesa di acquisto",
-      "suggestedConcepts": "Concetti suggeriti:",
       "calculateByPercentage": "Calcola per percentuale",
       "percentageOfPurchasePrice": "Percentuale del prezzo di acquisto",
       "of": "di",
@@ -3805,7 +3298,6 @@
       "valuations": "Valutazioni",
       "addValuation": "Aggiungi",
       "date": "Data",
-      "amount": "Valore",
       "notes": "Note",
       "annualAppreciation": "Rivalutazione annua (%)"
     },
@@ -3813,27 +3305,19 @@
       "vacancyRate": "Tasso di sfitto (%)"
     },
     "costs": {
-      "percentageOfRent": "% dell'affitto",
       "calculateByRentPercentage": "Calcola per percentuale dell'affitto",
-      "calculate": "Calcola",
       "percentageOfTotalRent": "Percentuale dell'affitto totale"
     },
     "loans": {
       "associatedLoans": "Prestiti associati",
       "addLoan": "Aggiungi",
-      "loanType": "Tipo di prestito",
-      "loanAmount": "Importo del prestito",
-      "interestRate": "Tasso di interesse",
       "euriborRate": "Euribor",
-      "interestType": "Tipo di interesse",
-      "fixedYears": "Anni fissi",
       "fixedYearsLabel": "Anni a tasso fisso",
       "fixedInterestRateLabel": "Tasso di interesse fisso",
       "fromLabel": "Da",
       "untilLabel": "Fino a",
       "termShortcut": "Durata",
       "yearsShort": "a",
-      "customYears": "Personalizzato",
       "customYearsPlaceholder": "Anni",
       "existingLoan": "Prestito Esistente",
       "standard": "Standard",
@@ -3850,47 +3334,16 @@
       "noAssociatedLoans": "Nessun prestito associato",
       "paymentDate": "Data di pagamento",
       "principalOutstanding": "Capitale residuo",
-      "principalPaid": "Capitale pagato",
-      "monthlyPayment": "Rata attuale",
       "installmentFrequencyLabel": "Frequenza rata",
       "capitalContributed": "Capitale conferito",
-      "totalFinanced": "Totale finanziato",
-      "precalculate": "Precalcola",
-      "associateExisting": "Associa esistente",
-      "disassociate": "Dissocia"
+      "totalFinanced": "Totale finanziato"
     },
     "flows": {
-      "costs": "Costi",
-      "utilities": "Utenze",
-      "rent": "Affitto",
-      "addCost": "Aggiungi costo",
-      "addUtility": "Aggiungi",
-      "addRent": "Aggiungi",
       "addExpense": "Aggiungi",
       "addSupply": "Aggiungi",
       "addRental": "Aggiungi",
       "maximumAmount": "Importo massimo",
       "taxDeductible": "Deducibile",
-      "frequency": "Frequenza",
-      "monthlyCosts": "Costi mensili",
-      "monthlyIncome": "Reddito mensile",
-      "annualIncome": "Reddito annuo",
-      "monthlyExpenses": "Spese mensili",
-      "annualExpenses": "Spese annue",
-      "marginalTaxRate": "Aliquota marginale",
-      "estimatedTaxes": "Imposte stimate",
-      "costSuggestions": {
-        "community": "Spese condominiali",
-        "insurance": "Assicurazione casa",
-        "ibi": "IMU",
-        "management": "Gestione"
-      },
-      "utilitySuggestions": {
-        "electricity": "Elettricità",
-        "gas": "Gas",
-        "water": "Acqua",
-        "internet": "Internet"
-      },
       "genericNames": {
         "mortgage": "Mutuo",
         "community": "Spese condominiali",
@@ -3900,20 +3353,13 @@
         "gas": "Gas",
         "water": "Acqua",
         "internet": "Internet",
-        "rent": "Affitto",
-        "notary": "Notaio",
-        "propertyRegistry": "Catasto",
-        "realEstate": "Agenzia Immobiliare",
-        "transferTax": "Imposta di Trasferimento",
-        "homeInsurancePurchase": "Assicurazione Casa"
+        "rent": "Affitto"
       },
       "categories": {
         "loans": "Prestiti",
         "propertyCosts": "Costi Immobile",
         "utilities": "Utenze",
-        "propertyIncome": "Reddito Immobile",
-        "purchaseCosts": "Costi di Acquisto",
-        "insurance": "Assicurazioni"
+        "propertyIncome": "Reddito Immobile"
       },
       "purchaseConcepts": {
         "notary": "Notaio",
@@ -3926,27 +3372,6 @@
         "mortgageFormalization": "Costi di perfezionamento del mutuo",
         "damageInsurance": "Assicurazione danni",
         "renovation": "Ristrutturazione"
-      },
-      "categoryNames": {
-        "purchaseCosts": "costi di acquisto",
-        "propertyCosts": "costi dell'immobile",
-        "insurance": "assicurazioni",
-        "utilities": "utenze",
-        "loans": "prestiti",
-        "mortgages": "mutuo"
-      },
-      "flowNameFilters": {
-        "gas": "gas",
-        "water": "acqua",
-        "electricity": "elettricità",
-        "light": "luce",
-        "home": "casa"
-      },
-      "flowTypeLabels": {
-        "rent": "Affitto",
-        "cost": "Costo",
-        "supply": "Utenza",
-        "loan": "Prestito"
       }
     },
     "analysis": {
@@ -4001,7 +3426,6 @@
       "estimatedAnnualTax": "Imposta annua stimata:",
       "monthlyPayment": "Rata attuale",
       "monthlyAmount": "Importo mensile",
-      "monthlyIncomeGross": "Reddito mensile (lordo):",
       "monthlyIncome": "Reddito mensile:",
       "totalMonthlyExpenses": "Spese mensili totali:",
       "annualIncome": "Reddito annuo:",
@@ -4015,7 +3439,6 @@
       "equity": "Patrimonio netto",
       "monthlyInterest": "Interessi della rata",
       "taxDeductible": "Deducibile",
-      "taxDeductibleShort": "deducibili",
       "taxableAmount": "Importo imponibile",
       "totalReturn": "CoC + Ammort.",
       "totalReturnDescription": "CoC incluso il rimborso del capitale",
@@ -4080,16 +3503,6 @@
       "unlinkLoanWarning": "Questa azione non può essere annullata.",
       "unlinkLoanConfirm": "Scollega",
       "unlinkLoanCancel": "Annulla"
-    },
-    "validation": {
-      "title": "Errori di Validazione",
-      "nameRequired": "Il nome è obbligatorio",
-      "purchaseDateRequired": "La data di acquisto è obbligatoria",
-      "purchasePriceRequired": "Il prezzo di acquisto è obbligatorio",
-      "marketValueRequired": "Il valore di mercato stimato è obbligatorio",
-      "amountRequired": "L'importo è obbligatorio",
-      "conceptRequired": "Il concetto è obbligatorio",
-      "rentPaymentDateRequired": "La data di pagamento dell'affitto è obbligatoria"
     },
     "success": {
       "created": "Proprietà creata con successo",

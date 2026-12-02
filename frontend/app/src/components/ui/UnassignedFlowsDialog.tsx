@@ -42,7 +42,7 @@ export function UnassignedFlowsDialog({
   }
 
   return (
-    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-[10001]">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center p-4 z-10001">
       <Card className="w-full max-w-md mx-4">
         <CardHeader>
           <CardTitle>

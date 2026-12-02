@@ -17,8 +17,8 @@ export interface ExternalLoginAPI {
   ): () => void
 }
 
-// No external login window is available in the browser. Only the end-to-end
-// tests register an implementation.
+// No external login window is available in the browser. The seam stays for a
+// later server-side sign-in of the entities with a manual setup login.
 let externalLoginAPI: ExternalLoginAPI | null = null
 
 export function getExternalLoginAPI(): ExternalLoginAPI | null {

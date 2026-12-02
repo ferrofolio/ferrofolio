@@ -13,8 +13,6 @@ import {
   changePassword as apiChangePassword,
 } from "@/services/api"
 import { AuthResultCode, type User } from "@/types"
-import { getFeatureFlags, setFeatureFlags } from "@/context/featureFlagsStore"
-import { isDeviceInRestrictedRegion } from "@/lib/regionRestriction"
 
 interface AuthContextType {
   isAuthenticated: boolean
@@ -60,21 +58,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [pendingRegister, setPendingRegister] = useState(false)
   const [apiSessionEnabled, setApiSessionEnabled] = useState(false)
 
-  const isRegionBlocked = async (): Promise<boolean> => {
-    return isDeviceInRestrictedRegion(getFeatureFlags())
-  }
-
   const syncStatus = async (): Promise<void> => {
     const {
       status,
       lastLogged: last_logged,
-      features,
       user: statusUser,
       pendingRegister: pending,
       apiSession,
     } = await checkStatus()
 
-    setFeatureFlags(features)
     const isUnlocked = status === "UNLOCKED"
     setIsAuthenticated(isUnlocked)
     setUser(isUnlocked ? (statusUser ?? null) : null)
@@ -110,9 +102,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   ): Promise<{ code: AuthResultCode; message?: string }> => {
     setIsLoading(true)
     try {
-      if (await isRegionBlocked()) {
-        return { code: AuthResultCode.REGION_RESTRICTED }
-      }
       const result = await apiLogin({ username, password, remember })
       const isSuccess = result.code === AuthResultCode.SUCCESS
       setIsAuthenticated(isSuccess)
@@ -145,7 +134,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   ): Promise<boolean> => {
     setIsLoading(true)
     try {
-      if (await isRegionBlocked()) return false
       const { success } = await apiSignup({ username, password, remember })
       if (success) {
         // Signup automatically logs the user in, so set auth state

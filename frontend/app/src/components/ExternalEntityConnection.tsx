@@ -39,7 +39,6 @@ import {
   INTEGRATION_OAUTH_PARAM,
   openExternalAuthLink,
 } from "@/lib/externalAuth"
-import { useModalBackHandler } from "@/hooks/useModalBackHandler"
 import { cn } from "@/lib/utils"
 import { getIntegrationName } from "@/lib/integrations"
 
@@ -121,15 +120,6 @@ export function useExternalEntityConnection() {
   const [linkingExternalEntityId, setLinkingExternalEntityId] = useState<
     string | null
   >(null)
-
-  useModalBackHandler(showAddExternalEntity, () =>
-    setShowAddExternalEntity(false),
-  )
-  // Back cannot dismiss the modal while the completion request runs, like the
-  // hidden close button; otherwise its result could close a later connection.
-  useModalBackHandler(showCompleteExternalModal, () => {
-    if (!completingConnection) setShowCompleteExternalModal(false)
-  })
 
   useEffect(() => {
     fetchExternalIntegrations()
@@ -582,7 +572,7 @@ export function ExternalEntityConnectionModals({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] p-4"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-70 p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
@@ -619,7 +609,7 @@ export function ExternalEntityConnectionModals({
                             <AdaptiveLogo
                               src={`icons/external-integrations/${provider.id}.png`}
                               alt={getIntegrationName(t, provider.id, provider)}
-                              className="w-6 h-6 rounded-md flex items-center justify-center overflow-hidden flex-shrink-0"
+                              className="w-6 h-6 rounded-md flex items-center justify-center overflow-hidden shrink-0"
                               imgClassName="w-6 h-6 object-contain"
                               lightBgClassName="bg-white p-0.5"
                             />
@@ -640,7 +630,7 @@ export function ExternalEntityConnectionModals({
                           enabledEntityProviders[0].id,
                           enabledEntityProviders[0],
                         )}
-                        className="w-5 h-5 rounded flex items-center justify-center overflow-hidden flex-shrink-0"
+                        className="w-5 h-5 rounded flex items-center justify-center overflow-hidden shrink-0"
                         imgClassName="w-5 h-5 object-contain"
                         lightBgClassName="bg-white p-0.5"
                       />
@@ -782,7 +772,7 @@ export function ExternalEntityConnectionModals({
                                 return (
                                   <Card
                                     key={c.id}
-                                    className={`p-4 flex flex-col justify-center min-h-[5rem] border transition-colors group ${
+                                    className={`p-4 flex flex-col justify-center min-h-20 border transition-colors group ${
                                       isOtherConnecting
                                         ? "opacity-40 cursor-not-allowed border-gray-200 dark:border-gray-700"
                                         : "cursor-pointer border-gray-200 dark:border-gray-700 hover:border-primary/60 dark:hover:border-primary/60"
@@ -802,7 +792,7 @@ export function ExternalEntityConnectionModals({
                                     ) : (
                                       <>
                                         <div className="w-full flex items-center gap-4">
-                                          <div className="w-10 h-10 rounded-md flex items-center justify-center overflow-hidden flex-shrink-0">
+                                          <div className="w-10 h-10 rounded-md flex items-center justify-center overflow-hidden shrink-0">
                                             {iconSrc ? (
                                               <AdaptiveLogo
                                                 src={iconSrc}
@@ -934,7 +924,7 @@ export function ExternalEntityConnectionModals({
         details={
           ebCandidate && (
             <div className="mb-4 flex items-center gap-3 rounded-lg border border-border bg-muted/40 p-3">
-              <div className="w-10 h-10 rounded-md flex items-center justify-center overflow-hidden flex-shrink-0">
+              <div className="w-10 h-10 rounded-md flex items-center justify-center overflow-hidden shrink-0">
                 {candidateIcons[ebCandidate.id] ? (
                   <AdaptiveLogo
                     src={candidateIcons[ebCandidate.id]}
@@ -1002,7 +992,7 @@ export function ExternalEntityConnectionModals({
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[70] p-4"
+            className="fixed inset-0 bg-black/50 flex items-center justify-center z-70 p-4"
           >
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}

@@ -656,7 +656,7 @@ function DepositsViewContent({
                     onClick={() => setSortBy(option.value)}
                     className={`px-2 py-1 sm:px-3 sm:py-1.5 text-xs sm:text-sm font-medium rounded-md transition-all ${
                       sortBy === option.value
-                        ? "bg-background text-foreground shadow-sm"
+                        ? "bg-background text-foreground shadow-xs"
                         : "text-muted-foreground hover:text-foreground"
                     }`}
                   >
@@ -818,7 +818,7 @@ function DepositsViewContent({
                         </div>
                       </div>
 
-                      <div className="flex items-start gap-2 flex-shrink-0">
+                      <div className="flex items-start gap-2 shrink-0">
                         <div className="text-right space-y-0.5">
                           <div className="text-base sm:text-lg font-semibold leading-tight">
                             <Sensitive>

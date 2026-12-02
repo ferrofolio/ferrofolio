@@ -99,7 +99,7 @@ function ProviderLogo({ id, name }: { id: string; name: string }) {
     <AdaptiveLogo
       src={`icons/external-integrations/${id}.png`}
       alt={name}
-      className="flex h-5 w-5 flex-shrink-0 items-center justify-center overflow-hidden rounded"
+      className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded"
       imgClassName="h-5 w-5 object-contain"
       lightBgClassName="bg-white p-0.5"
     />
@@ -219,9 +219,11 @@ function PriorityRow({
         disabled={disabled}
         aria-label={copy.editProvider.replace("{provider}", name)}
         aria-current={selected ? "true" : undefined}
-        className="min-w-0 flex-1 px-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="min-w-0 flex-1 px-2 text-left focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="block break-words text-sm font-medium">{name}</span>
+        <span className="block wrap-break-word text-sm font-medium">
+          {name}
+        </span>
         <span
           className="block truncate font-mono text-[11px] text-muted-foreground"
           title={entry.model}
@@ -548,10 +550,10 @@ export function AIProviderPriorityEditor({
 
   const modelOptionClass = (selected: boolean, ineligible: boolean) =>
     cn(
-      "flex items-start gap-3 rounded-lg border p-3 transition-all has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-violet-500/50",
+      "flex items-start gap-3 rounded-lg border p-3 transition-all has-focus-visible:ring-2 has-focus-visible:ring-violet-500/50",
       ineligible ? "cursor-not-allowed opacity-60" : "cursor-pointer",
       selected
-        ? "border-violet-500/60 bg-violet-500/10 shadow-sm shadow-violet-500/10"
+        ? "border-violet-500/60 bg-violet-500/10 shadow-xs shadow-violet-500/10"
         : "border-border/70 bg-background/70 hover:border-violet-500/40 hover:bg-background",
     )
   const radioName = `${testIdPrefix}-model`
@@ -720,10 +722,10 @@ export function AIProviderPriorityEditor({
                             setValidation(null)
                             setProviderOpen(false)
                           }}
-                          className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-sm hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-none"
+                          className="flex w-full items-center gap-2 rounded-sm px-2 py-2 text-sm hover:bg-accent hover:text-accent-foreground focus-visible:bg-accent focus-visible:outline-hidden"
                         >
                           <ProviderLogo id={method.id} name={optionName} />
-                          <span className="min-w-0 flex-1 break-words text-left">
+                          <span className="min-w-0 flex-1 wrap-break-word text-left">
                             {optionName}
                           </span>
                           <span
@@ -774,7 +776,7 @@ export function AIProviderPriorityEditor({
                   id={shownProviderId}
                   name={providerName(shownProviderId)}
                 />
-                <span className="break-words">
+                <span className="wrap-break-word">
                   {providerName(shownProviderId)}
                 </span>
               </span>
@@ -1027,7 +1029,7 @@ export function AIProviderPriorityEditor({
                         : "border-border hover:border-violet-500/40",
                     )}
                   >
-                    <label className="flex cursor-pointer items-start gap-3 rounded-lg p-3 has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-violet-500/50">
+                    <label className="flex cursor-pointer items-start gap-3 rounded-lg p-3 has-focus-visible:ring-2 has-focus-visible:ring-violet-500/50">
                       <input
                         type="radio"
                         name={radioName}

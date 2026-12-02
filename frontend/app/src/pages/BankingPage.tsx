@@ -154,7 +154,6 @@ interface CreditsSummary {
 const BANKING_ACCOUNT_ENTITY_TYPES: EntityType[] = [
   EntityType.FINANCIAL_INSTITUTION,
   EntityType.CRYPTO_EXCHANGE,
-  EntityType.MARKET_FORECAST_PLATFORM,
 ]
 
 const formatCardNumber = (ending?: string | null) =>
@@ -531,7 +530,7 @@ function BankingManualControls({
     <div className={cn("flex flex-col gap-2", className)}>
       <div className="flex items-center gap-3 rounded-lg border border-blue-400/50 bg-blue-50 px-3 py-2 dark:border-blue-500/40 dark:bg-blue-950/40">
         <div className="flex items-center gap-2 min-w-0">
-          <div className="relative flex-shrink-0">
+          <div className="relative shrink-0">
             <Pencil className="h-3.5 w-3.5 text-blue-600 dark:text-blue-400" />
           </div>
           <span className="text-sm font-medium text-blue-700 dark:text-blue-300 truncate">
@@ -543,14 +542,14 @@ function BankingManualControls({
               <span className="text-xs text-blue-600/80 dark:text-blue-400/80 truncate hidden sm:inline">
                 {unsavedControllers[0].translate("management.unsavedChanges")}
               </span>
-              <span className="relative flex h-2 w-2 flex-shrink-0 sm:hidden">
+              <span className="relative flex h-2 w-2 shrink-0 sm:hidden">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-blue-400 opacity-75" />
                 <span className="relative inline-flex h-2 w-2 rounded-full bg-blue-500" />
               </span>
             </>
           )}
         </div>
-        <div className="ml-auto flex items-center gap-1.5 flex-shrink-0">
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
           <Button
             variant="ghost"
             size="sm"
@@ -1395,7 +1394,7 @@ function ExpandableDebtDetails({
           aria-expanded={expanded}
           aria-controls={detailsId}
           aria-label={`${label}: ${name}`}
-          className="ml-auto flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="ml-auto flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring"
           onClick={() => setExpanded(current => !current)}
         >
           {label}
@@ -1436,7 +1435,7 @@ function AccountIndicator({
           type="button"
           aria-label={label}
           className={cn(
-            "flex cursor-help items-center gap-1 whitespace-nowrap rounded-sm transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
+            "flex cursor-help items-center gap-1 whitespace-nowrap rounded-sm transition-colors focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
             className,
           )}
           onClick={event => {
@@ -2025,19 +2024,19 @@ function BankAccountsSection({
                         >
                           <div
                             aria-hidden="true"
-                            className="pointer-events-none absolute bottom-0 left-0 right-2 top-1 rounded-2xl rounded-tr-[2.5rem] rounded-bl-[2rem] border border-border/80 bg-transparent"
+                            className="pointer-events-none absolute bottom-0 left-0 right-2 top-1 rounded-2xl rounded-tr-[2.5rem] rounded-bl-4xl border border-border/80 bg-transparent"
                           />
                           <div
                             aria-hidden="true"
-                            className="pointer-events-none absolute bottom-0.5 left-1 right-1 top-0.5 rounded-2xl rounded-tr-[2.5rem] rounded-bl-[2rem] border border-border bg-card"
+                            className="pointer-events-none absolute bottom-0.5 left-1 right-1 top-0.5 rounded-2xl rounded-tr-[2.5rem] rounded-bl-4xl border border-border bg-card"
                           />
                           <Card
                             className={cn(
-                              "relative flex w-full flex-col overflow-hidden rounded-2xl rounded-tr-[2.5rem] rounded-bl-[2rem] transition-shadow hover:shadow-lg",
+                              "relative flex w-full flex-col overflow-hidden rounded-2xl rounded-tr-[2.5rem] rounded-bl-4xl transition-shadow hover:shadow-lg",
                               highlightClass,
                             )}
                           >
-                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-gradient-to-br from-muted/30 to-muted/5 px-4 py-3 pr-6">
+                            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/60 bg-linear-to-br from-muted/30 to-muted/5 px-4 py-3 pr-6">
                               <div className="flex items-center gap-2.5">
                                 <div
                                   className={cn(
@@ -2698,7 +2697,7 @@ function BankCardsSection({
                         <div
                           className={cn(
                             "flex flex-col justify-center gap-2 px-5 py-4 text-white",
-                            "bg-gradient-to-br",
+                            "bg-linear-to-br",
                             gradientClass,
                           )}
                         >
@@ -2728,7 +2727,7 @@ function BankCardsSection({
                               />
                             </div>
                           </div>
-                          <div className="text-base font-semibold tracking-[0.12em] [font-family:'Courier_New',Courier,monospace] [text-shadow:0_1px_1px_rgb(0_0_0_/_0.45),0_-1px_0_rgb(255_255_255_/_0.2)] sm:text-lg">
+                          <div className="text-base font-semibold tracking-[0.12em] font-['Courier_New',Courier,monospace] [text-shadow:0_1px_1px_rgb(0_0_0/0.45),0_-1px_0_rgb(255_255_255/0.2)] sm:text-lg">
                             {formatCardNumber(position.ending)}
                           </div>
                           {position.name && (
