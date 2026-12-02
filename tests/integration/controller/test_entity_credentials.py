@@ -6,20 +6,18 @@ import pytest
 
 from application.ports.financial_entity_fetcher import FinancialEntityFetcher
 from domain.entity_login import (
-    ChallengeType,
     EntityLoginResult,
     EntitySession,
     LoginConfirmationType,
     LoginResultCode,
 )
-from domain.native_entities import MY_INVESTOR, POLYMARKET, UNICAJA, MINTOS
+from domain.native_entities import BINANCE, TRADE_REPUBLIC
 
 LOGIN_ENTITY_URL = "/api/v1/entities/login"
 
-MY_INVESTOR_ID = "e0000000-0000-0000-0000-000000000001"
-UNICAJA_ID = "e0000000-0000-0000-0000-000000000002"
-MINTOS_ID = "e0000000-0000-0000-0000-000000000007"
-POLYMARKET_ID = "fe000000-0000-0000-0000-000000000001"
+TRADE_REPUBLIC_ID = "e0000000-0000-0000-0000-000000000003"
+BINANCE_ID = "ce000000-0000-0000-0000-000000000001"
+TR_CREDENTIALS = {"phone": "+49123456789", "password": "1234"}
 
 
 def _setup_fetcher(entity_fetchers, entity, login_result):
@@ -50,7 +48,7 @@ class TestEntityLoginRouteValidation:
     async def test_returns_400_when_credentials_missing(self, client):
         response = await client.post(
             LOGIN_ENTITY_URL,
-            json={"entity": MY_INVESTOR_ID},
+            json={"entity": TRADE_REPUBLIC_ID},
         )
         assert response.status_code == 400
         body = await response.get_json()
@@ -85,14 +83,14 @@ class TestInvalidCredentials:
     ):
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": {"phone": "+49123456789"},
             },
         )
         assert response.status_code == 400
@@ -108,14 +106,14 @@ class TestSuccessfulLogin:
         _setup_entity_account_port_no_existing(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         assert response.status_code == 200
@@ -124,21 +122,21 @@ class TestSuccessfulLogin:
         assert "entityAccountId" in body
 
     @pytest.mark.asyncio
-    async def test_market_forecast_login_creates_account(
+    async def test_exchange_login_creates_account(
         self, client, entity_fetchers, entity_account_port
     ):
         _setup_entity_account_port_no_existing(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            POLYMARKET,
+            BINANCE,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
 
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": POLYMARKET_ID,
-                "credentials": {"identifier": "market-user"},
+                "entity": BINANCE_ID,
+                "credentials": {"apiKey": "key", "secretKey": "secret"},
                 "accountName": "Main",
             },
         )
@@ -149,7 +147,7 @@ class TestSuccessfulLogin:
         assert "entityAccountId" in body
         entity_account_port.create.assert_awaited_once()
         created_account = entity_account_port.create.await_args[0][0]
-        assert created_account.entity_id == uuid.UUID(POLYMARKET_ID)
+        assert created_account.entity_id == uuid.UUID(BINANCE_ID)
         assert created_account.name == "Main"
 
     @pytest.mark.asyncio
@@ -159,14 +157,14 @@ class TestSuccessfulLogin:
         _setup_entity_account_port_no_existing(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         credentials_port.save.assert_awaited_once()
@@ -175,8 +173,8 @@ class TestSuccessfulLogin:
         saved_entity_id = saved_call_args[0][1]
         saved_credentials = saved_call_args[0][2]
         assert isinstance(saved_entity_account_id, uuid.UUID)
-        assert saved_entity_id == uuid.UUID(MY_INVESTOR_ID)
-        assert saved_credentials == {"user": "myuser", "password": "mypass"}
+        assert saved_entity_id == uuid.UUID(TRADE_REPUBLIC_ID)
+        assert saved_credentials == TR_CREDENTIALS
 
     @pytest.mark.asyncio
     async def test_entity_account_created_on_first_login(
@@ -185,19 +183,19 @@ class TestSuccessfulLogin:
         _setup_entity_account_port_no_existing(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         entity_account_port.create.assert_awaited_once()
         created_account = entity_account_port.create.await_args[0][0]
-        assert created_account.entity_id == uuid.UUID(MY_INVESTOR_ID)
+        assert created_account.entity_id == uuid.UUID(TRADE_REPUBLIC_ID)
 
     @pytest.mark.asyncio
     async def test_old_credentials_deleted_before_save_on_relogin(
@@ -208,7 +206,7 @@ class TestSuccessfulLogin:
         existing_account_id = uuid.uuid4()
         existing_account = EntityAccount(
             id=existing_account_id,
-            entity_id=uuid.UUID(MY_INVESTOR_ID),
+            entity_id=uuid.UUID(TRADE_REPUBLIC_ID),
             created_at=datetime.now(timezone.utc),
         )
         entity_account_port.get_by_entity_id = AsyncMock(
@@ -218,14 +216,14 @@ class TestSuccessfulLogin:
 
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         credentials_port.delete.assert_awaited_once_with(existing_account_id)
@@ -247,14 +245,14 @@ class TestSuccessfulLogin:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED, session=session),
         )
         await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         sessions_port.save.assert_awaited_once()
@@ -263,7 +261,7 @@ class TestSuccessfulLogin:
         saved_entity_id = saved_call_args[0][1]
         saved_session = saved_call_args[0][2]
         assert isinstance(saved_entity_account_id, uuid.UUID)
-        assert saved_entity_id == uuid.UUID(MY_INVESTOR_ID)
+        assert saved_entity_id == uuid.UUID(TRADE_REPUBLIC_ID)
         assert saved_session == session
 
 
@@ -274,14 +272,14 @@ class TestLoginFlowDeferral:
     ):
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CODE_REQUESTED),
         )
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         assert response.status_code == 200
@@ -295,14 +293,14 @@ class TestLoginFlowDeferral:
     ):
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.INVALID_CREDENTIALS),
         )
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         assert response.status_code == 200
@@ -314,7 +312,7 @@ class TestLoginFlowDeferral:
     async def test_returns_code_with_message_and_details(self, client, entity_fetchers):
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(
                 code=LoginResultCode.CODE_REQUESTED,
                 message="Enter the code sent to your phone",
@@ -324,8 +322,8 @@ class TestLoginFlowDeferral:
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         assert response.status_code == 200
@@ -337,21 +335,18 @@ class TestLoginFlowDeferral:
 
 class TestInternalCredentials:
     @pytest.mark.asyncio
-    async def test_internal_cred_not_required(
+    async def test_internal_temp_not_required(
         self, client, entity_fetchers, entity_account_port
     ):
         _setup_entity_account_port_no_existing(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            UNICAJA,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         response = await client.post(
             LOGIN_ENTITY_URL,
-            json={
-                "entity": UNICAJA_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
-            },
+            json={"entity": TRADE_REPUBLIC_ID, "credentials": TR_CREDENTIALS},
         )
         assert response.status_code == 200
         body = await response.get_json()
@@ -364,18 +359,14 @@ class TestInternalCredentials:
         _setup_entity_account_port_no_existing(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MINTOS,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MINTOS_ID,
-                "credentials": {
-                    "user": "myemail@test.com",
-                    "password": "mypass",
-                    "cookie": "temp_cookie_value",
-                },
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": {**TR_CREDENTIALS, "awsWafToken": "temp_token_value"},
             },
         )
         credentials_port.save.assert_awaited_once()
@@ -384,20 +375,20 @@ class TestInternalCredentials:
         saved_entity_id = saved_call_args[0][1]
         saved_credentials = saved_call_args[0][2]
         assert isinstance(saved_entity_account_id, uuid.UUID)
-        assert saved_entity_id == uuid.UUID(MINTOS_ID)
-        assert "user" in saved_credentials
+        assert saved_entity_id == uuid.UUID(TRADE_REPUBLIC_ID)
+        assert "phone" in saved_credentials
         assert "password" in saved_credentials
-        assert "cookie" not in saved_credentials
+        assert "awsWafToken" not in saved_credentials
 
 
-class TestChallengeFlow:
+class TestConfirmationType:
     @pytest.mark.asyncio
     async def test_returns_confirmation_type_in_app(
         self, client, entity_fetchers, credentials_port
     ):
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(
                 code=LoginResultCode.CODE_REQUESTED,
                 message="Confirm in your app",
@@ -407,101 +398,12 @@ class TestChallengeFlow:
         response = await client.post(
             LOGIN_ENTITY_URL,
             json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
+                "entity": TRADE_REPUBLIC_ID,
+                "credentials": TR_CREDENTIALS,
             },
         )
         assert response.status_code == 200
         body = await response.get_json()
         assert body["code"] == "CODE_REQUESTED"
         assert body["confirmationType"] == "IN_APP"
-        credentials_port.save.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_returns_challenge_type(
-        self, client, entity_fetchers, credentials_port
-    ):
-        _setup_fetcher(
-            entity_fetchers,
-            MY_INVESTOR,
-            EntityLoginResult(
-                code=LoginResultCode.CODE_REQUESTED,
-                message="Solve the captcha",
-                challenge_type=ChallengeType.RECAPTCHA,
-                confirmation_type=LoginConfirmationType.CHALLENGE,
-            ),
-        )
-        response = await client.post(
-            LOGIN_ENTITY_URL,
-            json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
-            },
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["code"] == "CODE_REQUESTED"
-        assert body["confirmationType"] == "CHALLENGE"
-        assert body["challengeType"] == "RECAPTCHA"
-        credentials_port.save.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_returns_challenge_domain_when_provided(
-        self, client, entity_fetchers, credentials_port
-    ):
-        _setup_fetcher(
-            entity_fetchers,
-            MY_INVESTOR,
-            EntityLoginResult(
-                code=LoginResultCode.CODE_REQUESTED,
-                message="Solve the captcha",
-                challenge_type=ChallengeType.RECAPTCHA,
-                confirmation_type=LoginConfirmationType.CHALLENGE,
-                process_id="captcha-003",
-                details={"challenge_domain": "myinvestor.es"},
-            ),
-        )
-        response = await client.post(
-            LOGIN_ENTITY_URL,
-            json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
-            },
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["code"] == "CODE_REQUESTED"
-        assert body["confirmationType"] == "CHALLENGE"
-        assert body["challengeType"] == "RECAPTCHA"
-        assert body["details"]["challengeDomain"] == "myinvestor.es"
-        credentials_port.save.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_returns_challenge_type_awswaf(
-        self, client, entity_fetchers, credentials_port
-    ):
-        _setup_fetcher(
-            entity_fetchers,
-            MY_INVESTOR,
-            EntityLoginResult(
-                code=LoginResultCode.CODE_REQUESTED,
-                message="Complete WAF challenge",
-                challenge_type=ChallengeType.AWSWAF,
-                confirmation_type=LoginConfirmationType.CHALLENGE,
-                process_id="waf-proc-001",
-            ),
-        )
-        response = await client.post(
-            LOGIN_ENTITY_URL,
-            json={
-                "entity": MY_INVESTOR_ID,
-                "credentials": {"user": "myuser", "password": "mypass"},
-            },
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["code"] == "CODE_REQUESTED"
-        assert body["confirmationType"] == "CHALLENGE"
-        assert body["challengeType"] == "AWSWAF"
-        assert body["processId"] == "waf-proc-001"
         credentials_port.save.assert_not_awaited()

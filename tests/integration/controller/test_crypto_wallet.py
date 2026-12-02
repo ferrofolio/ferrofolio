@@ -15,7 +15,7 @@ from domain.crypto import (
     HDAddress,
 )
 from domain.dezimal import Dezimal
-from domain.native_entities import ETHEREUM, ING, NATIVE_ENTITIES
+from domain.native_entities import ETHEREUM, NATIVE_ENTITIES, TRADE_REPUBLIC
 from domain.entity import EntityType
 from domain.public_key import CoinType, DerivedAddressesResult, ScriptType
 
@@ -91,7 +91,7 @@ class TestAvailableEntityTransactionKinds:
         entity_account_port,
         external_integration_port,
     ):
-        entity_port.get_all = AsyncMock(return_value=[ING])
+        entity_port.get_all = AsyncMock(return_value=[TRADE_REPUBLIC])
         credentials_port.get_available_entities = AsyncMock(return_value=[])
         last_fetches_port.get_by_entity_id = AsyncMock(return_value=[])
         virtual_import_registry.get_last_import_records = AsyncMock(return_value=[])
@@ -102,10 +102,12 @@ class TestAvailableEntityTransactionKinds:
 
         assert response.status_code == 200
         body = await response.get_json()
-        ing_entity = next(
-            entity for entity in body["entities"] if entity["id"] == str(ING.id)
+        bank_entity = next(
+            entity
+            for entity in body["entities"]
+            if entity["id"] == str(TRADE_REPUBLIC.id)
         )
-        assert ing_entity["transaction_kinds"] == ["ACCOUNT", "INVESTMENT"]
+        assert bank_entity["transaction_kinds"] == ["ACCOUNT", "INVESTMENT"]
 
 
 class TestConnectValidation:

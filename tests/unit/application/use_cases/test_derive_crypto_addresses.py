@@ -162,7 +162,7 @@ class TestGetCoinTypeFromEntityId:
     def test_non_crypto_entity_raises_entity_not_found(self):
         with pytest.raises(EntityNotFound):
             DeriveCryptoAddressesImpl._get_coin_type_from_entity_id(
-                native_entities.MY_INVESTOR.id
+                native_entities.TRADE_REPUBLIC.id
             )
 
 

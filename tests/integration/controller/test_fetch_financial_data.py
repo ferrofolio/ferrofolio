@@ -4,7 +4,6 @@ from datetime import date, datetime, timezone
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from dateutil.relativedelta import relativedelta
 from dateutil.tz import tzlocal
 
 from application.ports.financial_entity_fetcher import FinancialEntityFetcher
@@ -14,24 +13,20 @@ from domain.auto_contributions import (
     ContributionTargetType,
     PeriodicContribution,
 )
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Feature
 from domain.entity_account import EntityAccount
 from domain.entity_login import (
-    ChallengeType,
     EntityLoginResult,
     EntitySession,
     LoginConfirmationType,
     LoginResultCode,
-    TwoFactor,
 )
+from domain.fetch_pointer import FetchPointer
 from domain.fetch_record import DataSource, FetchRecord
 from domain.global_position import GlobalPosition, ProductType
-from domain.native_entities import ING, MY_INVESTOR, TRADE_REPUBLIC, UNICAJA
+from domain.native_entities import TRADE_REPUBLIC
 from domain.transactions import AccountTx, Transactions, TxType
-from infrastructure.client.entity.financial.ing.ing_client import INGAPIClient
-from infrastructure.client.entity.financial.ing.ing_fetcher import INGFetcher
 from infrastructure.repository.db.transaction_handler import TransactionHandler
 from infrastructure.repository.db.upgrader import DatabaseUpgrader
 from infrastructure.repository.db.version_registry import versions
@@ -51,7 +46,7 @@ GET_POSITIONS_URL = "/api/v1/positions"
 GET_TRANSACTIONS_URL = "/api/v1/transactions"
 GET_CONTRIBUTIONS_URL = "/api/v1/contributions"
 
-MY_INVESTOR_ID = "e0000000-0000-0000-0000-000000000001"
+TRADE_REPUBLIC_ID = "e0000000-0000-0000-0000-000000000003"
 ENTITY_ACCOUNT_ID = "a0000000-0000-0000-0000-000000000001"
 
 
@@ -70,7 +65,7 @@ def _setup_fetcher(entity_fetchers, entity, login_result, position=None):
 def _make_position():
     return GlobalPosition(
         id=uuid.uuid4(),
-        entity=MY_INVESTOR,
+        entity=TRADE_REPUBLIC,
         products={},
     )
 
@@ -78,7 +73,7 @@ def _make_position():
 def _make_entity_account():
     return EntityAccount(
         id=uuid.UUID(ENTITY_ACCOUNT_ID),
-        entity_id=uuid.UUID(MY_INVESTOR_ID),
+        entity_id=uuid.UUID(TRADE_REPUBLIC_ID),
         created_at=datetime.now(timezone.utc),
     )
 
@@ -139,7 +134,7 @@ class TestFeatureNotSupported:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         response = await client.post(
@@ -164,7 +159,7 @@ class TestNoCredentials:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
@@ -192,11 +187,11 @@ class TestInvalidStoredCredentials:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
-        credentials_port.get = AsyncMock(return_value={"user": "myuser"})
+        credentials_port.get = AsyncMock(return_value={"phone": "+49123456789"})
 
         response = await client.post(
             FETCH_URL,
@@ -220,11 +215,11 @@ class TestCooldown:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         recent_record = FetchRecord(
-            entity_id=uuid.UUID(MY_INVESTOR_ID),
+            entity_id=uuid.UUID(TRADE_REPUBLIC_ID),
             feature=Feature.POSITION,
             date=datetime.now(timezone.utc),
         )
@@ -257,7 +252,7 @@ class TestLoginResults:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(
                 code=LoginResultCode.CODE_REQUESTED,
                 message="Enter SMS code",
@@ -266,7 +261,7 @@ class TestLoginResults:
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -293,7 +288,7 @@ class TestLoginResults:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(
                 code=LoginResultCode.LOGIN_REQUIRED,
                 message="Session expired",
@@ -301,7 +296,7 @@ class TestLoginResults:
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -326,12 +321,12 @@ class TestLoginResults:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.INVALID_CREDENTIALS),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -359,13 +354,13 @@ class TestSuccessfulFetch:
         position = _make_position()
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -393,13 +388,13 @@ class TestSuccessfulFetch:
         position = _make_position()
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -411,13 +406,13 @@ class TestSuccessfulFetch:
 
         # Read-after-write: verify position via GET /positions
         position_port.get_last_by_entity_broken_down = AsyncMock(
-            return_value={MY_INVESTOR: [position]}
+            return_value={TRADE_REPUBLIC: [position]}
         )
         get_resp = await client.get(GET_POSITIONS_URL)
         assert get_resp.status_code == 200
         pos_body = await get_resp.get_json()
-        assert MY_INVESTOR_ID in pos_body["positions"]
-        assert len(pos_body["positions"][MY_INVESTOR_ID]) == 1
+        assert TRADE_REPUBLIC_ID in pos_body["positions"]
+        assert len(pos_body["positions"][TRADE_REPUBLIC_ID]) == 1
 
     @pytest.mark.asyncio
     async def test_last_fetch_recorded(
@@ -432,12 +427,12 @@ class TestSuccessfulFetch:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -463,12 +458,12 @@ class TestSuccessfulFetch:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -501,12 +496,12 @@ class TestSuccessfulFetch:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED, session=session),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -517,7 +512,7 @@ class TestSuccessfulFetch:
         sessions_port.delete.assert_awaited_once_with(uuid.UUID(ENTITY_ACCOUNT_ID))
         sessions_port.save.assert_awaited_once_with(
             uuid.UUID(ENTITY_ACCOUNT_ID),
-            uuid.UUID(MY_INVESTOR_ID),
+            uuid.UUID(TRADE_REPUBLIC_ID),
             session,
         )
 
@@ -536,12 +531,12 @@ class TestResumedLogin:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.RESUMED),
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -572,13 +567,13 @@ class TestDefaultFeatures:
         position = _make_position()
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -623,13 +618,13 @@ class TestMultipleFeatures:
         auto_contribs = AutoContributions(periodic=[test_contrib])
         fetcher = _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         fetcher.auto_contributions = AsyncMock(return_value=auto_contribs)
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -650,25 +645,25 @@ class TestMultipleFeatures:
         position_port.save.assert_awaited_once()
         saved_position = position_port.save.await_args[0][0]
         position_port.get_last_by_entity_broken_down = AsyncMock(
-            return_value={MY_INVESTOR: [saved_position]}
+            return_value={TRADE_REPUBLIC: [saved_position]}
         )
         get_resp = await client.get(GET_POSITIONS_URL)
         assert get_resp.status_code == 200
         pos_body = await get_resp.get_json()
-        assert MY_INVESTOR_ID in pos_body["positions"]
+        assert TRADE_REPUBLIC_ID in pos_body["positions"]
 
         # Read-after-write: verify contributions via GET /contributions
         auto_contr_port.save.assert_awaited_once()
         saved_contribs = auto_contr_port.save.await_args[0][1]
         auto_contr_port.get_all_grouped_by_entity = AsyncMock(
-            return_value={MY_INVESTOR: saved_contribs}
+            return_value={TRADE_REPUBLIC: saved_contribs}
         )
         get_resp2 = await client.get(GET_CONTRIBUTIONS_URL)
         assert get_resp2.status_code == 200
         contrib_body = await get_resp2.get_json()
 
-        assert MY_INVESTOR_ID in contrib_body
-        periodic = contrib_body[MY_INVESTOR_ID]["periodic"]
+        assert TRADE_REPUBLIC_ID in contrib_body
+        periodic = contrib_body[TRADE_REPUBLIC_ID]["periodic"]
         assert len(periodic) == 1
         assert periodic[0]["alias"] == "Auto DCA"
         assert periodic[0]["target"] == "AAPL"
@@ -695,7 +690,7 @@ class TestMultipleFeatures:
             currency="EUR",
             type=TxType.TRANSFER_IN,
             date=datetime.now(timezone.utc),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             source=DataSource.REAL,
             product_type=ProductType.ACCOUNT,
             fees=Dezimal("0"),
@@ -703,7 +698,7 @@ class TestMultipleFeatures:
         )
         fetcher = _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         fetcher.transactions = AsyncMock(
@@ -712,7 +707,7 @@ class TestMultipleFeatures:
         transaction_port.get_refs_by_entity_account = AsyncMock(return_value=set())
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -745,7 +740,55 @@ class TestMultipleFeatures:
         assert txs[0]["currency"] == "EUR"
 
 
-class TestINGAccountTransactions:
+POINTER_KEY = "account_txs:test"
+
+
+class _PointerFetcher(FinancialEntityFetcher):
+    """Returns the same two account movements on every fetch, skipping the ones
+    already stored, and moves its pointer to today."""
+
+    def __init__(self, today: date):
+        self._today = today
+        self.received_pointers: list[dict] = []
+
+    async def login(self, login_params) -> EntityLoginResult:
+        return EntityLoginResult(code=LoginResultCode.RESUMED)
+
+    async def transactions(self, registered_txs, options) -> Transactions:
+        context = options.pointer_context
+        self.received_pointers.append(dict(context.pointers))
+        context.pointers[POINTER_KEY] = FetchPointer(
+            entity_id=context.entity_id,
+            entity_account_id=context.entity_account_id,
+            key=POINTER_KEY,
+            threshold=self._today,
+        )
+        movements = [
+            AccountTx(
+                id=uuid.uuid4(),
+                ref=ref,
+                name=name,
+                amount=amount,
+                currency="EUR",
+                type=tx_type,
+                date=datetime.now(tzlocal()),
+                entity=TRADE_REPUBLIC,
+                source=DataSource.REAL,
+                product_type=ProductType.ACCOUNT,
+                fees=Dezimal("0"),
+                retentions=Dezimal("0"),
+                iban="DE1234567890",
+            )
+            for ref, name, amount, tx_type in (
+                ("movement-1", "Test payment", Dezimal("10.25"), TxType.OUTFLOW),
+                ("movement-2", "Test income", Dezimal("20.50"), TxType.INFLOW),
+            )
+            if ref not in registered_txs
+        ]
+        return Transactions(account=movements, investment=[])
+
+
+class TestFetchPointerPersistence:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("deep", [False, True])
     async def test_fetch_persists_account_transactions_and_pointers(
@@ -766,15 +809,13 @@ class TestINGAccountTransactions:
         connection.row_factory = sqlite3.Row
         connection.execute("PRAGMA foreign_keys = ON")
         db_client.set_connection(connection)
-        await DatabaseUpgrader(
-            db_client, versions, DatasourceInitContext(config=AsyncMock())
-        ).upgrade()
+        await DatabaseUpgrader(db_client, versions).upgrade()
         entity_repo = EntitySQLRepository(db_client)
-        if await entity_repo.get_by_id(ING.id) is None:
-            await entity_repo.insert(ING)
+        if await entity_repo.get_by_id(TRADE_REPUBLIC.id) is None:
+            await entity_repo.insert(TRADE_REPUBLIC)
         account = EntityAccount(
             id=uuid.UUID(ENTITY_ACCOUNT_ID),
-            entity_id=ING.id,
+            entity_id=TRADE_REPUBLIC.id,
             created_at=datetime.now(tzlocal()),
         )
         account_repo = EntityAccountRepository(db_client)
@@ -801,47 +842,10 @@ class TestINGAccountTransactions:
         transaction_handler_port.start.side_effect = TransactionHandler(db_client).start
 
         today = datetime.now(tzlocal()).date()
-        bank_client = AsyncMock(spec=INGAPIClient)
-        bank_client.get_position.return_value = {
-            "products": [
-                {
-                    "uuid": "account-product",
-                    "type": "CURRENT_ACCOUNT",
-                    "denominationCurrency": "EUR",
-                    "identifiers": [{"type": "IBAN", "value": "es12 3456 7890"}],
-                }
-            ],
-            "legacyProducts": [],
-        }
-        movements = [
-            {
-                "transactionId": {
-                    "productId": "account-product",
-                    "transactionSequence": sequence,
-                },
-                "transactionDate": today.isoformat(),
-                "description": description,
-                "amount": amount,
-            }
-            for sequence, description, amount in (
-                (1, "Pago de prueba", "-10.25"),
-                (2, "Ingreso de prueba", "20.50"),
-            )
-        ]
-        bank_client.get_account_transactions.return_value = {
-            "transactions": movements,
-            "count": 2,
-            "total": 2,
-            "mayHasMoreElements": False,
-        }
-        fetcher = INGFetcher()
-        fetcher._client = bank_client
-        fetcher.login = AsyncMock(
-            return_value=EntityLoginResult(code=LoginResultCode.RESUMED)
-        )
-        entity_fetchers[ING] = fetcher
+        fetcher = _PointerFetcher(today)
+        entity_fetchers[TRADE_REPUBLIC] = fetcher
         credentials_port.get.return_value = {
-            name: "test-value" for name in ING.credentials_template
+            name: "test-value" for name in TRADE_REPUBLIC.credentials_template
         }
         sessions_port.get.return_value = None
         last_fetches_port.get_by_entity_account_id.return_value = []
@@ -850,42 +854,37 @@ class TestINGAccountTransactions:
         response = await client.post(FETCH_URL, json=payload)
         assert response.status_code == 200
         assert (await response.get_json())["code"] == "COMPLETED"
-        bank_client.get_account_transactions.assert_awaited_once_with(
-            "account-product",
-            today - relativedelta(months=3),
-            offset=0,
-            limit=100,
-            to_date=today,
-        )
+        assert fetcher.received_pointers == [{}]
 
         read_response = await client.get(GET_TRANSACTIONS_URL)
         assert read_response.status_code == 200
         rows = (await read_response.get_json())["transactions"]
         assert {row["name"]: row["type"] for row in rows} == {
-            "Pago de prueba": "OUTFLOW",
-            "Ingreso de prueba": "INFLOW",
+            "Test payment": "OUTFLOW",
+            "Test income": "INFLOW",
         }
         assert {Dezimal(str(row["amount"])) for row in rows} == {
             Dezimal("10.25"),
             Dezimal("20.50"),
         }
-        assert all(row["iban"] == "ES1234567890" for row in rows)
+        assert all(row["iban"] == "DE1234567890" for row in rows)
         assert all(row["source"] == "REAL" for row in rows)
         first_ids = {row["id"] for row in rows}
         assert await tx_repo.get_refs_by_entity_account(account.id) == {
-            "account-product:1",
-            "account-product:2",
+            "movement-1",
+            "movement-2",
         }
         pointers = await pointer_repo.get_by_entity_account_id(account.id)
         assert len(pointers) == 1
-        assert pointers[0].key == "account_txs:ES1234567890"
+        assert pointers[0].key == POINTER_KEY
         assert pointers[0].threshold == today
 
         response = await client.post(FETCH_URL, json={**payload, "deep": deep})
         assert response.status_code == 200
         assert (await response.get_json())["code"] == "COMPLETED"
-        assert bank_client.get_account_transactions.await_args.args[1] == (
-            today - relativedelta(months=3) if deep else today - relativedelta(days=7)
+        # A deep fetch starts over; a regular one continues from the stored pointer.
+        assert fetcher.received_pointers[1] == (
+            {} if deep else {POINTER_KEY: pointers[0]}
         )
         read_response = await client.get(GET_TRANSACTIONS_URL)
         rows = (await read_response.get_json())["transactions"]
@@ -905,7 +904,7 @@ class TestINGAccountTransactions:
             fetch_pointers_port.delete_by_entity_account_id.assert_not_awaited()
 
 
-class TestChallengeFlow:
+class TestConfirmationType:
     @pytest.mark.asyncio
     async def test_returns_confirmation_type_in_app(
         self,
@@ -919,7 +918,7 @@ class TestChallengeFlow:
         _setup_entity_account(entity_account_port)
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(
                 code=LoginResultCode.CODE_REQUESTED,
                 message="Confirm in your app",
@@ -929,7 +928,7 @@ class TestChallengeFlow:
         )
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -943,123 +942,6 @@ class TestChallengeFlow:
         assert body["confirmationType"] == "IN_APP"
         assert body["details"]["message"] == "Confirm in your app"
         assert body["details"]["processId"] == "proc-app-001"
-
-    @pytest.mark.asyncio
-    async def test_returns_challenge_type_recaptcha(
-        self,
-        client,
-        entity_fetchers,
-        credentials_port,
-        last_fetches_port,
-        sessions_port,
-        entity_account_port,
-    ):
-        _setup_entity_account(entity_account_port)
-        _setup_fetcher(
-            entity_fetchers,
-            MY_INVESTOR,
-            EntityLoginResult(
-                code=LoginResultCode.CODE_REQUESTED,
-                message="Solve the captcha",
-                confirmation_type=LoginConfirmationType.CHALLENGE,
-                challenge_type=ChallengeType.RECAPTCHA,
-                process_id="captcha-001",
-            ),
-        )
-        last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
-        credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
-        )
-        sessions_port.get = AsyncMock(return_value=None)
-
-        response = await client.post(
-            FETCH_URL,
-            json={"entityAccountId": ENTITY_ACCOUNT_ID, "features": ["POSITION"]},
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["code"] == "CODE_REQUESTED"
-        assert body["confirmationType"] == "CHALLENGE"
-        assert body["details"]["challengeType"] == "RECAPTCHA"
-        assert body["details"]["processId"] == "captcha-001"
-
-    @pytest.mark.asyncio
-    async def test_returns_challenge_domain_when_provided(
-        self,
-        client,
-        entity_fetchers,
-        credentials_port,
-        last_fetches_port,
-        sessions_port,
-        entity_account_port,
-    ):
-        _setup_entity_account(entity_account_port)
-        _setup_fetcher(
-            entity_fetchers,
-            MY_INVESTOR,
-            EntityLoginResult(
-                code=LoginResultCode.CODE_REQUESTED,
-                message="Solve the captcha",
-                confirmation_type=LoginConfirmationType.CHALLENGE,
-                challenge_type=ChallengeType.RECAPTCHA,
-                process_id="captcha-002",
-                details={"challenge_domain": "myinvestor.es"},
-            ),
-        )
-        last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
-        credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
-        )
-        sessions_port.get = AsyncMock(return_value=None)
-
-        response = await client.post(
-            FETCH_URL,
-            json={"entityAccountId": ENTITY_ACCOUNT_ID, "features": ["POSITION"]},
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["code"] == "CODE_REQUESTED"
-        assert body["confirmationType"] == "CHALLENGE"
-        assert body["details"]["challengeType"] == "RECAPTCHA"
-        assert body["details"]["processId"] == "captcha-002"
-        assert body["details"]["challengeDomain"] == "myinvestor.es"
-
-    @pytest.mark.asyncio
-    async def test_returns_challenge_type_awswaf(
-        self,
-        client,
-        entity_fetchers,
-        credentials_port,
-        last_fetches_port,
-        sessions_port,
-        entity_account_port,
-    ):
-        _setup_entity_account(entity_account_port)
-        _setup_fetcher(
-            entity_fetchers,
-            MY_INVESTOR,
-            EntityLoginResult(
-                code=LoginResultCode.CODE_REQUESTED,
-                message="Complete WAF challenge",
-                confirmation_type=LoginConfirmationType.CHALLENGE,
-                challenge_type=ChallengeType.AWSWAF,
-            ),
-        )
-        last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
-        credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
-        )
-        sessions_port.get = AsyncMock(return_value=None)
-
-        response = await client.post(
-            FETCH_URL,
-            json={"entityAccountId": ENTITY_ACCOUNT_ID, "features": ["POSITION"]},
-        )
-        assert response.status_code == 200
-        body = await response.get_json()
-        assert body["code"] == "CODE_REQUESTED"
-        assert body["confirmationType"] == "CHALLENGE"
-        assert body["details"]["challengeType"] == "AWSWAF"
 
 
 class TestIsolatedFeaturePersist:
@@ -1079,7 +961,7 @@ class TestIsolatedFeaturePersist:
         position = _make_position()
         fetcher = _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -1087,7 +969,7 @@ class TestIsolatedFeaturePersist:
         transaction_port.get_refs_by_entity_account = AsyncMock(return_value=set())
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -1129,7 +1011,7 @@ class TestIsolatedFeaturePersist:
             currency="EUR",
             type=TxType.TRANSFER_IN,
             date=datetime.now(timezone.utc),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             source=DataSource.REAL,
             product_type=ProductType.ACCOUNT,
             fees=Dezimal("0"),
@@ -1137,7 +1019,7 @@ class TestIsolatedFeaturePersist:
         )
         fetcher = _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         fetcher.global_position = AsyncMock(side_effect=RuntimeError("pos boom"))
@@ -1147,7 +1029,7 @@ class TestIsolatedFeaturePersist:
         transaction_port.get_refs_by_entity_account = AsyncMock(return_value=set())
         last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -1189,7 +1071,7 @@ class TestIsolatedFeaturePersist:
             currency="EUR",
             type=TxType.TRANSFER_IN,
             date=datetime.now(timezone.utc),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             source=DataSource.REAL,
             product_type=ProductType.ACCOUNT,
             fees=Dezimal("0"),
@@ -1197,7 +1079,7 @@ class TestIsolatedFeaturePersist:
         )
         fetcher = _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
         )
         fetcher.transactions = AsyncMock(
@@ -1207,7 +1089,7 @@ class TestIsolatedFeaturePersist:
         last_fetches_port.get_by_entity_account_id = AsyncMock(
             return_value=[
                 FetchRecord(
-                    entity_id=uuid.UUID(MY_INVESTOR_ID),
+                    entity_id=uuid.UUID(TRADE_REPUBLIC_ID),
                     feature=Feature.POSITION,
                     date=datetime.now(timezone.utc),
                     entity_account_id=uuid.UUID(ENTITY_ACCOUNT_ID),
@@ -1215,7 +1097,7 @@ class TestIsolatedFeaturePersist:
             ]
         )
         credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
+            return_value={"phone": "+49123456789", "password": "1234"}
         )
         sessions_port.get = AsyncMock(return_value=None)
 
@@ -1234,161 +1116,3 @@ class TestIsolatedFeaturePersist:
         fetcher.transactions.assert_awaited_once()
         position_port.save.assert_not_awaited()
         transaction_port.save.assert_awaited_once()
-
-
-def _unicaja_tx(ref):
-    return AccountTx(
-        id=uuid.uuid4(),
-        ref=ref,
-        name=ref,
-        amount=Dezimal("10"),
-        currency="EUR",
-        type=TxType.TRANSFER_OUT,
-        date=datetime.now(timezone.utc),
-        entity=UNICAJA,
-        source=DataSource.REAL,
-        product_type=ProductType.ACCOUNT,
-        fees=Dezimal("0"),
-        retentions=Dezimal("0"),
-    )
-
-
-class TestTwoFactorOldTxs:
-    @pytest.mark.asyncio
-    async def test_returns_400_on_invalid_stage(self, client, entity_account_port):
-        _setup_entity_account(entity_account_port)
-        response = await client.post(
-            FETCH_URL,
-            json={
-                "entityAccountId": ENTITY_ACCOUNT_ID,
-                "features": ["TRANSACTIONS"],
-                "stage": "UNKNOWN",
-            },
-        )
-        assert response.status_code == 400
-        body = await response.get_json()
-        assert body["message"] == "Invalid stage"
-
-    @pytest.mark.asyncio
-    async def test_fetch_then_confirm_older_transactions(
-        self,
-        client,
-        entity_fetchers,
-        credentials_port,
-        last_fetches_port,
-        sessions_port,
-        transaction_port,
-        entity_account_port,
-        fetch_pointers_port,
-    ):
-        entity_account_port.get_by_id = AsyncMock(
-            return_value=EntityAccount(
-                id=uuid.UUID(ENTITY_ACCOUNT_ID),
-                entity_id=UNICAJA.id,
-                created_at=datetime.now(timezone.utc),
-            )
-        )
-        fetcher = _setup_fetcher(
-            entity_fetchers,
-            UNICAJA,
-            EntityLoginResult(code=LoginResultCode.CREATED),
-        )
-        fetcher.transactions = AsyncMock(
-            side_effect=[
-                Transactions(account=[_unicaja_tx("RECENT")], investment=[]),
-                Transactions(account=[_unicaja_tx("OLD")], investment=[]),
-            ]
-        )
-        fetcher.request_old_txs_code = AsyncMock(
-            side_effect=[
-                EntityLoginResult(
-                    LoginResultCode.CODE_REQUESTED,
-                    message="******447",
-                    process_id="088926",
-                    details={"pinLength": 6, "pinChannel": "SMS"},
-                ),
-                None,
-            ]
-        )
-        fetcher.confirm_old_txs_code = AsyncMock(
-            return_value=EntityLoginResult(LoginResultCode.CREATED)
-        )
-        transaction_port.get_refs_by_entity_account = AsyncMock(return_value=set())
-        last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
-        fetch_pointers_port.get_by_entity_account_id = AsyncMock(return_value=[])
-        credentials_port.get = AsyncMock(
-            return_value={"user": "myuser", "password": "mypass"}
-        )
-        sessions_port.get = AsyncMock(return_value=None)
-
-        first = await client.post(
-            FETCH_URL,
-            json={
-                "entityAccountId": ENTITY_ACCOUNT_ID,
-                "features": ["POSITION", "TRANSACTIONS"],
-                "twoFactorOldTxs": True,
-            },
-        )
-        first_body = await first.get_json()
-
-        assert first_body["code"] == "CODE_REQUESTED"
-        assert first_body["details"] == {
-            "completedFeatures": ["POSITION", "TRANSACTIONS"],
-            "stage": "TWO_FACTOR_OLD_TXS",
-            "message": "******447",
-            "processId": "088926",
-            "pinLength": 6,
-            "pinChannel": "SMS",
-        }
-        assert fetcher.transactions.await_args.args[1].two_factor_old_txs
-
-        second = await client.post(
-            FETCH_URL,
-            json={
-                "entityAccountId": ENTITY_ACCOUNT_ID,
-                "features": ["POSITION", "TRANSACTIONS"],
-                "twoFactorOldTxs": True,
-                "stage": "TWO_FACTOR_OLD_TXS",
-                "code": "282334",
-                "processId": "088926",
-            },
-        )
-        second_body = await second.get_json()
-
-        assert second_body["code"] == "COMPLETED"
-        assert second_body["details"] == {"completedFeatures": ["TRANSACTIONS"]}
-        assert fetcher.login.await_count == 1
-        assert fetcher.global_position.await_count == 1
-        fetcher.confirm_old_txs_code.assert_awaited_once_with(
-            TwoFactor(code="282334", process_id="088926")
-        )
-        saved = [
-            call.args[0].account[0].ref
-            for call in transaction_port.save.await_args_list
-        ]
-        assert saved == ["RECENT", "OLD"]
-
-    @pytest.mark.asyncio
-    async def test_available_sources_expose_internal_features(
-        self,
-        client,
-        entity_port,
-        credentials_port,
-        last_fetches_port,
-        virtual_import_registry,
-        entity_account_port,
-        external_integration_port,
-    ):
-        entity_port.get_all = AsyncMock(return_value=[UNICAJA, TRADE_REPUBLIC])
-        credentials_port.get_available_entities = AsyncMock(return_value=[])
-        last_fetches_port.get_by_entity_id = AsyncMock(return_value=[])
-        virtual_import_registry.get_last_import_records = AsyncMock(return_value=[])
-        entity_account_port.get_by_ids = AsyncMock(return_value=[])
-        external_integration_port.get_payloads_by_type = AsyncMock(return_value={})
-
-        response = await client.get("/api/v1/entities")
-        assert response.status_code == 200
-        body = await response.get_json()
-        by_id = {e["id"]: e for e in body["entities"]}
-        assert by_id[str(UNICAJA.id)]["internal_features"] == ["TWO_FACTOR_OLD_TXS"]
-        assert by_id[str(TRADE_REPUBLIC.id)]["internal_features"] == []

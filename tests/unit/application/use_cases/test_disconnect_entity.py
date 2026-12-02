@@ -7,7 +7,7 @@ from application.use_cases.disconnect_entity import DisconnectEntityImpl
 from domain.entity_account import EntityAccount
 from domain.entity_login import EntityDisconnectRequest
 from domain.exception.exceptions import EntityNotFound
-from domain.native_entities import BINANCE, MY_INVESTOR, POLYMARKET
+from domain.native_entities import BINANCE, TRADE_REPUBLIC
 
 
 class TestDisconnectEntityExecute:
@@ -68,39 +68,22 @@ class TestDisconnectEntityExecute:
         entity_account_port.soft_delete.assert_called_once_with(entity_account_id)
 
     @pytest.mark.asyncio
-    async def test_market_forecast_platform_deletes_by_entity_account_id(self):
-        use_case, credentials_port, sessions_port, entity_account_port, _, _, _ = (
-            self._build_use_case()
-        )
-        entity_account_id = uuid4()
-        entity_account = self._make_entity_account(POLYMARKET.id, entity_account_id)
-        entity_account_port.get_by_id.return_value = entity_account
-
-        await use_case.execute(
-            EntityDisconnectRequest(entity_account_id=entity_account_id)
-        )
-
-        credentials_port.delete.assert_called_once_with(entity_account_id)
-        sessions_port.delete.assert_called_once_with(entity_account_id)
-        entity_account_port.soft_delete.assert_called_once_with(entity_account_id)
-
-    @pytest.mark.asyncio
     async def test_financial_institution_deletes_by_entity_id(self):
         use_case, credentials_port, sessions_port, entity_account_port, _, _, _ = (
             self._build_use_case()
         )
         entity_account_id = uuid4()
-        entity_account = self._make_entity_account(MY_INVESTOR.id, entity_account_id)
+        entity_account = self._make_entity_account(TRADE_REPUBLIC.id, entity_account_id)
         entity_account_port.get_by_id.return_value = entity_account
 
         await use_case.execute(
             EntityDisconnectRequest(entity_account_id=entity_account_id)
         )
 
-        credentials_port.delete_by_entity_id.assert_called_once_with(MY_INVESTOR.id)
-        sessions_port.delete_by_entity_id.assert_called_once_with(MY_INVESTOR.id)
+        credentials_port.delete_by_entity_id.assert_called_once_with(TRADE_REPUBLIC.id)
+        sessions_port.delete_by_entity_id.assert_called_once_with(TRADE_REPUBLIC.id)
         entity_account_port.soft_delete_by_entity_id.assert_called_once_with(
-            MY_INVESTOR.id
+            TRADE_REPUBLIC.id
         )
 
     @pytest.mark.asyncio
@@ -150,7 +133,7 @@ class TestDisconnectEntityExecute:
             historic_port,
         ) = self._build_use_case()
         entity_account_id = uuid4()
-        entity_account = self._make_entity_account(MY_INVESTOR.id, entity_account_id)
+        entity_account = self._make_entity_account(TRADE_REPUBLIC.id, entity_account_id)
         entity_account_port.get_by_id.return_value = entity_account
 
         await use_case.execute(

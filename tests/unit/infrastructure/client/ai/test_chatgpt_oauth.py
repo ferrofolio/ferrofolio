@@ -232,7 +232,7 @@ class TestStartAuthorization:
         assert error.value.code == IntegrationSetupErrorCode.UNKNOWN
 
     @pytest.mark.asyncio
-    async def test_defaults_to_the_desktop_deep_link(self):
+    async def test_defaults_to_the_app_deep_link(self):
         oauth = _oauth()
 
         _, params, _ = await _start(oauth, None)

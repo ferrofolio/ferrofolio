@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-FINANZE_DIR = Path(__file__).parents[2] / "finanze"
+FERROFOLIO_DIR = Path(__file__).parents[2] / "ferrofolio"
 TIMEOUT_SECONDS = 60
 
 SCRIPT = """
@@ -40,7 +40,7 @@ asyncio.run(main(int(sys.argv[1])))
 """
 
 
-# The in-process imports find finanze/ through pytest's pythonpath setting
+# The in-process imports find ferrofolio/ through pytest's pythonpath setting
 # (pyproject.toml), so the import path stays as it is for later tests.
 def _inherited_sockets(fd):
     from server import inherited_sockets
@@ -76,8 +76,8 @@ def test_serves_requests_on_an_inherited_socket():
         fd = listener.fileno()
         process = subprocess.Popen(
             [sys.executable, "-c", SCRIPT, str(fd)],
-            cwd=FINANZE_DIR,
-            env={**os.environ, "PYTHONPATH": str(FINANZE_DIR)},
+            cwd=FERROFOLIO_DIR,
+            env={**os.environ, "PYTHONPATH": str(FERROFOLIO_DIR)},
             pass_fds=[fd],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,

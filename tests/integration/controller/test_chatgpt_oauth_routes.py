@@ -2,7 +2,6 @@ import sqlite3
 import time
 from datetime import datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -27,7 +26,6 @@ from application.use_cases.get_external_integrations import (
 )
 from cryptography.hazmat.primitives.asymmetric import rsa
 from dateutil.tz import tzlocal
-from domain.data_init import DatasourceInitContext
 from domain.external_integration import ExternalIntegrationId
 from infrastructure.client.ai.chatgpt.chatgpt_client import ChatGPTClient
 from infrastructure.client.ai.chatgpt.chatgpt_oauth import (
@@ -75,7 +73,7 @@ WEB_COMPLETION = (
     "http://localhost:8080/?integration_oauth=CHATGPT"
     "#/entities?tab=providers&focus=CHATGPT"
 )
-MOBILE_CALLBACK = "http://127.0.0.1:53123/auth/callback"
+CLIENT_LOOPBACK_CALLBACK = "http://127.0.0.1:53123/auth/callback"
 REVOCATION_URL = "https://auth.openai.com/oauth/revoke"
 PLAN_SCOPES = (
     "chatgpt.tokens.use.direct email offline_access openid profile resource.invoke"
@@ -173,9 +171,7 @@ async def ctx(tmp_path):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
     repository = ExternalIntegrationRepository(client)
     host_identity = HostIdentityRepository(client)
 
@@ -294,7 +290,7 @@ async def test_migration_seeds_the_chatgpt_integration(ctx):
 
 
 @pytest.mark.asyncio
-async def test_desktop_sign_in_through_the_backend_callback(ctx):
+async def test_sign_in_through_the_backend_callback(ctx):
     authorization = await _start(ctx)
 
     assert authorization["client_id"] == "dynamic_agent_client"
@@ -368,10 +364,10 @@ async def test_unknown_callback_state_is_not_forwarded(ctx):
 
 
 @pytest.mark.asyncio
-async def test_mobile_sign_in_uses_the_app_listener(ctx):
-    authorization = await _start(ctx, MOBILE_CALLBACK)
+async def test_sign_in_through_a_client_loopback_listener(ctx):
+    authorization = await _start(ctx, CLIENT_LOOPBACK_CALLBACK)
 
-    assert authorization["redirect_uri"] == MOBILE_CALLBACK
+    assert authorization["redirect_uri"] == CLIENT_LOOPBACK_CALLBACK
     forwarded = await ctx.http.get(
         "/auth/callback", query_string={"state": authorization["state"]}
     )
@@ -386,7 +382,7 @@ async def test_mobile_sign_in_uses_the_app_listener(ctx):
     )
 
     assert response.status_code == 204
-    assert ctx.openai.token_forms[0]["redirect_uri"] == MOBILE_CALLBACK
+    assert ctx.openai.token_forms[0]["redirect_uri"] == CLIENT_LOOPBACK_CALLBACK
     assert (await _integration(ctx))["status"] == "ON"
 
 
@@ -443,7 +439,7 @@ async def test_reused_refresh_token_expires_and_sign_in_restores_it(ctx):
     expired = await ctx.repository.get_payload(CHATGPT, include_expired=True)
     assert expired["refresh_token"] == "refresh-1"
 
-    authorization = await _start(ctx, MOBILE_CALLBACK)
+    authorization = await _start(ctx, CLIENT_LOOPBACK_CALLBACK)
 
     assert authorization["client_id"] == ISSUED
     assert authorization["login_hint"] == "user@example.com"

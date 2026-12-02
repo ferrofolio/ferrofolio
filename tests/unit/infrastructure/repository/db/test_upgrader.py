@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from domain.data_init import DatasourceInitContext, MigrationAheadOfTime, MigrationError
+from domain.data_init import MigrationAheadOfTime, MigrationError
 from infrastructure.repository.db.client import DBClient
 from infrastructure.repository.db.upgrader import (
     DBVersionMigration,
@@ -22,11 +22,11 @@ class FakeMigration(DBVersionMigration):
     def name(self):
         return self._name
 
-    async def upgrade(self, cursor, context):
+    async def upgrade(self, cursor):
         self.applied = True
         self.applied_count += 1
         if self._callback:
-            await self._callback(cursor, context)
+            await self._callback(cursor)
 
 
 class FailingMigration(DBVersionMigration):
@@ -38,7 +38,7 @@ class FailingMigration(DBVersionMigration):
     def name(self):
         return self._name
 
-    async def upgrade(self, cursor, context):
+    async def upgrade(self, cursor):
         raise self._error
 
 
@@ -51,10 +51,6 @@ def db():
     conn.commit()
     yield DBClient(connection=conn), conn
     conn.close()
-
-
-def _make_context():
-    return DatasourceInitContext(config=None)
 
 
 async def _insert_migration_record(conn, version, name):
@@ -107,7 +103,7 @@ class TestUpgradeEmptyVersions:
     @pytest.mark.asyncio
     async def test_no_op_with_empty_list(self, db):
         db_client, _ = db
-        upgrader = DatabaseUpgrader(db_client, [], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [])
         await upgrader.upgrade()
 
 
@@ -118,7 +114,7 @@ class TestUpgradeAppliesAllMigrations:
         m0 = FakeMigration("create_users")
         m1 = FakeMigration("create_accounts")
         m2 = FakeMigration("add_indexes")
-        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2])
 
         await upgrader.upgrade()
 
@@ -146,7 +142,7 @@ class TestUpgradeNoOp:
 
         m0 = FakeMigration("first")
         m1 = FakeMigration("second")
-        upgrader = DatabaseUpgrader(db_client, [m0, m1], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1])
 
         await upgrader.upgrade()
 
@@ -160,7 +156,7 @@ class TestMigrationErrorOnFailure:
         db_client, _ = db
         m0 = FakeMigration("first")
         m1 = FailingMigration("second", RuntimeError("table already exists"))
-        upgrader = DatabaseUpgrader(db_client, [m0, m1], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1])
 
         with pytest.raises(MigrationError, match="second"):
             await upgrader.upgrade()
@@ -170,7 +166,7 @@ class TestMigrationErrorOnFailure:
         db_client, conn = db
         m0 = FakeMigration("first")
         m1 = FailingMigration("second", RuntimeError("boom"))
-        upgrader = DatabaseUpgrader(db_client, [m0, m1], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1])
 
         with pytest.raises(MigrationError):
             await upgrader.upgrade()
@@ -188,7 +184,7 @@ class TestDuplicateMigrationNameError:
         m1 = FakeMigration("same_name")
 
         with pytest.raises(DuplicateMigrationNameError, match="same_name"):
-            DatabaseUpgrader(db_client, [m0, m1], _make_context())
+            DatabaseUpgrader(db_client, [m0, m1])
 
 
 class TestMigrationErrorIsDiagnosable:
@@ -196,9 +192,7 @@ class TestMigrationErrorIsDiagnosable:
     async def test_message_names_migration_and_keeps_cause(self, db):
         db_client, _ = db
         cause = RuntimeError("no such column: foo")
-        upgrader = DatabaseUpgrader(
-            db_client, [FailingMigration("add_foo", cause)], _make_context()
-        )
+        upgrader = DatabaseUpgrader(db_client, [FailingMigration("add_foo", cause)])
 
         with pytest.raises(MigrationError) as excinfo:
             await upgrader.upgrade()
@@ -213,9 +207,7 @@ class TestMigrationErrorIsDiagnosable:
         db_client = _failing_client(
             conn, "INSERT INTO migrations", sqlite3.OperationalError("disk I/O error")
         )
-        upgrader = DatabaseUpgrader(
-            db_client, [FakeMigration("drops_table")], _make_context()
-        )
+        upgrader = DatabaseUpgrader(db_client, [FakeMigration("drops_table")])
 
         with pytest.raises(MigrationError) as excinfo:
             await upgrader.upgrade()
@@ -232,7 +224,7 @@ class TestMigrationErrorIsDiagnosable:
             "CREATE TABLE IF NOT EXISTS migrations",
             sqlite3.OperationalError("database is locked"),
         )
-        upgrader = DatabaseUpgrader(db_client, [FakeMigration("any")], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [FakeMigration("any")])
 
         with pytest.raises(MigrationError) as excinfo:
             await upgrader.upgrade()
@@ -249,9 +241,7 @@ class TestMigrationErrorIsDiagnosable:
         conn.commit()
         await _insert_migration_record(conn, 0, "from_the_future")
 
-        upgrader = DatabaseUpgrader(
-            db_client, [FakeMigration("known")], _make_context()
-        )
+        upgrader = DatabaseUpgrader(db_client, [FakeMigration("known")])
 
         with pytest.raises(MigrationAheadOfTime, match="from_the_future"):
             await upgrader.upgrade()
@@ -270,7 +260,7 @@ class TestUpgradeAppliesOnlyPendingMigrations:
         m0 = FakeMigration("first")
         m1 = FakeMigration("second")
         m2 = FakeMigration("third")
-        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2])
 
         await upgrader.upgrade()
 
@@ -294,7 +284,7 @@ class TestUpgradeAppliesOnlyPendingMigrations:
         m0 = FakeMigration("first")
         m1 = FakeMigration("second")
         m2 = FakeMigration("third")
-        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2])
 
         await upgrader.upgrade()
 
@@ -316,7 +306,7 @@ class TestOutOfOrderMigrations:
 
         m0 = FakeMigration("aaa")
         m1 = FakeMigration("bbb")
-        upgrader = DatabaseUpgrader(db_client, [m0, m1], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1])
 
         await upgrader.upgrade()
 
@@ -341,7 +331,7 @@ class TestOutOfOrderMigrations:
         m0 = FakeMigration("first")
         m1 = FakeMigration("second")
         m2 = FakeMigration("third")
-        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0, m1, m2])
 
         await upgrader.upgrade()
 
@@ -366,7 +356,7 @@ class TestMigrationAheadOfTime:
         await _insert_migration_record(conn, 0, "from_another_branch")
 
         m0 = FakeMigration("my_migration")
-        upgrader = DatabaseUpgrader(db_client, [m0], _make_context())
+        upgrader = DatabaseUpgrader(db_client, [m0])
 
         with pytest.raises(MigrationAheadOfTime, match="from_another_branch"):
             await upgrader.upgrade()

@@ -3,7 +3,6 @@ import os
 import sqlite3
 import sys
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 import pytest_asyncio
@@ -21,7 +20,6 @@ from domain.ai import (
     AIMessage,
     AIMessageRole,
 )
-from domain.data_init import DatasourceInitContext
 from domain.external_integration import ExternalIntegrationId
 from infrastructure.agent_runtime.runtime_pool import AgentRuntimePool
 from infrastructure.agent_runtime.runtime_sandbox import AgentRuntimeSandbox
@@ -124,9 +122,7 @@ async def ctx(tmp_path, monkeypatch):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
     repository = ExternalIntegrationRepository(client)
 
     pool = AgentRuntimePool()
@@ -135,7 +131,7 @@ async def ctx(tmp_path, monkeypatch):
         ClaudeModelDiscovery(),
         pool,
         AgentRuntimeSandbox(tmp_path / "agent_runtimes"),
-        client_app="finanze/test",
+        client_app="ferrofolio/test",
     )
     integrations = {CLAUDE: claude}
     get_uc = GetExternalIntegrationsImpl(repository, integrations)

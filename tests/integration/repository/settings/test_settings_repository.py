@@ -1,12 +1,10 @@
 import json
 import sqlite3
-from datetime import datetime, timedelta
-from unittest.mock import AsyncMock, MagicMock
+from datetime import datetime
 
 import pytest
 import pytest_asyncio
 
-from domain.data_init import DatasourceInitContext
 from domain.settings import (
     CURRENT_VERSION,
     GeneralConfig,
@@ -16,12 +14,11 @@ from domain.settings import (
 )
 from infrastructure.config.base_config import BASE_CONFIG
 from infrastructure.repository.db.client import DBClient
-from infrastructure.repository.db.versions.v0.v11.v0110_4_settings import (
-    V01104Settings,
-)
+from infrastructure.repository.db.upgrader import DatabaseUpgrader
+from infrastructure.repository.db.version_registry import versions
 from infrastructure.repository.settings.settings_mapper import settings_to_sections
 from infrastructure.repository.settings.settings_repository import SettingsRepository
-from tests.legacy_config_samples import (
+from tests.settings_samples import (
     assert_same_settings,
     custom_settings,
     default_settings,
@@ -36,21 +33,15 @@ SENTINEL_LAST_UPDATE = "2000-01-01T00:00:00+00:00"
 async def setup():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE sys_config (key TEXT PRIMARY KEY, value TEXT)")
+    db_client = DBClient(conn)
+    await DatabaseUpgrader(db_client, versions).upgrade()
     conn.execute(
-        "INSERT INTO sys_config (key, value) VALUES ('last_update', ?)",
+        "INSERT OR REPLACE INTO sys_config (key, value) VALUES ('last_update', ?)",
         (SENTINEL_LAST_UPDATE,),
     )
     conn.commit()
-    db_client = DBClient(conn)
-    async with db_client.tx(skip_last_update=True) as cursor:
-        await V01104Settings().upgrade(cursor, DatasourceInitContext(config=None))
-    legacy_source = MagicMock()
-    legacy_source.connect = AsyncMock()
-    legacy_source.disconnect = AsyncMock()
-    legacy_source.load = AsyncMock(return_value=None)
-    repository = SettingsRepository(db_client, legacy_source)
-    yield repository, conn, legacy_source
+    repository = SettingsRepository(db_client)
+    yield repository, conn
     conn.close()
 
 
@@ -88,7 +79,7 @@ class TestLoad:
 
     @pytest.mark.asyncio
     async def test_last_update_is_latest_row_timestamp(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         sections = settings_to_sections(custom_settings())
         _insert(conn, "general", json.dumps(sections["general"]), OLD_TS)
         _insert(
@@ -106,7 +97,7 @@ class TestLoad:
 
     @pytest.mark.asyncio
     async def test_invalid_json_row_falls_back_to_default(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         sections = settings_to_sections(custom_settings())
         _insert(conn, "general", "{not json", OLD_TS)
         _insert(conn, "assets", json.dumps(sections["assets"]), OLD_TS)
@@ -118,7 +109,7 @@ class TestLoad:
 
     @pytest.mark.asyncio
     async def test_invalid_section_row_falls_back_to_default(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         _insert(conn, "general", json.dumps({"editMode": "BOGUS"}), OLD_TS)
         _insert(conn, "data", json.dumps([1, 2]), OLD_TS)
 
@@ -128,18 +119,35 @@ class TestLoad:
 
     @pytest.mark.asyncio
     async def test_unknown_rows_are_ignored(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         _insert(conn, "future", json.dumps({"a": 1}), OLD_TS)
 
         settings = await repository.load()
 
         assert_same_settings(settings, default_settings())
 
+    @pytest.mark.asyncio
+    async def test_unknown_rows_and_fields_are_ignored(self, setup):
+        repository, conn = setup
+        _insert(conn, "bogus", json.dumps({"enabled": True}), OLD_TS)
+        _insert(
+            conn,
+            "importing",
+            json.dumps({"unknown": {"a": 1}, "ai": {"instructions": "Be brief"}}),
+            OLD_TS,
+        )
+
+        settings = await repository.load()
+
+        assert not hasattr(settings, "bogus")
+        assert settings.importing.ai.instructions == "Be brief"
+        assert not hasattr(settings.importing, "unknown")
+
 
 class TestLoadSections:
     @pytest.mark.asyncio
     async def test_returns_only_requested_sections(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         await repository.save(custom_settings())
 
         partial = await repository.load_sections(
@@ -170,7 +178,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_invalid_row_falls_back_to_default(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         _insert(conn, "general", "{not json", OLD_TS)
 
         partial = await repository.load_sections({SettingsSection.GENERAL})
@@ -179,7 +187,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_last_update_only_considers_requested_rows(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         sections = settings_to_sections(custom_settings())
         _insert(conn, "general", json.dumps(sections["general"]), OLD_TS)
         _insert(
@@ -202,7 +210,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_round_trip(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
 
         await repository.save(custom_settings())
         settings = await repository.load()
@@ -211,7 +219,6 @@ class TestLoadSections:
         assert set(_rows(conn)) == {
             "general",
             "data",
-            "export",
             "importing",
             "assets",
             "labeling",
@@ -220,7 +227,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_ignores_incoming_last_update(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         settings = custom_settings()
         settings.lastUpdate = OLD_TS
 
@@ -232,7 +239,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_only_changed_sections_are_written(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         await repository.save(default_settings())
         conn.execute("UPDATE settings SET updated_at = ?", (OLD_TS,))
         conn.commit()
@@ -246,7 +253,6 @@ class TestLoadSections:
         assert rows["general"][1] != OLD_TS
         assert {k for k, (_, ts) in rows.items() if ts == OLD_TS} == {
             "data",
-            "export",
             "importing",
             "assets",
             "labeling",
@@ -255,7 +261,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_marks_data_as_modified(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
 
         await repository.save(custom_settings())
 
@@ -263,7 +269,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_no_changes_is_a_noop(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         await repository.save(custom_settings())
         conn.execute("UPDATE settings SET updated_at = ?", (OLD_TS,))
         conn.execute(
@@ -279,7 +285,7 @@ class TestLoadSections:
 
     @pytest.mark.asyncio
     async def test_overwrites_invalid_stored_row(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         _insert(conn, "general", "{not json", OLD_TS)
 
         await repository.save(custom_settings())
@@ -290,7 +296,7 @@ class TestLoadSections:
 class TestSavePartial:
     @pytest.mark.asyncio
     async def test_only_provided_sections_are_written(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         await repository.save(custom_settings())
         conn.execute("UPDATE settings SET updated_at = ?", (OLD_TS,))
         conn.commit()
@@ -302,7 +308,6 @@ class TestSavePartial:
         assert {k for k, (_, ts) in rows.items() if ts == OLD_TS} == {
             "general",
             "data",
-            "export",
             "importing",
             "assets",
             "ai",
@@ -314,7 +319,7 @@ class TestSavePartial:
 
     @pytest.mark.asyncio
     async def test_creates_only_provided_rows_on_empty_table(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
 
         await repository.save(
             PartialSettings(general=GeneralConfig(defaultCurrency="USD"))
@@ -327,7 +332,7 @@ class TestSavePartial:
 
     @pytest.mark.asyncio
     async def test_unchanged_partial_is_a_noop(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         await repository.save(custom_settings())
         conn.execute("UPDATE settings SET updated_at = ?", (OLD_TS,))
         conn.execute(
@@ -338,7 +343,7 @@ class TestSavePartial:
 
         await repository.save(
             await repository.load_sections(
-                {SettingsSection.GENERAL, SettingsSection.EXPORT}
+                {SettingsSection.GENERAL, SettingsSection.IMPORTING}
             )
         )
 
@@ -347,7 +352,7 @@ class TestSavePartial:
 
     @pytest.mark.asyncio
     async def test_empty_partial_is_a_noop(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
 
         await repository.save(PartialSettings())
 
@@ -356,124 +361,10 @@ class TestSavePartial:
 
     @pytest.mark.asyncio
     async def test_default_section_resets_stored_values(self, setup):
-        repository, conn, _ = setup
+        repository, conn = setup
         await repository.save(labeling_settings())
 
         await repository.save(PartialSettings(labeling=LabelingConfig()))
 
         settings = await repository.load()
         assert settings.labeling == LabelingConfig()
-
-
-class TestApplyLegacy:
-    @pytest.mark.asyncio
-    async def test_empty_sections_are_not_applied(self, setup):
-        repository, conn, _ = setup
-
-        applied = await repository.apply_legacy({}, datetime.now().astimezone())
-
-        assert applied is False
-        assert _rows(conn) == {}
-
-    @pytest.mark.asyncio
-    async def test_applies_on_empty_table_with_legacy_timestamp(self, setup):
-        repository, conn, _ = setup
-        sections = settings_to_sections(labeling_settings())
-        last_update = datetime.fromisoformat("2026-03-01T10:00:00+01:00")
-
-        applied = await repository.apply_legacy(sections, last_update)
-
-        assert applied is True
-        rows = _rows(conn)
-        assert {k: v for k, (v, _) in rows.items()} == sections
-        assert {datetime.fromisoformat(ts) for _, ts in rows.values()} == {last_update}
-        assert_same_settings(await repository.load(), labeling_settings())
-
-    @pytest.mark.asyncio
-    async def test_applies_on_empty_table_without_timestamp(self, setup):
-        repository, conn, _ = setup
-        sections = settings_to_sections(labeling_settings())
-
-        before = datetime.now().astimezone()
-        applied = await repository.apply_legacy(sections, None)
-
-        assert applied is True
-        for _, ts in _rows(conn).values():
-            assert datetime.fromisoformat(ts) >= before
-
-    @pytest.mark.asyncio
-    async def test_newer_legacy_replaces_all_rows(self, setup):
-        repository, conn, _ = setup
-        await repository.save(custom_settings())
-        conn.execute("UPDATE settings SET updated_at = ?", (OLD_TS,))
-        conn.commit()
-        sections = settings_to_sections(labeling_settings())
-        del sections["export"]
-
-        applied = await repository.apply_legacy(sections, datetime.now().astimezone())
-
-        assert applied is True
-        assert "export" not in _rows(conn)
-        assert_same_settings(await repository.load(), labeling_settings())
-
-    @pytest.mark.parametrize("delta", [timedelta(0), timedelta(seconds=-1)])
-    @pytest.mark.asyncio
-    async def test_older_or_equal_legacy_is_skipped(self, setup, delta):
-        repository, conn, _ = setup
-        await repository.save(custom_settings())
-        current = max(datetime.fromisoformat(ts) for _, ts in _rows(conn).values())
-
-        applied = await repository.apply_legacy(
-            settings_to_sections(labeling_settings()), current + delta
-        )
-
-        assert applied is False
-        assert_same_settings(await repository.load(), custom_settings())
-
-    @pytest.mark.asyncio
-    async def test_legacy_without_timestamp_is_skipped_when_rows_exist(self, setup):
-        repository, *_ = setup
-        await repository.save(custom_settings())
-
-        applied = await repository.apply_legacy(
-            settings_to_sections(labeling_settings()), None
-        )
-
-        assert applied is False
-        assert_same_settings(await repository.load(), custom_settings())
-
-    @pytest.mark.asyncio
-    async def test_is_idempotent(self, setup):
-        repository, *_ = setup
-        sections = settings_to_sections(labeling_settings())
-        last_update = datetime.fromisoformat("2026-03-01T10:00:00+01:00")
-
-        assert await repository.apply_legacy(sections, last_update) is True
-        assert await repository.apply_legacy(sections, last_update) is False
-
-
-class TestLegacySource:
-    @pytest.mark.asyncio
-    async def test_connect_and_disconnect_delegate(self, setup):
-        repository, _, legacy_source = setup
-        user = MagicMock()
-
-        await repository.connect(user)
-        await repository.disconnect()
-
-        legacy_source.connect.assert_awaited_once_with(user)
-        legacy_source.disconnect.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_load_legacy_returns_source_data(self, setup):
-        repository, _, legacy_source = setup
-        legacy_source.load.return_value = {"general": {}}
-
-        assert await repository.load_legacy() == {"general": {}}
-
-    @pytest.mark.asyncio
-    async def test_load_legacy_swallows_errors(self, setup):
-        repository, _, legacy_source = setup
-        legacy_source.load.side_effect = RuntimeError("boom")
-
-        assert await repository.load_legacy() is None

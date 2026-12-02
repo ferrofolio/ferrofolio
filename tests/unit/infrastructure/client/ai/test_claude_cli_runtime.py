@@ -110,7 +110,7 @@ async def ctx(tmp_path, monkeypatch):
     dirs = await AgentRuntimeSandbox(tmp_path / "sandbox").create_instance(
         "claude_agent"
     )
-    runtime = ClaudeCliRuntime(str(script), dirs, "finanze/test")
+    runtime = ClaudeCliRuntime(str(script), dirs, "ferrofolio/test")
 
     def set_scenario(lines, **extra):
         scenario.write_text(json.dumps({"lines": lines, **extra}))
@@ -208,7 +208,7 @@ async def test_structured_completion_runs_with_the_user_login_only(ctx):
     assert env["HOME"] == "/Users/me"
     assert env["CLAUDE_CONFIG_DIR"] == "/Users/me/.claude-work"
     assert env["CLAUDE_CODE_TMPDIR"] == str(ctx.dirs.root / "tmp")
-    assert env["CLAUDE_AGENT_SDK_CLIENT_APP"] == "finanze/test"
+    assert env["CLAUDE_AGENT_SDK_CLIENT_APP"] == "ferrofolio/test"
     assert env["CLAUDE_CODE_SKIP_PROMPT_HISTORY"] == "1"
     assert env["CLAUDE_CODE_STARTUP_FAILURE_RESULTS"] == "1"
     assert env["MAX_STRUCTURED_OUTPUT_RETRIES"] == "3"
@@ -372,7 +372,7 @@ async def test_oversized_output_line_fails(ctx, monkeypatch):
 @pytest.mark.asyncio
 async def test_missing_executable_fails_to_start(ctx):
     runtime = ClaudeCliRuntime(
-        str(ctx.dirs.root / "missing" / "claude"), ctx.dirs, "finanze/test"
+        str(ctx.dirs.root / "missing" / "claude"), ctx.dirs, "ferrofolio/test"
     )
 
     with pytest.raises(ClaudeAgentError) as error:

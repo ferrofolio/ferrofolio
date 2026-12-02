@@ -1,6 +1,5 @@
 import sqlite3
 from pathlib import Path
-from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import httpx
@@ -23,7 +22,6 @@ from application.use_cases.get_external_integrations import (
 from application.use_cases.get_local_models import GetLocalModelsImpl
 from application.use_cases.import_local_model import ImportLocalModelImpl
 from application.use_cases.list_hugging_face_quants import ListHuggingFaceQuantsImpl
-from domain.data_init import DatasourceInitContext
 from domain.external_integration import ExternalIntegrationId
 from infrastructure.client.ai.ai_model_presets import AI_MODEL_PRESETS
 from infrastructure.client.http.http_response import HttpResponse
@@ -235,7 +233,7 @@ class Ctx:
 
 @pytest.fixture
 def executable(tmp_path) -> Path:
-    path = tmp_path / "bin" / "finanze-llama-server"
+    path = tmp_path / "bin" / "ferrofolio-llama-server"
     path.parent.mkdir()
     path.write_text("#!/bin/sh\n")
     path.chmod(0o755)
@@ -252,9 +250,7 @@ async def ctx(tmp_path, executable, monkeypatch):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
     integrations = ExternalIntegrationRepository(client)
 
     models_dir = tmp_path / "models"

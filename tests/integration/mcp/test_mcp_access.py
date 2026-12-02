@@ -116,7 +116,7 @@ class TestMcpAccess:
         assert enabled["token"] == token
 
     @pytest.mark.asyncio
-    async def test_locked_finanze_returns_unavailable(self, mcp_env):
+    async def test_locked_ferrofolio_returns_unavailable(self, mcp_env):
         token = (await mcp_env.configure(enabled=True, read_only=True))["token"]
 
         await mcp_env.db_manager.lock()
@@ -137,7 +137,6 @@ class TestMcpAccess:
             description = tools[name].description
             assert "MANUAL" in description
             assert "REAL" in description
-            assert "SHEETS" in description
 
 
 class TestMcpCategories:

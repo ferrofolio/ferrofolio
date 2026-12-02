@@ -86,7 +86,7 @@ def killed(monkeypatch):
 
 @pytest.fixture
 def executable(tmp_path) -> Path:
-    path = tmp_path / "bin" / "finanze-llama-server"
+    path = tmp_path / "bin" / "ferrofolio-llama-server"
     path.parent.mkdir()
     path.write_text("#!/bin/sh\n")
     path.chmod(0o755)
@@ -290,7 +290,7 @@ class TestStaleCleanup:
         models_dir.mkdir()
         (models_dir / PID_FILE).write_text("999")
         monkeypatch.setattr(
-            llama_router_process, "_process_name", lambda pid: "finanze-llama-server"
+            llama_router_process, "_process_name", lambda pid: "ferrofolio-llama-server"
         )
         process = _process(None, tmp_path)
 
@@ -377,17 +377,19 @@ class TestWatchdog:
 def test_matches_executable_names(monkeypatch):
     monkeypatch.setattr(llama_router_process, "IS_WINDOWS", False)
     monkeypatch.setattr(llama_router_process.sys, "platform", "darwin")
-    executable = Path("/app/finanze-llama-server")
-    assert llama_router_process._matches_executable("finanze-llama-server", executable)
+    executable = Path("/app/ferrofolio-llama-server")
+    assert llama_router_process._matches_executable(
+        "ferrofolio-llama-server", executable
+    )
     assert not llama_router_process._matches_executable("bash", executable)
     assert not llama_router_process._matches_executable(None, executable)
 
     monkeypatch.setattr(llama_router_process.sys, "platform", "linux")
-    assert llama_router_process._matches_executable("finanze-llama-s", executable)
+    assert llama_router_process._matches_executable("ferrofolio-llam", executable)
 
     monkeypatch.setattr(llama_router_process, "IS_WINDOWS", True)
     assert llama_router_process._matches_executable(
-        "FINANZE-LLAMA-SERVER.EXE", Path("C:/app/finanze-llama-server.exe")
+        "FERROFOLIO-LLAMA-SERVER.EXE", Path("C:/app/ferrofolio-llama-server.exe")
     )
 
 

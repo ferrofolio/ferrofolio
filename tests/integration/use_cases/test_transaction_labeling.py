@@ -18,7 +18,6 @@ from application.use_cases.relabel_transactions import RelabelTransactionsImpl
 from application.use_cases.update_transaction_labels import (
     UpdateTransactionLabelsImpl,
 )
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Entity, EntityOrigin, EntityType
 from domain.external_integration import ExternalIntegrationId
@@ -184,9 +183,7 @@ async def env():
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
     environment = _Env(connection, client)
     await environment.entity_repo.insert(environment.entity)
     await environment.entity_repo.insert(environment.broker)

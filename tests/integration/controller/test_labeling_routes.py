@@ -39,7 +39,6 @@ from domain.auto_contributions import (
     ContributionTargetType,
     PeriodicContribution,
 )
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Entity, EntityOrigin, EntityType
 from domain.fetch_record import DataSource
@@ -163,9 +162,7 @@ async def ctx(tmp_path):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
 
     tx_repo = TransactionSQLRepository(client)
     tx_label_repo = TransactionLabelRepository(client)

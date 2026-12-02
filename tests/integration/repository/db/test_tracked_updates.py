@@ -5,11 +5,9 @@ import pytest
 import pytest_asyncio
 from dateutil.tz import tzlocal
 
-from domain.data_init import DatasourceInitContext
 from infrastructure.repository.db.client import DBClient
-from infrastructure.repository.db.versions.v0.v09.v090_2_tracked_updates import (
-    V0902TrackedUpdates,
-)
+from infrastructure.repository.db.upgrader import DatabaseUpgrader
+from infrastructure.repository.db.version_registry import versions
 from infrastructure.repository.tracked_updates.tracked_updates_repository import (
     TrackedUpdatesRepository,
 )
@@ -19,11 +17,8 @@ from infrastructure.repository.tracked_updates.tracked_updates_repository import
 async def setup():
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
-    conn.execute("CREATE TABLE sys_config (key TEXT PRIMARY KEY, value TEXT)")
     db_client = DBClient(conn)
-    migration = V0902TrackedUpdates()
-    async with db_client.tx() as cursor:
-        await migration.upgrade(cursor, DatasourceInitContext(config=None))
+    await DatabaseUpgrader(db_client, versions).upgrade()
     yield db_client, conn
     conn.close()
 

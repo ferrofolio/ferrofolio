@@ -3,7 +3,7 @@ import json
 import sqlite3
 from datetime import datetime
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,8 +15,6 @@ from werkzeug.datastructures import FileStorage
 
 from application.use_cases.get_transactions import GetTransactionsImpl
 from application.use_cases.import_file import ImportFileImpl
-from application.use_cases.import_sheets import ImportSheetsImpl
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Entity, EntityOrigin, EntityType, Feature
 from domain.export import FileFormat
@@ -25,12 +23,7 @@ from domain.global_position import ProductType
 from domain.settings import (
     AssetConfig,
     CryptoAssetConfig,
-    ImportConfig,
-    ImportTransactionsSheetConfig,
     Settings,
-    SheetsGlobalConfig,
-    SheetsImportConfig,
-    TemplateConfig,
 )
 from domain.template import Template, TemplatedField
 from domain.template_type import TemplateType
@@ -44,7 +37,6 @@ from domain.transactions import (
 from infrastructure.controller.config import quart
 from infrastructure.controller.exception_handler import register_exception_handlers
 from infrastructure.controller.routes.import_file import import_file_route
-from infrastructure.controller.routes.import_sheets import import_sheets
 from infrastructure.controller.routes.transactions import transactions
 from infrastructure.labeling.transaction_labeler_adapter import (
     TransactionLabelerAdapter,
@@ -79,7 +71,6 @@ from infrastructure.templating.templated_data_parser import TemplateDataParser
 RESOURCES = Path(__file__).resolve().parents[2] / "resources" / "import"
 
 IMPORT_URL = "/api/v1/import/file"
-SHEETS_URL = "/api/v1/import/sheets"
 TXS_URL = "/api/v1/transactions?limit=100"
 
 ACCOUNT_HEADERS = [
@@ -122,13 +113,11 @@ def _csv(*rows):
 
 
 class _Ctx:
-    def __init__(self, http, tx_repo, entity_repo, template_repo, sheets_port):
+    def __init__(self, http, tx_repo, entity_repo, template_repo):
         self.http = http
         self.tx_repo = tx_repo
         self.entity_repo = entity_repo
         self.template_repo = template_repo
-        self.sheets_port = sheets_port
-        self.sheets_config = None
 
     async def template(self, product, headers, fields=None):
         template = Template(
@@ -198,9 +187,7 @@ async def ctx(tmp_path):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
 
     tx_repo = TransactionRepository(client=client)
     entity_repo = EntityRepository(client=client)
@@ -251,25 +238,6 @@ async def ctx(tmp_path):
         transaction_labeler=labeler,
     )
 
-    sheets_port = AsyncMock()
-    integration_port = AsyncMock()
-    integration_port.get_payload = AsyncMock(return_value={"token": "x"})
-    sheets_config_port = AsyncMock()
-    import_sheets_uc = ImportSheetsImpl(
-        position_repo,
-        tx_repo,
-        sheets_port,
-        entity_repo,
-        integration_port,
-        sheets_config_port,
-        virtual_repo,
-        template_repo,
-        parser,
-        handler,
-        tx_label_repo,
-        labeler,
-    )
-
     enabled_entities = AsyncMock()
     enabled_entities.get_disabled_entities = AsyncMock(return_value=[])
     get_transactions_uc = GetTransactionsImpl(tx_repo, enabled_entities)
@@ -283,40 +251,12 @@ async def ctx(tmp_path):
     async def import_file_handler():
         return await import_file_route(import_file_uc)
 
-    @app.route(SHEETS_URL, methods=["POST"])
-    async def import_sheets_handler():
-        return await import_sheets(import_sheets_uc)
-
     @app.route("/api/v1/transactions", methods=["GET"])
     async def transactions_handler():
         return await transactions(get_transactions_uc)
 
-    context = _Ctx(app.test_client(), tx_repo, entity_repo, template_repo, sheets_port)
+    context = _Ctx(app.test_client(), tx_repo, entity_repo, template_repo)
 
-    def configure_sheets(template, entity):
-        sheets_config_port.load_sections = AsyncMock(
-            return_value=MagicMock(
-                importing=ImportConfig(
-                    sheets=SheetsImportConfig(
-                        globals=SheetsGlobalConfig(
-                            spreadsheetId="spreadsheet",
-                            datetimeFormat="%Y-%m-%dT%H:%M:%S",
-                        ),
-                        transactions=[
-                            ImportTransactionsSheetConfig(
-                                range="Movements",
-                                template=TemplateConfig(
-                                    id=str(template.id), params={"entity": entity}
-                                ),
-                                data=ProductType.ACCOUNT.value,
-                            )
-                        ],
-                    )
-                )
-            )
-        )
-
-    context.configure_sheets = configure_sheets
     yield context
     connection.close()
 
@@ -723,66 +663,6 @@ class TestInvestmentFileImport:
         assert sorted(tx["product_type"] for tx in await ctx.txs()) == [
             "ACCOUNT",
             "FUND_PORTFOLIO",
-        ]
-
-
-class TestSheetsTransactionsImport:
-    @pytest.mark.asyncio
-    async def test_uses_entity_param_and_reimports_without_duplicates(self, ctx):
-        bank = await ctx.entity("Sheets Bank")
-        template = await ctx.template(ProductType.ACCOUNT, ACCOUNT_HEADERS)
-        ctx.configure_sheets(template, "Sheets Bank")
-        ctx.sheets_port.read = AsyncMock(
-            return_value=[
-                ACCOUNT_HEADERS,
-                ["s1", "Salary", "2500", "EUR", "", "2025-03-01T09:00:00", "", "", ""],
-                ["s2", "Rent", "-900", "EUR", "", "2025-03-02T09:00:00", "", "", ""],
-            ]
-        )
-
-        first = await ctx.http.post(SHEETS_URL)
-        second = await ctx.http.post(SHEETS_URL)
-
-        for response in (first, second):
-            assert response.status_code == 200
-            assert "errors" not in await response.get_json()
-        stored = _by_ref(await ctx.txs())
-        assert set(stored) == {"s1", "s2"}
-        assert {tx["entity"]["id"] for tx in stored.values()} == {str(bank.id)}
-        assert {tx["source"] for tx in stored.values()} == {"SHEETS"}
-        assert stored["s2"]["type"] == "OUTFLOW"
-
-    @pytest.mark.asyncio
-    async def test_skips_rows_already_imported_from_file(self, ctx):
-        await ctx.entity("Sheets Bank")
-        template = await ctx.template(ProductType.ACCOUNT, ACCOUNT_HEADERS)
-        await ctx.import_file(
-            template,
-            ProductType.ACCOUNT,
-            _csv(
-                ACCOUNT_HEADERS,
-                ["s1", "Salary", "2500", "EUR", "", "2025-03-01T09:00:00", "", "", ""],
-            ),
-            entity="Sheets Bank",
-        )
-        ctx.configure_sheets(template, "Sheets Bank")
-        ctx.sheets_port.read = AsyncMock(
-            return_value=[
-                ACCOUNT_HEADERS,
-                ["s1", "Salary", "2500", "EUR", "", "2025-03-01T09:00:00", "", "", ""],
-                ["s2", "Rent", "-900", "EUR", "", "2025-03-02T09:00:00", "", "", ""],
-            ]
-        )
-
-        response = await ctx.http.post(SHEETS_URL)
-
-        payload = await response.get_json()
-        assert _error_types(payload) == ["DUPLICATED"]
-        assert payload["errors"][0]["entry"] == "Movements"
-        stored = await ctx.txs()
-        assert sorted((tx["ref"], tx["source"]) for tx in stored) == [
-            ("s1", "MANUAL"),
-            ("s2", "SHEETS"),
         ]
 
 

@@ -2,7 +2,7 @@ import asyncio
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, fields
 from typing import Optional
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import httpx2
 import pytest_asyncio
@@ -14,7 +14,6 @@ from application.ports.entity_port import EntityPort
 from application.ports.exchange_rate_storage import ExchangeRateStorage
 from application.ports.file_storage_port import FileStoragePort
 from application.ports.position_port import PositionPort
-from application.ports.sheets_initiator import SheetsInitiator
 from application.use_cases.authorize_mcp_access import AuthorizeMcpAccessImpl
 from application.use_cases.calculate_loan import CalculateLoanImpl
 from application.use_cases.create_label import CreateLabelImpl
@@ -37,7 +36,6 @@ from application.use_cases.update_periodic_flow import UpdatePeriodicFlowImpl
 from application.use_cases.update_real_estate import UpdateRealEstateImpl
 from domain.user_login import LoginRequest
 from infrastructure.calculations.loan_calculator import LoanCalculator
-from infrastructure.config.file_legacy_config_source import FileLegacyConfigSource
 from infrastructure.controller.config import quart
 from infrastructure.controller.routes.get_mcp_config import get_mcp_config
 from infrastructure.controller.routes.regenerate_mcp_token import (
@@ -69,7 +67,7 @@ from infrastructure.repository.real_estate.real_estate_repository import (
 from infrastructure.repository.settings.settings_repository import SettingsRepository
 from infrastructure.user_files.user_data_manager import UserDataManager
 
-BASE_URL = "http://finanze.test"
+BASE_URL = "http://ferrofolio.test"
 USERNAME = "mcpuser"
 PASSWORD = "securePass123"
 
@@ -120,14 +118,11 @@ async def mcp_env(tmp_path):
     db_client = DBClient()
     db_manager = DBManager(db_client)
     data_manager = UserDataManager(str(tmp_path))
-    config_loader = SettingsRepository(db_client, FileLegacyConfigSource())
+    config_loader = SettingsRepository(db_client)
 
-    await RegisterUserImpl(
-        db_manager,
-        data_manager,
-        config_loader,
-        MagicMock(spec=SheetsInitiator),
-    ).execute(LoginRequest(USERNAME, PASSWORD))
+    await RegisterUserImpl(db_manager, data_manager).execute(
+        LoginRequest(USERNAME, PASSWORD)
+    )
 
     mcp_config_repo = McpConfigRepository(db_client)
     label_repo = LabelRepository(client=db_client)

@@ -443,7 +443,7 @@ class TestMcpTools:
         mcp_env.ucs.fetch_financial_data.execute.return_value = FetchResult(
             FetchResultCode.CODE_REQUESTED,
             details={"message": "SMS sent", "processId": "p-1", "secret": "x"},
-            confirmation_type=LoginConfirmationType.CHALLENGE,
+            confirmation_type=LoginConfirmationType.AUTHENTICATOR,
         )
 
         result = await tools.ok("fetch_entity_data", account_id=str(uuid4()))

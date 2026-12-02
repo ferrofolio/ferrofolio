@@ -39,30 +39,17 @@ def _create_mocks(unlocked=False, users=None, existing_user=None):
     data_manager.set_last_user = AsyncMock()
     data_manager.update_user = AsyncMock()
 
-    config_port = MagicMock()
-    config_port.connect = AsyncMock()
-
-    sheets_initiator = MagicMock()
-    sheets_initiator.connect = MagicMock()
-
-    return source_initiator, data_manager, config_port, sheets_initiator
+    return source_initiator, data_manager
 
 
 class TestRegisterUserRejection:
     @pytest.mark.asyncio
     async def test_raises_when_source_initiator_is_unlocked(self):
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=True)
+        source_initiator, data_manager = _create_mocks(unlocked=True)
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         with pytest.raises(ValueError, match="Cannot register users while logged in"):
@@ -72,18 +59,13 @@ class TestRegisterUserRejection:
     async def test_raises_when_user_exists_and_multi_user_not_set(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
         existing_user = _make_user("existing")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[existing_user])
+        source_initiator, data_manager = _create_mocks(
+            unlocked=False, users=[existing_user]
+        )
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         with pytest.raises(ValueError, match="only one user is supported"):
@@ -93,18 +75,13 @@ class TestRegisterUserRejection:
     async def test_raises_when_user_exists_and_multi_user_is_zero(self, monkeypatch):
         monkeypatch.setenv("MULTI_USER", "0")
         existing_user = _make_user("existing")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[existing_user])
+        source_initiator, data_manager = _create_mocks(
+            unlocked=False, users=[existing_user]
+        )
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         with pytest.raises(ValueError, match="only one user is supported"):
@@ -115,18 +92,11 @@ class TestRegisterUserSuccess:
     @pytest.mark.asyncio
     async def test_registers_user_with_no_existing_users(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[])
+        source_initiator, data_manager = _create_mocks(unlocked=False, users=[])
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", password="secret12"))
@@ -137,34 +107,22 @@ class TestRegisterUserSuccess:
         data_manager.set_last_user.assert_called_once()
         assert data_manager.set_last_user.call_args[0][0].username == "alice"
 
-        config_port.connect.assert_called_once()
-        assert config_port.connect.call_args[0][0].username == "alice"
-
-        sheets_initiator.connect.assert_called_once()
-        assert sheets_initiator.connect.call_args[0][0].username == "alice"
-
         source_initiator.initialize.assert_called_once()
         params = source_initiator.initialize.call_args[0][0]
         assert params.user.username == "alice"
         assert params.password == "secret12"
-        assert params.context.config is config_port
 
     @pytest.mark.asyncio
     async def test_allows_registration_when_multi_user_enabled(self, monkeypatch):
         monkeypatch.setenv("MULTI_USER", "1")
         existing_user = _make_user("existing")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[existing_user])
+        source_initiator, data_manager = _create_mocks(
+            unlocked=False, users=[existing_user]
+        )
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="bob", password="pass1234"))
@@ -174,25 +132,16 @@ class TestRegisterUserCallOrder:
     @pytest.mark.asyncio
     async def test_calls_ports_in_correct_order(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[])
+        source_initiator, data_manager = _create_mocks(unlocked=False, users=[])
 
         manager = MagicMock()
         manager.attach_mock(data_manager.create_user, "data_manager_create_user")
         manager.attach_mock(data_manager.set_last_user, "data_manager_set_last_user")
-        manager.attach_mock(config_port.connect, "config_port_connect")
-        manager.attach_mock(sheets_initiator.connect, "sheets_initiator_connect")
         manager.attach_mock(source_initiator.initialize, "source_initiator_initialize")
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", password="secret12"))
@@ -201,8 +150,6 @@ class TestRegisterUserCallOrder:
         assert call_names == [
             "data_manager_create_user",
             "data_manager_set_last_user",
-            "config_port_connect",
-            "sheets_initiator_connect",
             "source_initiator_initialize",
         ]
 
@@ -211,18 +158,11 @@ class TestGuestRegistration:
     @pytest.mark.asyncio
     async def test_guest_registers_without_password(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[])
+        source_initiator, data_manager = _create_mocks(unlocked=False, users=[])
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", guest=True))
@@ -235,18 +175,11 @@ class TestGuestRegistration:
     @pytest.mark.asyncio
     async def test_guest_skips_source_initialization(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[])
+        source_initiator, data_manager = _create_mocks(unlocked=False, users=[])
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", guest=True))
@@ -254,46 +187,32 @@ class TestGuestRegistration:
         source_initiator.initialize.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_guest_connects_config_and_sheets(self, monkeypatch):
+    async def test_guest_becomes_last_user(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, users=[])
+        source_initiator, data_manager = _create_mocks(unlocked=False, users=[])
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", guest=True))
 
-        config_port.connect.assert_called_once()
-        sheets_initiator.connect.assert_called_once()
+        data_manager.set_last_user.assert_called_once()
+        source_initiator.set_user.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_re_register_existing_guest_reuses_user(self, monkeypatch):
         monkeypatch.delenv("MULTI_USER", raising=False)
         existing_guest = _make_user("alice")
         existing_guest.guest = True
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(
+        source_initiator, data_manager = _create_mocks(
             unlocked=False, users=[existing_guest], existing_user=existing_guest
         )
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", guest=True))
@@ -306,20 +225,13 @@ class TestGuestRegistration:
         monkeypatch.delenv("MULTI_USER", raising=False)
         existing_guest = _make_user("alice")
         existing_guest.guest = True
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(
+        source_initiator, data_manager = _create_mocks(
             unlocked=False, users=[existing_guest], existing_user=existing_guest
         )
 
         use_case = RegisterUserImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", password="secret12"))

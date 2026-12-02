@@ -26,13 +26,11 @@ def _build_use_case(unlocked: bool = False, user: User = None):
     source_initiator.change_password = AsyncMock()
     data_manager = AsyncMock()
     data_manager.get_user.return_value = user
-    config_port = AsyncMock()
     use_case = ChangeUserPasswordImpl(
         source_initiator=source_initiator,
         data_manager=data_manager,
-        config_port=config_port,
     )
-    return use_case, source_initiator, data_manager, config_port
+    return use_case, source_initiator, data_manager
 
 
 class TestChangePasswordRaisesWhenLoggedIn:
@@ -66,7 +64,7 @@ class TestChangePasswordRaisesOnSamePassword:
 class TestChangePasswordRaisesWhenUserNotFound:
     @pytest.mark.asyncio
     async def test_raises_user_not_found_when_user_does_not_exist(self):
-        use_case, _, _, config_port = _build_use_case(unlocked=False, user=None)
+        use_case, source_initiator, _ = _build_use_case(unlocked=False, user=None)
         request = ChangePasswordRequest(
             username="nonexistent",
             old_password="oldpass!1",
@@ -75,16 +73,14 @@ class TestChangePasswordRaisesWhenUserNotFound:
 
         with pytest.raises(UserNotFound):
             await use_case.execute(request)
-        config_port.connect.assert_not_called()
+        source_initiator.change_password.assert_not_called()
 
 
 class TestChangePasswordSuccess:
     @pytest.mark.asyncio
     async def test_calls_change_password_with_correct_params(self):
         user = _make_user("testuser")
-        use_case, source_initiator, _, config_port = _build_use_case(
-            unlocked=False, user=user
-        )
+        use_case, source_initiator, _ = _build_use_case(unlocked=False, user=user)
         request = ChangePasswordRequest(
             username="testuser",
             old_password="oldpass!1",
@@ -100,16 +96,11 @@ class TestChangePasswordSuccess:
         assert params.user is user
         assert params.password == "oldpass!1"
         assert new_password == "newpass!1"
-        assert params.context.config is config_port
-        config_port.connect.assert_awaited_once_with(user)
-        config_port.disconnect.assert_awaited_once()
 
     @pytest.mark.asyncio
-    async def test_disconnects_config_when_change_password_fails(self):
+    async def test_propagates_change_password_failure(self):
         user = _make_user("testuser")
-        use_case, source_initiator, _, config_port = _build_use_case(
-            unlocked=False, user=user
-        )
+        use_case, source_initiator, _ = _build_use_case(unlocked=False, user=user)
         source_initiator.change_password.side_effect = RuntimeError("boom")
         request = ChangePasswordRequest(
             username="testuser",
@@ -117,8 +108,7 @@ class TestChangePasswordSuccess:
             new_password="newpass!1",
         )
 
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="boom"):
             await use_case.execute(request)
 
-        config_port.connect.assert_awaited_once_with(user)
-        config_port.disconnect.assert_awaited_once()
+        source_initiator.change_password.assert_called_once()

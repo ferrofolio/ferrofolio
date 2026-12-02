@@ -367,12 +367,12 @@ class TestCompute:
                 [_holding("ACCOUNT", "5000")],
             ),
             _snapshot(
-                "SHEETS",
+                "MANUAL",
                 date(2025, 9, 11),
                 [_holding("LOAN", "148500"), _holding("LOAN", "12718")],
             ),
             _snapshot(
-                "SHEETS",
+                "MANUAL",
                 date(2025, 11, 19),
                 [_holding("LOAN", "12718")],
             ),

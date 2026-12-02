@@ -244,9 +244,6 @@ async def test_derivatives_bucket_by_underlying_and_aliases_stablecoins():
                         currency="BNFCR",
                     ),
                 ),
-                ProductType.MARKET_FORECAST: _entries(
-                    SimpleNamespace(market_value=_d(20), currency="PUSD")
-                ),
             }
         )
     ]
@@ -257,7 +254,6 @@ async def test_derivatives_bucket_by_underlying_and_aliases_stablecoins():
     assert result.breakdown == {
         "STOCK_ETF": _d(100),
         "CRYPTO": _d(25),
-        "MARKET_FORECAST": _d(10),
     }
 
 

@@ -7,7 +7,6 @@ import pytest_asyncio
 
 from application.ports.feature_flag_port import FeatureFlagPort
 from application.ports.server_details_port import ServerDetailsPort
-from application.ports.sheets_initiator import SheetsInitiator
 from application.use_cases.authorize_api_access import AuthorizeApiAccessImpl
 from application.use_cases.get_settings import GetSettingsImpl
 from application.use_cases.get_status import GetStatusImpl
@@ -21,7 +20,6 @@ from infrastructure.api_session import in_memory_api_session_store
 from infrastructure.api_session.in_memory_api_session_store import (
     InMemoryApiSessionStore,
 )
-from infrastructure.config.file_legacy_config_source import FileLegacyConfigSource
 from infrastructure.controller.api_session_guard import register_api_session_guard
 from infrastructure.controller.config import quart
 from infrastructure.controller.routes.get_settings import get_settings
@@ -47,8 +45,7 @@ async def env(tmp_path):
     db_client = DBClient()
     db_manager = DBManager(db_client)
     data_manager = UserDataManager(str(tmp_path))
-    settings_repository = SettingsRepository(db_client, FileLegacyConfigSource())
-    sheets_initiator = MagicMock(spec=SheetsInitiator)
+    settings_repository = SettingsRepository(db_client)
 
     server_details_port = MagicMock(spec=ServerDetailsPort)
     server_details_port.get_backend_details = AsyncMock(
@@ -62,15 +59,10 @@ async def env(tmp_path):
     api_session_port = InMemoryApiSessionStore(
         remember_ttl=timedelta(days=REMEMBER_DAYS)
     )
-    common = (db_manager, data_manager, settings_repository, sheets_initiator)
+    common = (db_manager, data_manager)
     register_user_uc = RegisterUserImpl(*common, api_session_port=api_session_port)
     user_login_uc = UserLoginImpl(*common, api_session_port=api_session_port)
-    user_logout_uc = UserLogoutImpl(
-        db_manager,
-        settings_repository,
-        sheets_initiator,
-        api_session_port=api_session_port,
-    )
+    user_logout_uc = UserLogoutImpl(db_manager, api_session_port=api_session_port)
     get_status_uc = GetStatusImpl(
         db_manager,
         data_manager,
@@ -112,8 +104,8 @@ async def env(tmp_path):
     async def ping_route():
         return {"ok": True}, 200
 
-    @app.route("/oauth/callback", methods=["GET"])
-    async def oauth_callback_route():
+    @app.route("/auth/callback", methods=["GET"])
+    async def auth_callback_route():
         return "", 200
 
     yield SimpleNamespace(
@@ -248,7 +240,9 @@ class TestUnauthenticatedClient:
         await _signup(http)
 
         assert (await other_http.get("/static/logo.png")).status_code == 200
-        assert (await other_http.get("/oauth/callback")).status_code == 200
+        assert (await other_http.get("/auth/callback")).status_code == 200
+        # The callback of the removed upstream sign-in is no public path any more.
+        assert (await other_http.get("/oauth/callback")).status_code == 401
         # Not routed in this test app: 404 shows that the guard let it through.
         callback = await other_http.get("/api/v1/entities/external/callback")
         assert callback.status_code == 404

@@ -156,12 +156,6 @@ _SCHEMA = """
         currency CHAR(3),
         market_value TEXT
     );
-    CREATE TABLE market_forecast_positions (
-        id CHAR(36) PRIMARY KEY,
-        global_position_id CHAR(36),
-        currency CHAR(3),
-        market_value TEXT
-    );
     CREATE TABLE card_positions (
         id CHAR(36) PRIMARY KEY,
         global_position_id CHAR(36),

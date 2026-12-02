@@ -22,7 +22,7 @@ from domain.global_position import (
     GlobalPosition,
     ProductType,
 )
-from domain.native_entities import INDEXA_CAPITAL
+from domain.native_entities import TRADE_REPUBLIC
 from domain.settings import AccountAssetConfig, AccountExclusion
 from domain.transactions import (
     AccountTx,
@@ -55,7 +55,7 @@ def _tx(ref, iban=None, linked_tx=None):
         currency="EUR",
         type=TxType.INFLOW,
         date="2026-11-08T10:00:00+01:00",
-        entity=INDEXA_CAPITAL,
+        entity=TRADE_REPUBLIC,
         source=DataSource.REAL,
         product_type=ProductType.ACCOUNT,
         fees=Dezimal(0),
@@ -128,7 +128,7 @@ def test_position_cascade_uses_physical_links_not_isins():
     )
     position = GlobalPosition(
         id=uuid4(),
-        entity=INDEXA_CAPITAL,
+        entity=TRADE_REPUBLIC,
         products={
             ProductType.ACCOUNT: Accounts([excluded, included, unidentified]),
             ProductType.CARD: Cards([excluded_card, included_card]),
@@ -154,7 +154,7 @@ def test_embedded_portfolio_account_and_empty_snapshot():
     portfolio = FundPortfolio(id=uuid4(), account=account)
     position = GlobalPosition(
         id=uuid4(),
-        entity=INDEXA_CAPITAL,
+        entity=TRADE_REPUBLIC,
         products={
             ProductType.ACCOUNT: Accounts([account]),
             ProductType.FUND: FundInvestments([_fund(portfolio)]),
@@ -179,7 +179,7 @@ def test_transactions_only_cascade_via_explicit_refs():
         currency="EUR",
         type=TxType.BUY,
         date=cash.date,
-        entity=INDEXA_CAPITAL,
+        entity=TRADE_REPUBLIC,
         source=DataSource.REAL,
         product_type=ProductType.STOCK_ETF,
     )
@@ -192,7 +192,7 @@ def test_transactions_only_cascade_via_explicit_refs():
         currency="EUR",
         type=TxType.FEE,
         date=cash.date,
-        entity=INDEXA_CAPITAL,
+        entity=TRADE_REPUBLIC,
         source=DataSource.REAL,
         product_type=ProductType.FUND_PORTFOLIO,
         portfolio_name="Portfolio",
@@ -216,8 +216,8 @@ def test_transaction_refs_are_scoped_by_entity():
     other.entity = Entity(
         id=uuid4(),
         name="Other",
-        type=INDEXA_CAPITAL.type,
-        origin=INDEXA_CAPITAL.origin,
+        type=TRADE_REPUBLIC.type,
+        origin=TRADE_REPUBLIC.origin,
         natural_id=None,
         icon_url=None,
     )
@@ -240,7 +240,7 @@ def test_investment_link_to_excluded_cash_is_not_inferred_for_other_entities():
         currency="EUR",
         type=TxType.BUY,
         date=cash.date,
-        entity=INDEXA_CAPITAL,
+        entity=TRADE_REPUBLIC,
         source=DataSource.REAL,
         product_type=ProductType.STOCK_ETF,
         linked_tx=cash.ref,
@@ -249,8 +249,8 @@ def test_investment_link_to_excluded_cash_is_not_inferred_for_other_entities():
     other.entity = Entity(
         id=uuid4(),
         name="Other",
-        type=INDEXA_CAPITAL.type,
-        origin=INDEXA_CAPITAL.origin,
+        type=TRADE_REPUBLIC.type,
+        origin=TRADE_REPUBLIC.origin,
         natural_id=None,
         icon_url=None,
     )

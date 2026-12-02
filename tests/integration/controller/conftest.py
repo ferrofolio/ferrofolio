@@ -93,11 +93,9 @@ from infrastructure.controller.exception_handler import register_exception_handl
 from infrastructure.repository.db.client import DBClient
 from infrastructure.repository.db.manager import DBManager
 from infrastructure.user_files.user_data_manager import UserDataManager
-from infrastructure.config.file_legacy_config_source import FileLegacyConfigSource
 from infrastructure.config.base_config import BASE_CONFIG
 from infrastructure.repository.settings.settings_repository import SettingsRepository
 
-from application.ports.sheets_initiator import SheetsInitiator
 from application.ports.server_details_port import ServerDetailsPort
 from application.ports.feature_flag_port import FeatureFlagPort
 from application.ports.credentials_port import CredentialsPort
@@ -191,9 +189,7 @@ async def app(tmp_path):
     db_client = DBClient()
     db_manager = DBManager(db_client)
     data_manager = UserDataManager(str(tmp_path))
-    config_loader = SettingsRepository(db_client, FileLegacyConfigSource())
-
-    sheets_initiator = MagicMock(spec=SheetsInitiator)
+    config_loader = SettingsRepository(db_client)
 
     server_details_port = MagicMock(spec=ServerDetailsPort)
     server_details_port.get_backend_details = AsyncMock(
@@ -275,14 +271,10 @@ async def app(tmp_path):
     tracked_updates_port = AsyncMock(spec=TrackedUpdatesPort)
     tracked_updates_port.get_last_executed.return_value = None
 
-    register_user_uc = RegisterUserImpl(
-        db_manager, data_manager, config_loader, sheets_initiator
-    )
-    user_login_uc = UserLoginImpl(
-        db_manager, data_manager, config_loader, sheets_initiator
-    )
-    user_logout_uc = UserLogoutImpl(db_manager, config_loader, sheets_initiator)
-    change_password_uc = ChangeUserPasswordImpl(db_manager, data_manager, config_loader)
+    register_user_uc = RegisterUserImpl(db_manager, data_manager)
+    user_login_uc = UserLoginImpl(db_manager, data_manager)
+    user_logout_uc = UserLogoutImpl(db_manager)
+    change_password_uc = ChangeUserPasswordImpl(db_manager, data_manager)
     get_status_uc = GetStatusImpl(
         db_manager, data_manager, server_details_port, feature_flag_port
     )

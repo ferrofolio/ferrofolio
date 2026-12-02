@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-FINANZE_DIR = Path(__file__).parents[2] / "finanze"
+FERROFOLIO_DIR = Path(__file__).parents[2] / "ferrofolio"
 CLEANUP_MARKER = "cleanup done"
 STARTUP_TIMEOUT_SECONDS = 60
 SHUTDOWN_TIMEOUT_SECONDS = 30
@@ -65,8 +65,8 @@ def test_sigterm_runs_cleanup_after_serve():
     port = _free_port()
     process = subprocess.Popen(
         [sys.executable, "-c", SCRIPT, str(port)],
-        cwd=FINANZE_DIR,
-        env={**os.environ, "PYTHONPATH": str(FINANZE_DIR)},
+        cwd=FERROFOLIO_DIR,
+        env={**os.environ, "PYTHONPATH": str(FERROFOLIO_DIR)},
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,

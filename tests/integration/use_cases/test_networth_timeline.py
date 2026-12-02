@@ -39,7 +39,6 @@ _SCHEMA = """
         market_value TEXT, type VARCHAR(32), amount TEXT, unit VARCHAR(32)
     );
     CREATE TABLE derivative_positions (id CHAR(36) PRIMARY KEY, global_position_id CHAR(36), currency CHAR(3), market_value TEXT);
-    CREATE TABLE market_forecast_positions (id CHAR(36) PRIMARY KEY, global_position_id CHAR(36), currency CHAR(3), market_value TEXT);
     CREATE TABLE card_positions (id CHAR(36) PRIMARY KEY, global_position_id CHAR(36), currency CHAR(3), used TEXT, type VARCHAR(32));
     CREATE TABLE loan_positions (
         id CHAR(36) PRIMARY KEY, global_position_id CHAR(36), currency CHAR(3),
@@ -101,11 +100,11 @@ def _insert(conn, table, gp_id, value_col, value, currency="EUR", **extra):
     )
 
 
-def _insert_sheets_import(conn, import_id, gp_id, day, entity_id):
+def _insert_manual_import(conn, import_id, gp_id, day, entity_id):
     conn.execute(
         "INSERT INTO virtual_data_imports "
         "(id, import_id, global_position_id, source, date, feature, entity_id) "
-        "VALUES (?, ?, ?, 'SHEETS', ?, 'POSITION', ?)",
+        "VALUES (?, ?, ?, 'MANUAL', ?, 'POSITION', ?)",
         (str(uuid4()), str(import_id), gp_id, f"{day}T12:00:00", str(entity_id)),
     )
 
@@ -126,7 +125,7 @@ def _insert_position_import(conn, import_id, gp_id, day, entity_id, source):
     )
 
 
-def _insert_empty_import(conn, import_id, day, source="SHEETS"):
+def _insert_empty_import(conn, import_id, day, source="MANUAL"):
     conn.execute(
         "INSERT INTO virtual_data_imports "
         "(id, import_id, global_position_id, source, date, feature, entity_id) "
@@ -288,13 +287,13 @@ class TestNetworthTimelineRepositoryIntegration:
         assert "CRYPTO" not in by_day["2025-01-01"].breakdown
 
     @pytest.mark.asyncio
-    async def test_polygon_pusd_cash_is_counted(self, setup):
+    async def test_mixed_case_currency_is_counted(self, setup):
         repository, conn = setup
         entity = uuid4()
         gp = _insert_gp(conn, entity, "2025-01-01")
         _insert(conn, "account_positions", gp, "total", "1000")
-        # Polymarket stores its Polygon cash with the token symbol as written by
-        # the client ("pUSD"), while the rate matrix is keyed in upper case.
+        # A currency can be stored with a token symbol as written by its source
+        # ("pUSD"), while the rate matrix is keyed in upper case.
         _insert(conn, "account_positions", gp, "total", "200", currency="pUSD")
         conn.commit()
 
@@ -477,7 +476,7 @@ class TestNetworthTimelineRepositoryIntegration:
 
         # First Sheets import declares two loans.
         gp_a = _insert_gp(
-            conn, entity, "2025-09-11", source="SHEETS", account_id=account_a
+            conn, entity, "2025-09-11", source="MANUAL", account_id=account_a
         )
         _insert(
             conn,
@@ -488,9 +487,9 @@ class TestNetworthTimelineRepositoryIntegration:
             hash="hashA",
             creation="2025-08-26",
         )
-        _insert_sheets_import(conn, import1, gp_a, "2025-09-11", entity)
+        _insert_manual_import(conn, import1, gp_a, "2025-09-11", entity)
         gp_b1 = _insert_gp(
-            conn, entity, "2025-09-11", source="SHEETS", account_id=account_b
+            conn, entity, "2025-09-11", source="MANUAL", account_id=account_b
         )
         _insert(
             conn,
@@ -501,11 +500,11 @@ class TestNetworthTimelineRepositoryIntegration:
             hash="hashB",
             creation="2025-06-23",
         )
-        _insert_sheets_import(conn, import1, gp_b1, "2025-09-11", entity)
+        _insert_manual_import(conn, import1, gp_b1, "2025-09-11", entity)
 
         # Second Sheets import drops the 148500 loan, keeps only the 12718 one.
         gp_b2 = _insert_gp(
-            conn, entity, "2025-11-19", source="SHEETS", account_id=account_b
+            conn, entity, "2025-11-19", source="MANUAL", account_id=account_b
         )
         _insert(
             conn,
@@ -516,7 +515,7 @@ class TestNetworthTimelineRepositoryIntegration:
             hash="hashB",
             creation="2025-06-23",
         )
-        _insert_sheets_import(conn, import2, gp_b2, "2025-11-19", entity)
+        _insert_manual_import(conn, import2, gp_b2, "2025-11-19", entity)
         conn.commit()
 
         result = await _use_case(repository).execute(NetworthTimelineQuery())
@@ -539,7 +538,7 @@ class TestNetworthTimelineRepositoryIntegration:
         import2 = uuid4()
         account = uuid4()
 
-        gp = _insert_gp(conn, entity, "2025-09-11", source="SHEETS", account_id=account)
+        gp = _insert_gp(conn, entity, "2025-09-11", source="MANUAL", account_id=account)
         _insert(
             conn,
             "real_estate_cf_positions",
@@ -548,7 +547,7 @@ class TestNetworthTimelineRepositoryIntegration:
             "100",
             pending_amount="100",
         )
-        _insert_sheets_import(conn, import1, gp, "2025-09-11", entity)
+        _insert_manual_import(conn, import1, gp, "2025-09-11", entity)
 
         # Later empty import: the investment is gone from the sheet.
         _insert_empty_import(conn, import2, "2025-11-19")

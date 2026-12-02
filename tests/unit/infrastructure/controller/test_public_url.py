@@ -16,7 +16,7 @@ async def _base_url(headers, scheme="http"):
 
 @pytest.mark.asyncio
 async def test_uses_forwarded_host_and_proto(monkeypatch):
-    monkeypatch.delenv("FINANZE_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("FERROFOLIO_PUBLIC_URL", raising=False)
     url = await _base_url(
         {
             "Host": "internal:7592",
@@ -29,14 +29,14 @@ async def test_uses_forwarded_host_and_proto(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_keeps_https_of_a_direct_request(monkeypatch):
-    monkeypatch.delenv("FINANZE_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("FERROFOLIO_PUBLIC_URL", raising=False)
     url = await _base_url({"Host": "finance.example.com"}, scheme="https")
     assert url == "https://finance.example.com"
 
 
 @pytest.mark.asyncio
 async def test_rejects_other_schemes_from_the_request(monkeypatch):
-    monkeypatch.delenv("FINANZE_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("FERROFOLIO_PUBLIC_URL", raising=False)
     url = await _base_url(
         {"Host": "finance.example.com", "X-Forwarded-Proto": "javascript"},
         scheme="javascript",
@@ -46,7 +46,7 @@ async def test_rejects_other_schemes_from_the_request(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_rejects_other_schemes_of_a_direct_request(monkeypatch):
-    monkeypatch.delenv("FINANZE_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("FERROFOLIO_PUBLIC_URL", raising=False)
     url = await _base_url({"Host": "finance.example.com"}, scheme="javascript")
     assert url == "http://finance.example.com"
 
@@ -55,7 +55,7 @@ async def test_rejects_other_schemes_of_a_direct_request(monkeypatch):
 async def test_falls_back_to_the_direct_scheme_for_an_invalid_forwarded_one(
     monkeypatch,
 ):
-    monkeypatch.delenv("FINANZE_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("FERROFOLIO_PUBLIC_URL", raising=False)
     url = await _base_url(
         {"Host": "finance.example.com", "X-Forwarded-Proto": "javascript"},
         scheme="https",

@@ -5,12 +5,10 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 
-from domain.data_init import DatasourceInitContext
 from domain.fetch_pointer import FetchPointer
 from infrastructure.repository.db.client import DBClient
-from infrastructure.repository.db.versions.v0.v10.v0101_0_fetch_pointers import (
-    V01010FetchPointers,
-)
+from infrastructure.repository.db.upgrader import DatabaseUpgrader
+from infrastructure.repository.db.version_registry import versions
 from infrastructure.repository.fetch.fetch_pointers_repository import (
     FetchPointersRepository,
 )
@@ -21,29 +19,8 @@ async def setup():
     connection = sqlite3.connect(":memory:")
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
-    connection.execute(
-        """
-        CREATE TABLE sys_config (key TEXT PRIMARY KEY, value TEXT)
-        """
-    )
-    connection.execute(
-        """
-        CREATE TABLE entities (id CHAR(36) PRIMARY KEY)
-        """
-    )
-    connection.execute(
-        """
-        CREATE TABLE entity_accounts (
-            id CHAR(36) PRIMARY KEY,
-            entity_id CHAR(36) NOT NULL REFERENCES entities(id),
-            created_at TIMESTAMP NOT NULL,
-            deleted_at TIMESTAMP
-        )
-        """
-    )
     client = DBClient(connection)
-    async with client.tx() as cursor:
-        await V01010FetchPointers().upgrade(cursor, DatasourceInitContext(config=None))
+    await DatabaseUpgrader(client, versions).upgrade()
     yield client, connection
     connection.close()
 
@@ -56,7 +33,8 @@ async def test_fetch_pointers_are_account_scoped_and_upserted(setup):
     first_account_id = uuid4()
     second_account_id = uuid4()
     connection.executemany(
-        "INSERT INTO entities (id) VALUES (?)",
+        "INSERT INTO entities (id, name, type, origin) "
+        "VALUES (?, 'Bank', 'FINANCIAL_INSTITUTION', 'MANUAL')",
         [(str(entity_id),)],
     )
     connection.executemany(

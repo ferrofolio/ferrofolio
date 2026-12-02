@@ -105,10 +105,14 @@ async def test_get_instrument_info_returns_none(client):
 
 
 @pytest.mark.asyncio
-async def test_lazy_load_from_pickle():
+async def test_lazy_load_from_json():
+    rows = [
+        [entry["isin"], entry["ticker"], entry["name"], entry["currency"]]
+        for entry in SAMPLE_DATA.values()
+    ]
     with patch(
-        "infrastructure.client.instrument.local_etf_client.pickle.load",
-        return_value=SAMPLE_DATA,
+        "infrastructure.client.instrument.local_etf_client.json.load",
+        return_value=rows,
     ) as mock_load:
         with patch(
             "builtins.open",
@@ -118,8 +122,19 @@ async def test_lazy_load_from_pickle():
             request = InstrumentDataRequest(type=InstrumentType.ETF, isin="DE000")
             results = await client.search(request)
             assert len(results) == 1
+            assert results[0].symbol == "ISPA"
             mock_open.assert_called_once()
             mock_load.assert_called_once()
 
             await client.search(request)
             assert mock_load.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_the_shared_list_loads():
+    """The list both backends read (crates/infra-market/data/etfs.json)."""
+    client = LocalEtfClient()
+    request = InstrumentDataRequest(type=InstrumentType.ETF, isin="IE00B4L5Y983")
+    results = await client.search(request)
+    assert [result.symbol for result in results] == ["EUNL"]
+    assert len(client._data) > 4000

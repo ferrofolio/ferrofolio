@@ -38,7 +38,6 @@ def _build_settings(
                 "entities": [],
             },
         },
-        "export": {},
         "importing": {},
         "assets": {
             "crypto": {
@@ -257,7 +256,7 @@ class TestSettingsLifecycle:
         assert body["general"]["defaultCurrency"] == "JPY"
 
 
-ALL_SECTIONS = {"general", "data", "export", "importing", "assets", "labeling", "ai"}
+ALL_SECTIONS = {"general", "data", "importing", "assets", "labeling", "ai"}
 
 LABELING = {
     "external": {

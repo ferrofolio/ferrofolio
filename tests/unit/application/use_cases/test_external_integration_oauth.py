@@ -22,11 +22,11 @@ from domain.external_integration import (
     ExternalIntegrationId,
 )
 
-SHEETS = ExternalIntegrationId.GOOGLE_SHEETS
+OAUTH = ExternalIntegrationId.CHATGPT
 PAYLOAD = {"client_id": "client-id", "client_secret": "client-secret"}
 COMPLETED_PAYLOAD = {**PAYLOAD, "refresh_token": "refresh"}
 LINK = "https://accounts.example/authorize"
-COMPLETION_URL = "http://localhost:8080/?integration_oauth=GOOGLE_SHEETS"
+COMPLETION_URL = "http://localhost:8080/?integration_oauth=CHATGPT"
 
 
 class FakeOAuthIntegration(OAuthConnectableIntegration):
@@ -59,7 +59,7 @@ class FakeIntegration(ConnectableIntegration):
 
 def _complete_request(**kwargs):
     return CompleteExternalIntegrationConnectionRequest(
-        SHEETS, kwargs.pop("state", "state"), **kwargs
+        OAUTH, kwargs.pop("state", "state"), **kwargs
     )
 
 
@@ -69,8 +69,8 @@ class TestConnectOAuthIntegration:
         port = AsyncMock()
         integration = FakeOAuthIntegration()
         result = await ConnectExternalIntegrationImpl(
-            port, {SHEETS: integration}
-        ).execute(ConnectedExternalIntegrationRequest(SHEETS, PAYLOAD, COMPLETION_URL))
+            port, {OAUTH: integration}
+        ).execute(ConnectedExternalIntegrationRequest(OAUTH, PAYLOAD, COMPLETION_URL))
 
         assert result.link == LINK
         assert integration.started == [(PAYLOAD, COMPLETION_URL)]
@@ -79,11 +79,9 @@ class TestConnectOAuthIntegration:
     @pytest.mark.asyncio
     async def test_passes_the_redirect_host_to_the_integration(self):
         integration = FakeOAuthIntegration()
-        await ConnectExternalIntegrationImpl(
-            AsyncMock(), {SHEETS: integration}
-        ).execute(
+        await ConnectExternalIntegrationImpl(AsyncMock(), {OAUTH: integration}).execute(
             ConnectedExternalIntegrationRequest(
-                SHEETS,
+                OAUTH,
                 PAYLOAD,
                 COMPLETION_URL,
                 redirect_host="https://finance.example.com",
@@ -99,8 +97,8 @@ class TestConnectOAuthIntegration:
             IntegrationSetupError(IntegrationSetupErrorCode.INVALID_CREDENTIALS)
         )
         with pytest.raises(IntegrationSetupError) as error:
-            await ConnectExternalIntegrationImpl(port, {SHEETS: integration}).execute(
-                ConnectedExternalIntegrationRequest(SHEETS, PAYLOAD)
+            await ConnectExternalIntegrationImpl(port, {OAUTH: integration}).execute(
+                ConnectedExternalIntegrationRequest(OAUTH, PAYLOAD)
             )
         assert error.value.code == IntegrationSetupErrorCode.INVALID_CREDENTIALS
         port.activate.assert_not_called()
@@ -110,8 +108,8 @@ class TestConnectOAuthIntegration:
         port = AsyncMock()
         integration = FakeOAuthIntegration(RuntimeError("boom"))
         with pytest.raises(IntegrationSetupError) as error:
-            await ConnectExternalIntegrationImpl(port, {SHEETS: integration}).execute(
-                ConnectedExternalIntegrationRequest(SHEETS, PAYLOAD)
+            await ConnectExternalIntegrationImpl(port, {OAUTH: integration}).execute(
+                ConnectedExternalIntegrationRequest(OAUTH, PAYLOAD)
             )
         assert error.value.code == IntegrationSetupErrorCode.UNKNOWN
 
@@ -120,12 +118,12 @@ class TestConnectOAuthIntegration:
         port = AsyncMock()
         integration = FakeIntegration()
         result = await ConnectExternalIntegrationImpl(
-            port, {SHEETS: integration}
-        ).execute(ConnectedExternalIntegrationRequest(SHEETS, PAYLOAD, COMPLETION_URL))
+            port, {OAUTH: integration}
+        ).execute(ConnectedExternalIntegrationRequest(OAUTH, PAYLOAD, COMPLETION_URL))
 
         assert result.link is None
         assert integration.payloads == [PAYLOAD]
-        port.activate.assert_awaited_once_with(SHEETS, PAYLOAD)
+        port.activate.assert_awaited_once_with(OAUTH, PAYLOAD)
 
 
 class TestCompleteExternalIntegrationConnection:
@@ -136,11 +134,11 @@ class TestCompleteExternalIntegrationConnection:
         request = _complete_request(code="code")
 
         await CompleteExternalIntegrationConnectionImpl(
-            port, {SHEETS: integration}
+            port, {OAUTH: integration}
         ).execute(request)
 
         assert integration.completed == [request]
-        port.activate.assert_awaited_once_with(SHEETS, COMPLETED_PAYLOAD)
+        port.activate.assert_awaited_once_with(OAUTH, COMPLETED_PAYLOAD)
 
     @pytest.mark.asyncio
     async def test_unregistered_integration_is_not_found(self):
@@ -154,7 +152,7 @@ class TestCompleteExternalIntegrationConnection:
         port = AsyncMock()
         with pytest.raises(IntegrationNotFound):
             await CompleteExternalIntegrationConnectionImpl(
-                port, {SHEETS: FakeIntegration()}
+                port, {OAUTH: FakeIntegration()}
             ).execute(_complete_request(code="code"))
         port.activate.assert_not_called()
 
@@ -166,7 +164,7 @@ class TestCompleteExternalIntegrationConnection:
         )
         with pytest.raises(IntegrationSetupError) as error:
             await CompleteExternalIntegrationConnectionImpl(
-                port, {SHEETS: integration}
+                port, {OAUTH: integration}
             ).execute(_complete_request(error="access_denied"))
         assert error.value.code == IntegrationSetupErrorCode.AUTHORIZATION_DENIED
         port.activate.assert_not_called()
@@ -177,7 +175,7 @@ class TestCompleteExternalIntegrationConnection:
         integration = FakeOAuthIntegration(RuntimeError("boom"))
         with pytest.raises(IntegrationSetupError) as error:
             await CompleteExternalIntegrationConnectionImpl(
-                port, {SHEETS: integration}
+                port, {OAUTH: integration}
             ).execute(_complete_request(code="code"))
         assert error.value.code == IntegrationSetupErrorCode.UNKNOWN
         port.activate.assert_not_called()

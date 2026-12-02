@@ -10,7 +10,6 @@ from dateutil.tz import tzlocal
 from application.ports.external_entity_fetcher import ExternalEntityFetcher
 from application.ports.external_integration_port import ExternalIntegrationPort
 from application.use_cases.delete_external_entity import DeleteExternalEntityImpl
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Entity, EntityOrigin, EntityType, Feature
 from domain.external_entity import (
@@ -93,9 +92,7 @@ async def db():
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     client = DBClient(connection)
-    await DatabaseUpgrader(
-        client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(client, versions).upgrade()
     yield client
     connection.close()
 

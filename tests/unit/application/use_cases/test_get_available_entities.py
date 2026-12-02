@@ -5,28 +5,12 @@ from uuid import uuid4
 import pytest
 from application.use_cases.get_available_entities import GetAvailableEntitiesImpl
 from domain.available_sources import FinancialEntityStatus
-from domain.entity import Entity, EntityOrigin, EntityType, Feature, TransactionKind
+from domain.entity import Entity, EntityOrigin, EntityType, TransactionKind
 from domain.entity_account import EntityAccount
 from domain.external_entity import ExternalEntity, ExternalEntityStatus
 from domain.external_integration import ExternalIntegrationId
-from domain.fetch_record import FetchRecord
-from domain.native_entities import (
-    B100,
-    CAJAMAR,
-    DEGIRO,
-    F24,
-    IBKR,
-    ING,
-    MY_INVESTOR,
-    POLYMARKET,
-    SEGO,
-    TRADE_REPUBLIC,
-    TRADING212,
-    UNICAJA,
-    URBANITAE,
-)
+from domain.native_entities import BINANCE, TRADE_REPUBLIC
 from domain.native_entity import FinancialEntityCredentialsEntry
-from domain.virtual_data import VirtualDataImport, VirtualDataSource
 
 
 def _build_use_case(
@@ -156,12 +140,8 @@ async def test_external_entity_not_fetchable_when_provider_not_bundled():
     assert result.entities[0].fetchable is False
 
 
-RETIRED = [B100, MY_INVESTOR, SEGO, URBANITAE]
-NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
-
-
-def _build_retired(entity, **kwargs):
-    kwargs.setdefault("entity_fetchers", {ING: MagicMock()})
+def _build_native(entity, **kwargs):
+    kwargs.setdefault("entity_fetchers", {BINANCE: MagicMock()})
     return _build_use_case(
         entity=entity,
         external_entity=None,
@@ -172,86 +152,28 @@ def _build_retired(entity, **kwargs):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("entity", RETIRED)
-async def test_retired_entity_without_data_is_hidden(entity):
-    result = await _build_retired(entity).execute()
+async def test_native_entity_without_a_fetcher_is_listed_as_not_fetchable():
+    result = await _build_native(TRADE_REPUBLIC).execute()
 
-    assert result.entities == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("entity", RETIRED)
-async def test_retired_entity_with_fetched_data_stays_listed(entity):
-    record = FetchRecord(entity_id=entity.id, feature=Feature.POSITION, date=NOW)
-
-    result = await _build_retired(entity, last_fetch_records=[record]).execute()
-
-    assert [e.id for e in result.entities] == [entity.id]
-    assert result.entities[0].name == entity.name
+    assert [e.id for e in result.entities] == [TRADE_REPUBLIC.id]
     assert result.entities[0].fetchable is False
 
 
 @pytest.mark.asyncio
-async def test_retired_entity_with_credentials_stays_listed():
-    entry = FinancialEntityCredentialsEntry(
-        entity_id=URBANITAE.id, entity_account_id=uuid4()
-    )
-
-    result = await _build_retired(URBANITAE, logged_entities=[entry]).execute()
-
-    assert [e.id for e in result.entities] == [URBANITAE.id]
-
-
-@pytest.mark.asyncio
-async def test_retired_entity_with_imported_data_stays_listed():
-    virtual_import = VirtualDataImport(
-        import_id=uuid4(),
-        global_position_id=None,
-        source=VirtualDataSource.SHEETS,
-        date=NOW,
-        feature=Feature.TRANSACTIONS,
-        entity_id=SEGO.id,
-    )
-
-    result = await _build_retired(SEGO, virtual_imports=[virtual_import]).execute()
-
-    assert [e.id for e in result.entities] == [SEGO.id]
-
-
-@pytest.mark.asyncio
-async def test_retired_entity_with_a_fetcher_is_listed():
-    # E2E test mode registers mock fetchers for these entities
-    result = await _build_retired(
-        URBANITAE, entity_fetchers={URBANITAE: MagicMock()}
+async def test_native_entity_with_a_fetcher_is_listed_as_fetchable():
+    result = await _build_native(
+        TRADE_REPUBLIC, entity_fetchers={TRADE_REPUBLIC: MagicMock()}
     ).execute()
 
-    assert [e.id for e in result.entities] == [URBANITAE.id]
+    assert [e.id for e in result.entities] == [TRADE_REPUBLIC.id]
     assert result.entities[0].fetchable is True
-
-
-@pytest.mark.asyncio
-async def test_other_entity_without_a_fetcher_stays_listed():
-    # e.g. connectors missing from the mobile build
-    result = await _build_retired(DEGIRO).execute()
-
-    assert [e.id for e in result.entities] == [DEGIRO.id]
-    assert result.entities[0].fetchable is False
 
 
 @pytest.mark.parametrize(
     ("entity", "expected_transaction_kinds"),
     [
-        (ING, [TransactionKind.ACCOUNT, TransactionKind.INVESTMENT]),
-        (MY_INVESTOR, [TransactionKind.ACCOUNT, TransactionKind.INVESTMENT]),
         (TRADE_REPUBLIC, [TransactionKind.ACCOUNT, TransactionKind.INVESTMENT]),
-        (F24, [TransactionKind.ACCOUNT, TransactionKind.INVESTMENT]),
-        (UNICAJA, [TransactionKind.ACCOUNT]),
-        (CAJAMAR, [TransactionKind.ACCOUNT]),
-        (B100, [TransactionKind.ACCOUNT]),
-        (DEGIRO, [TransactionKind.INVESTMENT]),
-        (IBKR, [TransactionKind.INVESTMENT]),
-        (TRADING212, [TransactionKind.INVESTMENT]),
-        (POLYMARKET, [TransactionKind.INVESTMENT]),
+        (BINANCE, [TransactionKind.INVESTMENT]),
     ],
 )
 @pytest.mark.asyncio
@@ -288,26 +210,26 @@ async def test_external_entity_transaction_kinds_are_account_only():
 
 
 @pytest.mark.asyncio
-async def test_market_forecast_account_is_serialized_with_status_and_name():
+async def test_exchange_account_is_serialized_with_status_and_name():
     account_id = uuid4()
     account = EntityAccount(
         id=account_id,
-        entity_id=POLYMARKET.id,
+        entity_id=BINANCE.id,
         created_at=datetime.now(timezone.utc),
         name="Main",
     )
     credential_entry = FinancialEntityCredentialsEntry(
-        entity_id=POLYMARKET.id,
+        entity_id=BINANCE.id,
         entity_account_id=account_id,
     )
     use_case = _build_use_case(
-        entity=POLYMARKET,
+        entity=BINANCE,
         external_entity=None,
         enabled_provider_payloads={},
         external_entity_fetchers={},
         logged_entities=[credential_entry],
         accounts=[account],
-        entity_fetchers={POLYMARKET: MagicMock()},
+        entity_fetchers={BINANCE: MagicMock()},
     )
 
     result = await use_case.execute()

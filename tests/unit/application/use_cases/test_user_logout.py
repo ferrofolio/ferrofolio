@@ -5,51 +5,13 @@ from application.use_cases.user_logout import UserLogoutImpl
 
 
 class TestUserLogoutExecute:
-    def _build_use_case(self):
-        config_port = AsyncMock()
-        sheets_initiator = MagicMock()
-        source_initiator = AsyncMock()
-        use_case = UserLogoutImpl(
-            source_initiator=source_initiator,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
-        )
-        return use_case, config_port, sheets_initiator, source_initiator
-
-    @pytest.mark.asyncio
-    async def test_execute_disconnects_config_port(self):
-        use_case, config_port, _, _ = self._build_use_case()
-
-        await use_case.execute()
-
-        config_port.disconnect.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_execute_disconnects_sheets_initiator(self):
-        use_case, _, sheets_initiator, _ = self._build_use_case()
-
-        await use_case.execute()
-
-        sheets_initiator.disconnect.assert_called_once()
-
     @pytest.mark.asyncio
     async def test_execute_locks_source_initiator(self):
-        use_case, _, _, source_initiator = self._build_use_case()
+        source_initiator = AsyncMock()
+        use_case = UserLogoutImpl(source_initiator=source_initiator)
 
         await use_case.execute()
 
-        source_initiator.lock.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_execute_calls_all_three_operations(self):
-        use_case, config_port, sheets_initiator, source_initiator = (
-            self._build_use_case()
-        )
-
-        await use_case.execute()
-
-        config_port.disconnect.assert_called_once()
-        sheets_initiator.disconnect.assert_called_once()
         source_initiator.lock.assert_called_once()
 
     @pytest.mark.asyncio
@@ -57,8 +19,6 @@ class TestUserLogoutExecute:
         error_reporter = MagicMock()
         use_case = UserLogoutImpl(
             source_initiator=AsyncMock(),
-            config_port=AsyncMock(),
-            sheets_initiator=MagicMock(),
             error_reporter=error_reporter,
         )
 
@@ -75,8 +35,6 @@ class TestUserLogoutExecute:
         source_initiator.lock.side_effect = lambda: calls.append("lock")
         use_case = UserLogoutImpl(
             source_initiator=source_initiator,
-            config_port=AsyncMock(),
-            sheets_initiator=MagicMock(),
             agent_runtime_port=agent_runtime_port,
         )
 
@@ -93,8 +51,6 @@ class TestUserLogoutExecute:
         source_initiator.lock.side_effect = lambda: calls.append("lock")
         use_case = UserLogoutImpl(
             source_initiator=source_initiator,
-            config_port=AsyncMock(),
-            sheets_initiator=MagicMock(),
             api_session_port=api_session_port,
         )
 

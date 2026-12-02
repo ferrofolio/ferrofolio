@@ -2,12 +2,11 @@ from argparse import Namespace
 
 import pytest
 
-from domain.platform import Distribution
 from infrastructure.config import server_details_adapter
 from infrastructure.config.server_details_adapter import (
     ServerDetailsAdapter,
-    detect_distribution,
     detect_os_version,
+    running_in_container,
 )
 
 
@@ -49,10 +48,10 @@ class TestDetectOsVersion:
         assert detect_os_version() is None
 
 
-class TestDetectDistribution:
+class TestRunningInContainer:
     @pytest.fixture(autouse=True)
     def _no_container_markers(self, monkeypatch):
-        monkeypatch.delenv("FINANZE_DISTRIBUTION", raising=False)
+        monkeypatch.delenv("FERROFOLIO_CONTAINER", raising=False)
         monkeypatch.setattr(
             server_details_adapter.Path, "exists", lambda self: False, raising=False
         )
@@ -63,15 +62,18 @@ class TestDetectDistribution:
             raising=False,
         )
 
-    def test_uses_declared_distribution(self, monkeypatch):
-        monkeypatch.setenv("FINANZE_DISTRIBUTION", "docker")
+    def test_uses_the_declared_container(self, monkeypatch):
+        monkeypatch.setenv("FERROFOLIO_CONTAINER", "true")
 
-        assert detect_distribution() == Distribution.DOCKER
+        assert running_in_container() is True
 
-    def test_ignores_unknown_declared_distribution(self, monkeypatch):
-        monkeypatch.setenv("FINANZE_DISTRIBUTION", "something")
+    def test_a_declared_false_overrides_the_markers(self, monkeypatch):
+        monkeypatch.setenv("FERROFOLIO_CONTAINER", "false")
+        monkeypatch.setattr(
+            server_details_adapter.Path, "exists", lambda self: True, raising=False
+        )
 
-        assert detect_distribution() == Distribution.DESKTOP
+        assert running_in_container() is False
 
     def test_detects_docker_env_file(self, monkeypatch):
         monkeypatch.setattr(
@@ -81,7 +83,7 @@ class TestDetectDistribution:
             raising=False,
         )
 
-        assert detect_distribution() == Distribution.DOCKER
+        assert running_in_container() is True
 
     def test_detects_container_cgroup(self, monkeypatch):
         monkeypatch.setattr(
@@ -91,10 +93,10 @@ class TestDetectDistribution:
             raising=False,
         )
 
-        assert detect_distribution() == Distribution.DOCKER
+        assert running_in_container() is True
 
-    def test_defaults_to_desktop(self):
-        assert detect_distribution() == Distribution.DESKTOP
+    def test_defaults_to_no_container(self):
+        assert running_in_container() is False
 
 
 class TestBackendOptions:

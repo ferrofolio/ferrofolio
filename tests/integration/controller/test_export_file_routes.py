@@ -2,7 +2,6 @@ import csv
 import io
 import sqlite3
 from datetime import date, datetime, timezone
-from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import openpyxl
@@ -11,7 +10,6 @@ import pytest_asyncio
 from dateutil.tz import tzlocal
 
 from application.use_cases.export_file import ExportFileImpl
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Entity, EntityOrigin, EntityType, Feature
 from domain.export import FileFormat
@@ -52,9 +50,7 @@ async def export_ctx(tmp_path):
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     db_client = DBClient(connection)
-    await DatabaseUpgrader(
-        db_client, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(db_client, versions).upgrade()
 
     entity_repo = EntityRepository(client=db_client)
     position_repo = PositionRepository(client=db_client)

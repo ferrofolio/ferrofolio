@@ -226,7 +226,7 @@ class TestRedirectHost:
 
     @pytest.mark.asyncio
     async def test_configured_public_url_takes_precedence(self, ctx, monkeypatch):
-        monkeypatch.setenv("FINANZE_PUBLIC_URL", "https://finance.example.com/")
+        monkeypatch.setenv("FERROFOLIO_PUBLIC_URL", "https://finance.example.com/")
 
         await ctx.http.post(CONNECT_URL, json=BODY, headers={"Host": "internal:7592"})
 
@@ -244,7 +244,7 @@ class TestStatusPublicUrl:
 
     @pytest.mark.asyncio
     async def test_reports_the_configured_public_url(self, ctx, monkeypatch):
-        monkeypatch.setenv("FINANZE_PUBLIC_URL", "https://finance.example.com/")
+        monkeypatch.setenv("FERROFOLIO_PUBLIC_URL", "https://finance.example.com/")
 
         response = await ctx.http.get(STATUS_URL, headers={"Host": "internal:7592"})
         payload = await response.get_json()

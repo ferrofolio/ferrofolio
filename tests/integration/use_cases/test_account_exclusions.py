@@ -16,7 +16,6 @@ from application.use_cases.fetch_external_financial_data import (
 from application.use_cases.fetch_financial_data import FetchFinancialDataImpl
 from application.use_cases.get_settings import GetSettingsImpl
 from application.use_cases.update_settings import UpdateSettingsImpl
-from domain.data_init import DatasourceInitContext
 from domain.dezimal import Dezimal
 from domain.entity import Entity, EntityOrigin, EntityType, Feature
 from domain.entity_account import EntityAccount
@@ -82,9 +81,7 @@ async def env():
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     db = DBClient(connection)
-    await DatabaseUpgrader(
-        db, versions, DatasourceInitContext(config=AsyncMock())
-    ).upgrade()
+    await DatabaseUpgrader(db, versions).upgrade()
     entity = Entity(
         id=uuid4(),
         name="External bank",
@@ -107,7 +104,7 @@ async def env():
     integrations.get_payloads_by_type.return_value = {}
     last_fetches = AsyncMock()
     last_fetches.get_by_entity_id.return_value = []
-    settings = SettingsRepository(db, MagicMock())
+    settings = SettingsRepository(db)
     positions = PositionSQLRepository(db)
     transactions = TransactionSQLRepository(db)
     classifications = TransactionLabelRepository(db)
@@ -218,7 +215,7 @@ async def test_rules_normal_fetch_deep_cleanup_and_reinclusion(env):
     included = next(tx for tx in previous.account if tx.ref == "included")
     await env.classifications.set_locked([included.id], True)
     manual = movement(env.entity, "manual", EXCLUDED_IBAN, DataSource.MANUAL)
-    imported = movement(env.entity, "imported", EXCLUDED_IBAN, DataSource.SHEETS)
+    imported = movement(env.entity, "imported", EXCLUDED_IBAN, DataSource.MANUAL)
     await env.transactions.save(Transactions(account=[manual, imported]))
 
     await save_rules(env, [" es12 3456 7890 "])

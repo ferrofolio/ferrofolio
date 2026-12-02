@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 """Guard against new dependencies on upstream services under finanze.me.
 
-Roadmap phase 0 is done when a fresh build makes no request to *.finanze.me.
+A fresh build must make no request to *.finanze.me.
 This test scans the code that ships in a build for addresses on that domain.
 """
 
@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 SCANNED = [
-    ROOT / "finanze",
+    ROOT / "ferrofolio",
     ROOT / "frontend" / "app" / "src",
     ROOT / "frontend" / "generate-env-config.sh",
     ROOT / "Dockerfile",
@@ -79,8 +79,7 @@ def test_shipped_code_makes_no_new_upstream_requests():
     ]
 
     assert unexpected == [], (
-        "Code must not reference services under finanze.me (AGENTS.md). "
-        f"Found: {unexpected}"
+        f"Code must not reference services under finanze.me. Found: {unexpected}"
     )
 
 

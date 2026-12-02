@@ -32,32 +32,17 @@ def _create_mocks(unlocked=False, user=None):
     data_manager.get_user = AsyncMock(return_value=user)
     data_manager.set_last_user = AsyncMock()
 
-    config_port = MagicMock()
-    config_port.connect = AsyncMock()
-    config_port.disconnect = AsyncMock()
-
-    sheets_initiator = MagicMock()
-    sheets_initiator.connect = MagicMock()
-    sheets_initiator.disconnect = MagicMock()
-
-    return source_initiator, data_manager, config_port, sheets_initiator
+    return source_initiator, data_manager
 
 
 class TestUserLoginRejection:
     @pytest.mark.asyncio
     async def test_raises_when_already_logged_in(self):
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=True)
+        source_initiator, data_manager = _create_mocks(unlocked=True)
 
         use_case = UserLoginImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         with pytest.raises(UserAlreadyLoggedIn):
@@ -65,18 +50,11 @@ class TestUserLoginRejection:
 
     @pytest.mark.asyncio
     async def test_raises_when_user_not_found(self):
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, user=None)
+        source_initiator, data_manager = _create_mocks(unlocked=False, user=None)
 
         use_case = UserLoginImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         with pytest.raises(UserNotFound):
@@ -87,61 +65,40 @@ class TestUserLoginSuccess:
     @pytest.mark.asyncio
     async def test_successful_login(self):
         user = _make_user("alice")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, user=user)
+        source_initiator, data_manager = _create_mocks(unlocked=False, user=user)
 
         use_case = UserLoginImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", password="secret"))
 
-        config_port.connect.assert_called_once()
-        sheets_initiator.connect.assert_called_once()
         data_manager.set_last_user.assert_called_once()
         source_initiator.initialize.assert_called_once()
 
         params = source_initiator.initialize.call_args[0][0]
         assert params.user is user
         assert params.password == "secret"
-        assert params.context.config is config_port
 
     @pytest.mark.asyncio
     async def test_login_call_order(self):
         user = _make_user("alice")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, user=user)
+        source_initiator, data_manager = _create_mocks(unlocked=False, user=user)
 
         manager = MagicMock()
-        manager.attach_mock(config_port.connect, "config_port_connect")
-        manager.attach_mock(sheets_initiator.connect, "sheets_initiator_connect")
         manager.attach_mock(data_manager.set_last_user, "data_manager_set_last_user")
         manager.attach_mock(source_initiator.initialize, "source_initiator_initialize")
 
         use_case = UserLoginImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
         )
 
         await use_case.execute(LoginRequest(username="alice", password="secret"))
 
         call_names = [c[0] for c in manager.mock_calls]
         assert call_names == [
-            "config_port_connect",
-            "sheets_initiator_connect",
             "data_manager_set_last_user",
             "source_initiator_initialize",
         ]
@@ -149,19 +106,12 @@ class TestUserLoginSuccess:
     @pytest.mark.asyncio
     async def test_reports_hashed_user_id_to_telemetry(self):
         user = _make_user("alice")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, user=user)
+        source_initiator, data_manager = _create_mocks(unlocked=False, user=user)
         error_reporter = MagicMock()
 
         use_case = UserLoginImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
             error_reporter=error_reporter,
         )
 
@@ -170,80 +120,34 @@ class TestUserLoginSuccess:
         error_reporter.set_user.assert_called_once_with(user.hashed_id())
 
 
-class TestUserLoginRollback:
+class TestUserLoginFailure:
     @pytest.mark.asyncio
-    async def test_rolls_back_on_sheets_connect_failure(self):
+    async def test_initialize_failure_propagates_without_telemetry_user(self):
         user = _make_user("alice")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, user=user)
-        sheets_initiator.connect.side_effect = RuntimeError("sheets failed")
-
-        use_case = UserLoginImpl(
-            source_initiator=source_initiator,
-            data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
-        )
-
-        with pytest.raises(RuntimeError, match="sheets failed"):
-            await use_case.execute(LoginRequest(username="alice", password="pass"))
-
-        config_port.connect.assert_called_once()
-        config_port.disconnect.assert_called_once()
-        sheets_initiator.disconnect.assert_called_once()
-        data_manager.set_last_user.assert_not_called()
-        source_initiator.initialize.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_rolls_back_on_initialize_failure(self):
-        user = _make_user("alice")
-        (
-            source_initiator,
-            data_manager,
-            config_port,
-            sheets_initiator,
-        ) = _create_mocks(unlocked=False, user=user)
+        source_initiator, data_manager = _create_mocks(unlocked=False, user=user)
         source_initiator.initialize.side_effect = RuntimeError("init failed")
-
-        manager = MagicMock()
-        manager.attach_mock(source_initiator.initialize, "source_initiator_initialize")
-        manager.attach_mock(config_port.disconnect, "config_port_disconnect")
+        error_reporter = MagicMock()
 
         use_case = UserLoginImpl(
             source_initiator=source_initiator,
             data_manager=data_manager,
-            config_port=config_port,
-            sheets_initiator=sheets_initiator,
+            error_reporter=error_reporter,
         )
 
         with pytest.raises(RuntimeError, match="init failed"):
             await use_case.execute(LoginRequest(username="alice", password="pass"))
 
-        config_port.connect.assert_called_once()
-        sheets_initiator.connect.assert_called_once()
         data_manager.set_last_user.assert_called_once()
         source_initiator.initialize.assert_called_once()
-        config_port.disconnect.assert_called_once()
-        sheets_initiator.disconnect.assert_called_once()
-
-        call_names = [c[0] for c in manager.mock_calls]
-        disconnect_idx = call_names.index("config_port_disconnect")
-        init_idx = call_names.index("source_initiator_initialize")
-        assert disconnect_idx > init_idx
+        error_reporter.set_user.assert_not_called()
 
 
-def _build_with_session(source_initiator, data_manager, config_port, sheets):
+def _build_with_session(source_initiator, data_manager):
     api_session_port = MagicMock()
     api_session_port.create.return_value = "issued-token"
     use_case = UserLoginImpl(
         source_initiator=source_initiator,
         data_manager=data_manager,
-        config_port=config_port,
-        sheets_initiator=sheets,
         api_session_port=api_session_port,
     )
     return use_case, api_session_port
@@ -316,7 +220,7 @@ class TestUserLoginApiSession:
         api_session_port.create.assert_called_once_with(remember=True)
         source_initiator.verify_password.assert_awaited_once_with("secret")
         source_initiator.initialize.assert_not_called()
-        mocks[2].connect.assert_not_called()
+        mocks[1].set_last_user.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_already_unlocked_rejects_wrong_password(self):

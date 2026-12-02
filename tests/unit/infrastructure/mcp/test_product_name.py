@@ -35,8 +35,8 @@ def test_callback_pages_name_ferrofolio():
 @pytest.mark.parametrize(
     "relative",
     [
-        "finanze/infrastructure/mcp",
-        "finanze/infrastructure/controller/routes/oauth_callback.py",
+        "ferrofolio/infrastructure/mcp",
+        "ferrofolio/infrastructure/controller/routes/oauth_callback.py",
     ],
 )
 def test_user_facing_backend_text_does_not_name_upstream(relative):

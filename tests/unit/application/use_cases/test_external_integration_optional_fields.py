@@ -25,7 +25,6 @@ from domain.external_integration import (
     ExternalIntegrationStatus,
     ExternalIntegrationType,
 )
-from domain.platform import IntegrationPlatform
 
 
 class FakeIntegration(ConnectableIntegration):
@@ -136,14 +135,14 @@ class TestGetIntegrationsOptionalFields:
                 id=integration_id,
                 name=integration_id.value,
                 type=ExternalIntegrationType.AI_PROVIDER
-                if integration_id != ExternalIntegrationId.GOOGLE_SHEETS
-                else ExternalIntegrationType.DATA_SOURCE,
+                if integration_id != ExternalIntegrationId.ETHERSCAN
+                else ExternalIntegrationType.CRYPTO_PROVIDER,
                 status=ExternalIntegrationStatus.OFF,
             )
             for integration_id in (
                 ExternalIntegrationId.OPENAI,
                 ExternalIntegrationId.CHATGPT,
-                ExternalIntegrationId.GOOGLE_SHEETS,
+                ExternalIntegrationId.ETHERSCAN,
             )
         ]
         result = asdict(await GetExternalIntegrationsImpl(port, {}).execute())
@@ -158,7 +157,7 @@ class TestGetIntegrationsOptionalFields:
             by_id[ExternalIntegrationId.CHATGPT]["family"]
             == by_id[ExternalIntegrationId.OPENAI]["family"]
         )
-        assert by_id[ExternalIntegrationId.GOOGLE_SHEETS]["family"] is None
+        assert by_id[ExternalIntegrationId.ETHERSCAN]["family"] is None
 
     @pytest.mark.asyncio
     async def test_exposes_optional_fields(self):
@@ -197,10 +196,3 @@ class TestGetIntegrationsOptionalFields:
             "id": AIProviderFamily.OPENAI.value,
             "name": "OpenAI",
         }
-        assert by_id[ExternalIntegrationId.OPENAI].platforms == list(
-            IntegrationPlatform
-        )
-        assert (
-            IntegrationPlatform.MOBILE
-            not in by_id[ExternalIntegrationId.LOCAL_MODELS].platforms
-        )

@@ -24,17 +24,17 @@ from domain.global_position import (
     ProductType,
 )
 from domain.loan_calculator import LoanCalculationResult
-from domain.native_entities import MY_INVESTOR
+from domain.native_entities import TRADE_REPUBLIC
 
 FETCH_URL = "/api/v1/data/fetch/financial"
-MY_INVESTOR_ID = "e0000000-0000-0000-0000-000000000001"
+TRADE_REPUBLIC_ID = "e0000000-0000-0000-0000-000000000003"
 ENTITY_ACCOUNT_ID = "a0000000-0000-0000-0000-000000000001"
 
 
 def _make_entity_account():
     return EntityAccount(
         id=uuid.UUID(ENTITY_ACCOUNT_ID),
-        entity_id=uuid.UUID(MY_INVESTOR_ID),
+        entity_id=uuid.UUID(TRADE_REPUBLIC_ID),
         created_at=datetime.now(timezone.utc),
     )
 
@@ -57,7 +57,7 @@ def _setup_common(
     entity_account_port.get_by_id = AsyncMock(return_value=_make_entity_account())
     last_fetches_port.get_by_entity_account_id = AsyncMock(return_value=[])
     credentials_port.get = AsyncMock(
-        return_value={"user": "myuser", "password": "mypass"}
+        return_value={"phone": "+49123456789", "password": "1234"}
     )
     sessions_port.get = AsyncMock(return_value=None)
 
@@ -91,7 +91,7 @@ class TestStaleReferenceMigration:
 
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={
                 ProductType.ACCOUNT: Accounts(
                     [
@@ -109,7 +109,7 @@ class TestStaleReferenceMigration:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -152,7 +152,7 @@ class TestStaleReferenceMigration:
 
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={
                 ProductType.FUND_PORTFOLIO: FundPortfolios(
                     [
@@ -168,7 +168,7 @@ class TestStaleReferenceMigration:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -209,7 +209,7 @@ class TestStaleReferenceMigration:
         iban = "ES9999999999999999999999"
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={
                 ProductType.ACCOUNT: Accounts(
                     [
@@ -227,7 +227,7 @@ class TestStaleReferenceMigration:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -262,7 +262,7 @@ class TestStaleReferenceMigration:
 
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={
                 ProductType.ACCOUNT: Accounts(
                     [
@@ -280,7 +280,7 @@ class TestStaleReferenceMigration:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -322,7 +322,7 @@ class TestStaleReferenceMigration:
 
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={
                 ProductType.ACCOUNT: Accounts(
                     [
@@ -350,7 +350,7 @@ class TestStaleReferenceMigration:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -416,12 +416,12 @@ class TestLoanInterestEnrichment:
         )
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={ProductType.LOAN: Loans([loan])},
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -480,12 +480,12 @@ class TestLoanInterestEnrichment:
         )
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={ProductType.LOAN: Loans([loan])},
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -530,12 +530,12 @@ class TestLoanInterestEnrichment:
         )
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={ProductType.LOAN: Loans([loan])},
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
@@ -574,7 +574,7 @@ class TestLoanInterestEnrichment:
 
         position = GlobalPosition(
             id=uuid.uuid4(),
-            entity=MY_INVESTOR,
+            entity=TRADE_REPUBLIC,
             products={
                 ProductType.ACCOUNT: Accounts(
                     [
@@ -591,7 +591,7 @@ class TestLoanInterestEnrichment:
         )
         _setup_fetcher(
             entity_fetchers,
-            MY_INVESTOR,
+            TRADE_REPUBLIC,
             EntityLoginResult(code=LoginResultCode.CREATED),
             position=position,
         )
