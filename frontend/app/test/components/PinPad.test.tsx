@@ -8,7 +8,6 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import { PinPad } from "@/components/PinPad"
-import { ModalRegistryProvider } from "@/context/ModalRegistryContext"
 import en from "@/i18n/locales/en.json"
 
 const mocks = vi.hoisted(() => ({
@@ -41,9 +40,6 @@ vi.mock("@/context/EntityWorkflowContext", () => ({
     processId: "test-process",
   }),
 }))
-vi.mock("@/context/AppContext", () => ({
-  useAppContext: () => ({ showToast: vi.fn() }),
-}))
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: en }) }))
 vi.mock("@/services/api", () => ({
   cancelEntityLogin: mocks.cancelEntityLogin,
@@ -56,11 +52,7 @@ describe("PinPad authenticator", () => {
   })
 
   it("accepts an authenticator code", async () => {
-    render(
-      <ModalRegistryProvider>
-        <PinPad />
-      </ModalRegistryProvider>,
-    )
+    render(<PinPad />)
 
     expect(screen.getByText(en.pinpad.authenticatorHint)).toBeVisible()
     const input = screen.getByLabelText(en.pinpad.otpInputLabel)

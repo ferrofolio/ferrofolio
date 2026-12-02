@@ -4,6 +4,7 @@ import tseslint from "typescript-eslint"
 import pluginReact from "eslint-plugin-react"
 import json from "@eslint/json"
 import css from "@eslint/css"
+import { tailwind4 } from "tailwind-csstree"
 import { defineConfig } from "eslint/config"
 import prettier from "eslint-config-prettier"
 import { fixupPluginRules } from "@eslint/compat"
@@ -60,6 +61,8 @@ export default defineConfig([
     files: ["**/*.css"],
     plugins: { css },
     language: "css/css",
+    // Parses the directives of Tailwind CSS 4 (@theme, @utility, @custom-variant).
+    languageOptions: { customSyntax: tailwind4 },
     extends: ["css/recommended"],
     rules: {
       "css/no-invalid-at-rules": "off",

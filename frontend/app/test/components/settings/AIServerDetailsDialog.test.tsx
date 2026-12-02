@@ -15,7 +15,6 @@ const { getAIServerInfo } = vi.hoisted(() => ({ getAIServerInfo: vi.fn() }))
 
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: en, locale: "en-US" }) }))
 vi.mock("@/services/api", () => ({ getAIServerInfo }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 
 const copy = en.settings.aiServer
 

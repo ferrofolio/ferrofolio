@@ -7,7 +7,7 @@ import {
   useBottomNav,
 } from "@/context/BottomNavContext"
 
-const STORAGE_KEY = "finanze-bottom-nav"
+const STORAGE_KEY = "ferrofolio-bottom-nav"
 const wrapper = ({ children }: { children: ReactNode }) => (
   <BottomNavProvider>{children}</BottomNavProvider>
 )
@@ -17,11 +17,7 @@ beforeEach(() => localStorage.clear())
 afterEach(cleanup)
 
 describe("BottomNavContext", () => {
-  it("offers the Market Forecast shortcut in every build", () => {
-    expect(BOTTOM_NAV_SHORTCUTS).toContain("market-forecast")
-  })
-
-  it("keeps a stored Market Forecast shortcut", () => {
+  it("drops a stored shortcut that no longer exists", () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify({
@@ -31,7 +27,8 @@ describe("BottomNavContext", () => {
       }),
     )
     const { result } = renderNav()
-    expect(result.current.bar).toContain("market-forecast")
+    expect(BOTTOM_NAV_SHORTCUTS).not.toContain("market-forecast")
+    expect(result.current.bar).not.toContain("market-forecast")
   })
 
   it("keeps today's defaults and persists a versioned local preference", () => {
@@ -147,7 +144,7 @@ describe("BottomNavContext", () => {
     act(() => {
       result.current.addShortcut("banking")
       result.current.addShortcut("banking")
-      result.current.addShortcut("market-forecast")
+      result.current.addShortcut("commodities")
       result.current.removeShortcut("settings")
       result.current.moveToMenu("calculations")
       result.current.addShortcut("crypto")
@@ -158,7 +155,7 @@ describe("BottomNavContext", () => {
       "settings",
       "export",
       "banking",
-      "market-forecast",
+      "commodities",
       "calculations",
     ])
     act(() => result.current.removeShortcut("banking"))

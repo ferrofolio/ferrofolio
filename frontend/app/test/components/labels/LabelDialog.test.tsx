@@ -33,7 +33,6 @@ vi.mock("@/context/LabelsContext", () => ({
   }),
 }))
 vi.mock("@/services/api", () => ({ createLabel, updateLabel }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 vi.mock("@/components/ui/icon-picker", () => ({
   IconPicker: ({ children }: { children: ReactNode }) => <>{children}</>,
   Icon: () => <span />,

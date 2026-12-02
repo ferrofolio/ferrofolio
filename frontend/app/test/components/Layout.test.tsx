@@ -16,10 +16,6 @@ import {
 } from "@/hooks/useReturnNavigation"
 import { returnScrollKey } from "@/lib/returnTo"
 
-const { openModal } = vi.hoisted(() => ({
-  openModal: vi.fn(() => false),
-}))
-
 vi.mock("@/components/layout/Sidebar", () => ({ Sidebar: () => null }))
 vi.mock("@/components/layout/FloatingBottomNav", () => ({
   FloatingBottomNav: () => null,
@@ -37,9 +33,6 @@ vi.mock("@/context/AppContext", () => ({
     hideToast: vi.fn(),
     showToast: vi.fn(),
   }),
-}))
-vi.mock("@/context/ModalRegistryContext", () => ({
-  useModalRegistry: () => ({ dismissTop: vi.fn(), hasOpen: openModal }),
 }))
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: {} }) }))
 vi.mock("@/lib/platform", () => ({
@@ -118,7 +111,6 @@ describe.each([
 ])("Layout scroll on $viewport", ({ width }) => {
   beforeEach(() => {
     vi.clearAllMocks()
-    openModal.mockReturnValue(false)
     vi.stubGlobal("innerWidth", width)
     sessionStorage.clear()
   })

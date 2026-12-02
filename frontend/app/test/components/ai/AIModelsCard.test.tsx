@@ -32,7 +32,6 @@ vi.mock("@/services/api", () => ({
   getAIModels,
   validateAIModel,
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 
 const PROVIDERS = [
   {

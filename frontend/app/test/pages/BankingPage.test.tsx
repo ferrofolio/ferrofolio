@@ -571,7 +571,7 @@ describe("Banking account cards", () => {
     expect(card).toHaveClass(
       "rounded-2xl",
       "rounded-tr-[2.5rem]",
-      "rounded-bl-[2rem]",
+      "rounded-bl-4xl",
     )
     const stack = card.parentElement!
     expect(stack).toHaveClass("relative", "pb-1", "pl-2")
@@ -746,7 +746,7 @@ describe("Banking credit-card usage", () => {
     expect(row).toHaveTextContent(
       `${formatCurrency(250, "en-US", "EUR")} / ${formatCurrency(1000, "en-US", "EUR")} (${percentage})`,
     )
-    expect(screen.queryByText(en.banking.limit)).not.toBeInTheDocument()
+    expect(screen.queryByText("Limit")).not.toBeInTheDocument()
     expect(screen.queryByText(en.banking.utilization)).not.toBeInTheDocument()
 
     const progress = screen.getByRole("progressbar", {
@@ -769,7 +769,7 @@ describe("Banking credit-card usage", () => {
         formatCurrency(100, "en-US", "EUR"),
       )
       expect(
-        screen.queryByText(`${en.banking.used} / ${en.banking.limit}`),
+        screen.queryByText(`${en.banking.used} / Limit`),
       ).not.toBeInTheDocument()
       expect(screen.queryByRole("progressbar")).not.toBeInTheDocument()
     },

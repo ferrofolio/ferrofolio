@@ -33,12 +33,6 @@ vi.mock("@/services/api", () => ({
   getApiServerInfo: vi.fn(() => Promise.resolve({ status: "ok" })),
   checkStatus: vi.fn(() => Promise.resolve(true)),
 }))
-vi.mock("@/context/featureFlagsStore", () => ({
-  setFeatureFlags: vi.fn(),
-}))
-vi.mock("@/hooks/useModalBackHandler", () => ({
-  useModalBackHandler: () => {},
-}))
 
 describe("LoginPage", () => {
   afterEach(() => {

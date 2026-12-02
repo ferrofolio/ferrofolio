@@ -65,7 +65,6 @@ vi.mock("@/services/api", () => ({
   previewLabelingRule,
   getImageUrl: vi.fn(),
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 
 const rules = en.labels.rules
 

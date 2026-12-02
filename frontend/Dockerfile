@@ -1,4 +1,4 @@
-FROM --platform=$BUILDPLATFORM node:24.22.3-alpine AS build
+FROM --platform=$BUILDPLATFORM node:26.13.1-alpine AS build
 
 WORKDIR /app
 
@@ -6,7 +6,7 @@ ARG VITE_BS_FRONTEND_DSN
 
 ENV VITE_BS_FRONTEND_DSN=$VITE_BS_FRONTEND_DSN
 
-RUN npm install -g pnpm@11.20.0
+RUN npm install -g pnpm@12.25.1
 
 COPY ./app/package.json ./app/pnpm-lock.yaml ./app/pnpm-workspace.yaml ./
 
@@ -16,7 +16,7 @@ COPY ./app/ ./
 
 RUN pnpm run build
 
-FROM nginx:1.31.8-alpine
+FROM nginx:1.31.10-alpine
 
 RUN rm -rf /usr/share/nginx/html/*
 

@@ -9,7 +9,7 @@ vi.mock("@/env", () => ({
   },
 }))
 
-const SESSION_KEY = "finanze_api_session"
+const SESSION_KEY = "ferrofolio_api_session"
 
 const fakeResponse = (status = 204, body = "") => ({
   ok: status >= 200 && status < 300,

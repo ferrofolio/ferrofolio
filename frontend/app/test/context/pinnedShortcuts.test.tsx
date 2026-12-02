@@ -6,7 +6,7 @@ import {
   usePinnedShortcuts,
 } from "@/context/PinnedShortcutsContext"
 
-const STORAGE_KEY = "finanze-pinned-assets"
+const STORAGE_KEY = "ferrofolio-pinned-assets"
 
 const wrapper = ({ children }: { children: ReactNode }) => (
   <PinnedShortcutsProvider>{children}</PinnedShortcutsProvider>
@@ -33,7 +33,7 @@ describe("PinnedShortcutsContext", () => {
     ])
   })
 
-  it("adds cashflow to existing pins when missing", () => {
+  it("keeps the stored pins as saved", () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify(["crypto", "management-pending"]),
@@ -42,7 +42,6 @@ describe("PinnedShortcutsContext", () => {
     expect(result.current.pinnedShortcuts).toEqual([
       "crypto",
       "management-pending",
-      "management-cashflow",
     ])
   })
 
@@ -59,24 +58,24 @@ describe("PinnedShortcutsContext", () => {
     expect(secondRender.result.current.pinnedShortcuts).toEqual(["crypto"])
   })
 
-  it("maps legacy shortcut ids to their new pages and dedupes", () => {
+  it("drops unknown and duplicate ids", () => {
     localStorage.setItem(
       STORAGE_KEY,
       JSON.stringify([
-        "management-auto-contributions",
         "management-recurring",
-        "management-labels",
         "unknown-id",
+        "management-recurring",
+        "crypto",
       ]),
     )
     const { result } = renderPinned()
     expect(result.current.pinnedShortcuts).toEqual([
       "management-recurring",
-      "management-cashflow",
+      "crypto",
     ])
     expect(JSON.parse(localStorage.getItem(STORAGE_KEY)!)).toEqual([
       "management-recurring",
-      "management-cashflow",
+      "crypto",
     ])
   })
 })

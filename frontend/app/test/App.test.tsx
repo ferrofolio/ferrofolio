@@ -1,21 +1,16 @@
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-const { authState, regionRestricted } = vi.hoisted(() => ({
+const { authState } = vi.hoisted(() => ({
   authState: {
     isAuthenticated: false,
     isInitializing: true,
     hasConnectionFailed: false,
   },
-  regionRestricted: { value: null as boolean | null },
 }))
 
 vi.mock("@/context/AuthContext", () => ({
   useAuth: () => authState,
-}))
-
-vi.mock("@/hooks/useRegionRestriction", () => ({
-  useRegionRestriction: () => regionRestricted.value,
 }))
 
 vi.mock("@/hooks/useReleaseUpdate", () => ({
@@ -36,7 +31,6 @@ describe("App splash screen connection state", () => {
     authState.isAuthenticated = false
     authState.isInitializing = true
     authState.hasConnectionFailed = false
-    regionRestricted.value = null
   })
 
   afterEach(() => {
@@ -46,17 +40,6 @@ describe("App splash screen connection state", () => {
   it("passes hasConnectionFailed to the splash screen while initializing", () => {
     authState.isInitializing = true
     authState.hasConnectionFailed = true
-
-    render(<App />)
-
-    expect(screen.getByTestId("splash")).toHaveAttribute("data-failed", "true")
-  })
-
-  it("passes hasConnectionFailed to the splash screen while the region is unknown", () => {
-    authState.isInitializing = false
-    authState.isAuthenticated = false
-    authState.hasConnectionFailed = true
-    regionRestricted.value = null
 
     render(<App />)
 

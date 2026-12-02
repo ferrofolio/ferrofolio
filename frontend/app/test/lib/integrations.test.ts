@@ -5,12 +5,10 @@ import itTranslations from "@/i18n/locales/it.json"
 import de from "@/i18n/locales/de.json"
 import {
   buildExternalEntityCallbackUrl,
-  buildIntegrationCallbackUrl,
   EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER,
   getIntegrationFamilyName,
   getIntegrationMethodName,
   getIntegrationName,
-  INTEGRATION_CALLBACK_PLACEHOLDER,
   resolveIntegrationHintPlaceholders,
   resolveIntegrationHintUrl,
 } from "@/lib/integrations"
@@ -34,9 +32,6 @@ describe("integration display names", () => {
           getIntegrationName(translations, id, { id, name: "My provider" }),
         ).toBe(names[index])
       })
-      expect(getIntegrationName(translations, "GOOGLE_SHEETS")).toBe(
-        "Google Sheets",
-      )
       expect(getIntegrationName(translations, "ENABLE_BANKING")).toBe(
         "Enable Banking",
       )
@@ -48,7 +43,6 @@ describe("integration display names", () => {
       ).toEqual([
         "CLAUDE_AGENT",
         "ENABLE_BANKING",
-        "GOOGLE_SHEETS",
         "LOCAL_MODELS",
         "OPENAI_COMPATIBLE",
       ])
@@ -199,33 +193,12 @@ describe("external entity callback URL", () => {
   })
 })
 
-describe("integration callback URL", () => {
-  const origin = "https://app.example.com"
-
-  it("is built from an absolute server address", () => {
-    expect(
-      buildIntegrationCallbackUrl("https://finance.example.com/", origin),
-    ).toBe("https://finance.example.com/oauth/callback")
-  })
-
-  it("falls back to the page origin for a relative server address", () => {
-    expect(buildIntegrationCallbackUrl("", origin)).toBe(
-      "https://app.example.com/oauth/callback",
-    )
-  })
-
-  it("resolves every known placeholder", () => {
+describe("integration hint placeholders", () => {
+  it("resolves a known placeholder", () => {
     const urls = {
       [EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER]: "https://a.example/eb",
-      [INTEGRATION_CALLBACK_PLACEHOLDER]: "https://a.example/oauth",
     }
 
-    expect(
-      resolveIntegrationHintPlaceholders(
-        INTEGRATION_CALLBACK_PLACEHOLDER,
-        urls,
-      ),
-    ).toBe("https://a.example/oauth")
     expect(
       resolveIntegrationHintPlaceholders(
         EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER,
@@ -236,8 +209,8 @@ describe("integration callback URL", () => {
 
   it("does not resolve a placeholder whose URL is unknown", () => {
     expect(
-      resolveIntegrationHintPlaceholders(INTEGRATION_CALLBACK_PLACEHOLDER, {
-        [INTEGRATION_CALLBACK_PLACEHOLDER]: null,
+      resolveIntegrationHintPlaceholders(EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER, {
+        [EXTERNAL_ENTITY_CALLBACK_PLACEHOLDER]: null,
       }),
     ).toBeNull()
   })
@@ -251,6 +224,5 @@ describe("integration callback URL", () => {
     const text = JSON.stringify(locale)
 
     expect(text).not.toContain("finanze.me/oauth/")
-    expect(text).toContain(INTEGRATION_CALLBACK_PLACEHOLDER)
   })
 })

@@ -562,7 +562,7 @@ describe("BudgetPerformance", () => {
       )
       const card = screen.getByTestId(`budget-${key}`)
       expect(card).toHaveTextContent(/Actual.*100/)
-      expect(card).not.toHaveTextContent(en.cashflow.budget.difference)
+      expect(card).not.toHaveTextContent("Difference")
       expect(card).not.toHaveTextContent(en.cashflow.budget.noTarget)
       expect(card).not.toHaveTextContent(/Available|Exceeded|Remaining|Extra/)
       expect(
@@ -609,7 +609,7 @@ describe("BudgetPerformance", () => {
     for (const key of ["needs", "wants", "invested"]) {
       const card = screen.getByTestId(`budget-${key}`)
       expect(card).toHaveTextContent(en.cashflow.budget.actual)
-      expect(card).not.toHaveTextContent(en.cashflow.budget.difference)
+      expect(card).not.toHaveTextContent("Difference")
       expect(card).not.toHaveTextContent(en.cashflow.budget.noTarget)
       expect(
         within(card).getByRole("button", { name: /Not set/ }),

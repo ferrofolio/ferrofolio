@@ -11,7 +11,6 @@ import {
 import userEvent from "@testing-library/user-event"
 import { McpToolCategories } from "@/components/settings/McpToolCategories"
 import { McpTab } from "@/components/settings/McpTab"
-import { ModalRegistryProvider } from "@/context/ModalRegistryContext"
 import { I18nProvider } from "@/i18n"
 import type { McpConfig, McpToolCatalog } from "@/types/mcp"
 
@@ -330,9 +329,7 @@ describe("MCP category saves", () => {
   async function renderTab() {
     render(
       <I18nProvider>
-        <ModalRegistryProvider>
-          <McpTab />
-        </ModalRegistryProvider>
+        <McpTab />
       </I18nProvider>,
     )
     await screen.findByTestId("mcp-tool-categories")

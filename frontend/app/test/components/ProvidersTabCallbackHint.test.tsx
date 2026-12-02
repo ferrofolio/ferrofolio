@@ -17,30 +17,32 @@ const { state, checkStatus } = vi.hoisted(() => ({
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: en, locale: "en-US" }) }))
 vi.mock("@/context/AppContext", () => ({ useAppContext: () => state.app }))
 vi.mock("@/components/ai/AIModelsCard", () => ({ AIModelsCard: () => null }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 vi.mock("@/services/api", async importOriginal => ({
   ...(await importOriginal<typeof import("@/services/api")>()),
   checkStatus,
 }))
 
-const sheets: ExternalIntegration = {
-  id: "GOOGLE_SHEETS",
-  name: "Google Sheets",
-  type: ExternalIntegrationType.DATA_SOURCE,
+const enableBanking: ExternalIntegration = {
+  id: "ENABLE_BANKING",
+  name: "Enable Banking",
+  type: ExternalIntegrationType.ENTITY_PROVIDER,
   status: ExternalIntegrationStatus.OFF,
   available: true,
-  payload_schema: { client_id: "Client ID", client_secret: "Client secret" },
+  payload_schema: {
+    application_id: "Application ID",
+    private_key: "Private Key (PEM)",
+  },
 }
 
 const renderWithPublicUrl = async (publicUrl: string | null | undefined) => {
   checkStatus.mockResolvedValue({ server: { publicUrl } })
   state.app = {
-    externalIntegrations: [sheets],
+    externalIntegrations: [enableBanking],
     fetchExternalIntegrations: vi.fn(),
     showToast: vi.fn(),
   }
   render(
-    <MemoryRouter initialEntries={["/entities?focus=GOOGLE_SHEETS"]}>
+    <MemoryRouter initialEntries={["/entities?focus=ENABLE_BANKING"]}>
       <ProvidersTab />
     </MemoryRouter>,
   )
@@ -48,14 +50,14 @@ const renderWithPublicUrl = async (publicUrl: string | null | undefined) => {
   await Promise.resolve()
   fireEvent.click(
     await screen.findByRole("button", {
-      name: en.settings.integration.GOOGLE_SHEETS.help,
+      name: en.settings.integration.ENABLE_BANKING.help,
     }),
   )
-  await screen.findByText(en.settings.integration.GOOGLE_SHEETS.hint.title)
+  await screen.findByText(en.settings.integration.ENABLE_BANKING.hint.title)
 }
 
 const callbackButtons = () =>
-  screen.queryAllByRole("button", { name: /\/oauth\/callback/ })
+  screen.queryAllByRole("button", { name: /\/entities\/external\/callback/ })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -83,7 +85,7 @@ describe("ProvidersTab callback hint", () => {
 
     expect(
       await screen.findByRole("button", {
-        name: "https://x.example/oauth/callback",
+        name: "https://x.example/api/v1/entities/external/callback",
       }),
     ).toBeInTheDocument()
     expect(screen.queryByText("…")).not.toBeInTheDocument()

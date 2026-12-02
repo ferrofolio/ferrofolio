@@ -43,12 +43,9 @@ vi.mock("react-router-dom", () => ({
 vi.mock("@/context/AppContext", () => ({
   useAppContext: () => ({
     settings: {
-      export: null,
       importing: null,
       general: { defaultCurrency: "EUR" },
     },
-    exportState: {},
-    setExportState: vi.fn(),
     showToast: mockShowToast,
     hideToast: vi.fn(),
     fetchEntities: mockFetchEntities,
@@ -61,7 +58,6 @@ vi.mock("@/context/AppContext", () => ({
     fetchExternalIntegrations: mockFetchExternalIntegrations,
     saveSettings: mockSaveSettings,
     fetchSettings: mockFetchSettings,
-    featureFlags: {},
     isLoading: false,
   }),
 }))
@@ -88,10 +84,6 @@ vi.mock("@/context/FinancialDataContext", () => ({
     fetchCachedTransactions: vi.fn(),
     invalidateTransactionsCache: mockInvalidateTransactionsCache,
   }),
-}))
-
-vi.mock("@/hooks/useModalBackHandler", () => ({
-  useModalBackHandler: vi.fn(),
 }))
 
 vi.mock("@/services/api", async importOriginal => {

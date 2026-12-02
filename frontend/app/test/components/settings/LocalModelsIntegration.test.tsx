@@ -46,7 +46,6 @@ vi.mock("@/services/api", () => ({
   deleteLocalModel,
   getHuggingFaceQuants,
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 
 const copy = en.settings.localModels
 

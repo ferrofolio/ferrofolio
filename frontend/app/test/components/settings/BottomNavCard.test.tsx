@@ -120,7 +120,7 @@ describe("BottomNavCard", () => {
     renderCard()
     fireEvent.click(screen.getByRole("button", { name: "Add shortcut" }))
     expect(
-      screen.getByRole("button", { name: /Add Market Forecast/ }),
+      screen.getByRole("button", { name: /Add Commodities/ }),
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Add Crypto shortcut" }))
     expect(
@@ -149,7 +149,7 @@ describe("BottomNavCard", () => {
       screen.getByRole("button", { name: "Reorder Settings" }),
       { key: "ArrowDown" },
     )
-    const saved = JSON.parse(localStorage.getItem("finanze-bottom-nav")!)
+    const saved = JSON.parse(localStorage.getItem("ferrofolio-bottom-nav")!)
     expect(saved.bar[0]).toBe("investments")
     expect(saved.menu).toEqual(["export", "settings"])
   })

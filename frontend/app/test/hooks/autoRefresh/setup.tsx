@@ -77,7 +77,6 @@ vi.mock("@/context/AppContext", () => ({
     settings: currentSettings,
     entities: currentEntities,
     entitiesLoaded: currentEntitiesLoaded,
-    featureFlags: {},
     isLoading: false,
   }),
 }))
@@ -115,10 +114,6 @@ vi.mock("@/services/api", () => ({
 
 vi.mock("@/lib/externalLogin", () => ({
   getExternalLoginAPI: () => null,
-}))
-
-vi.mock("@/lib/challengeWindow", () => ({
-  getChallengeWindowAPI: () => null,
 }))
 
 vi.mock("@/utils/autoRefreshUtils", async importOriginal => {

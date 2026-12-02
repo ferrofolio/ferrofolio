@@ -1,29 +1,28 @@
 #!/bin/sh
-set -e
+set -eu
 
-# Path where Nginx serves static files and where env-config.js will be created
+# Writes env-config.js, which the web app loads before its bundle (see frontend/app/src/env.js).
+# Only the variables listed here reach the browser: every value in this file is public, so server
+# settings and secrets that share the FERROFOLIO_ prefix must never be copied into it.
 NGINX_ROOT_DIR="/usr/share/nginx/html"
 OUTPUT_FILE="$NGINX_ROOT_DIR/env-config.js"
+PUBLIC_VARIABLES="BASE_URL BS_FRONTEND_DSN BS_ENVIRONMENT TICKER_ICON_URL"
 
-# Create the directory if it doesn't exist (it should for Nginx)
 mkdir -p "$NGINX_ROOT_DIR"
 
-echo "window.runtimeVariables = {" > "$OUTPUT_FILE"
-
-# Loop through environment variables
-# Using `env` and `while read` for robustness
-env | while IFS='=' read -r name value; do
-    # Check if the variable starts with your chosen prefix (e.g., BK_APP_)
-    if echo "$name" | grep -q "^FINANZE_"; then
-        # Extract variable name (without the prefix)
-        js_name=$(echo "$name" | sed 's/^FINANZE_//')
-        # Escape single quotes and backslashes in value for JavaScript string
-        escaped_value=$(echo "$value" | sed -e "s/'/\\\'/g" -e 's/\\/\\\\/g')
-        echo "  $js_name: '$escaped_value'," >> "$OUTPUT_FILE"
-    fi
-done
-
-echo "};" >> "$OUTPUT_FILE"
+{
+    echo "window.runtimeVariables = {"
+    for js_name in $PUBLIC_VARIABLES; do
+        eval "is_set=\${FERROFOLIO_$js_name+x}"
+        if [ -n "$is_set" ]; then
+            eval "value=\$FERROFOLIO_$js_name"
+            # Backslashes first, then single quotes; line breaks would end the string literal.
+            escaped_value=$(printf '%s' "$value" | tr -d '\r\n' | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g")
+            printf "  %s: '%s',\n" "$js_name" "$escaped_value"
+        fi
+    done
+    echo "};"
+} > "$OUTPUT_FILE"
 
 echo "Runtime environment configuration generated at $OUTPUT_FILE:"
-cat "$OUTPUT_FILE" # Log the content for debugging
+cat "$OUTPUT_FILE"

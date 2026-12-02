@@ -31,16 +31,14 @@ vi.mock("@/services/api", () => ({
   validateAIModel: vi.fn(),
   getLocalModels: vi.fn(),
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 
 const copy = en.export.fileImport.ai.settings
-const SHEETS = { globals: {} }
 
 const renderCard = (ai = { providers: [], instructions: null }) => {
   appContext.current = {
     settings: {
       ai: { providers: [{ provider: "OPENAI", model: "gpt-6-luna" }] },
-      importing: { sheets: SHEETS, ai },
+      importing: { ai },
     },
     saveSettings: vi.fn().mockResolvedValue(true),
     externalIntegrations: [
@@ -104,7 +102,6 @@ describe("AIImportSettingsCard", () => {
     await waitFor(() =>
       expect(appContext.current.saveSettings).toHaveBeenCalledWith({
         importing: {
-          sheets: SHEETS,
           ai: { providers: [], instructions: "Amounts are in USD" },
         },
       }),
@@ -124,7 +121,6 @@ describe("AIImportSettingsCard", () => {
     await waitFor(() =>
       expect(appContext.current.saveSettings).toHaveBeenCalledWith({
         importing: {
-          sheets: SHEETS,
           ai: {
             providers: [
               {

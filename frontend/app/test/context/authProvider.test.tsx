@@ -40,7 +40,6 @@ describe("AuthProvider startup connection handling", () => {
       .mockResolvedValueOnce({
         status: "LOCKED",
         lastLogged: null,
-        features: {},
         user: null,
         pendingRegister: false,
         apiSession: false,

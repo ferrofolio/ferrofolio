@@ -48,9 +48,6 @@ vi.mock("@/context/AuthContext", () => ({
 vi.mock("@/components/settings/PrivacyCard", () => ({
   PrivacyCard: () => null,
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({
-  useModalBackHandler: () => {},
-}))
 
 const copy = en.settings.assets.accounts
 const initialRule: AccountExclusion = { type: "IBAN", value: "ES1234567890" }

@@ -35,7 +35,6 @@ vi.mock("@/i18n", () => ({
   }),
 }))
 vi.mock("@/context/AppContext", () => ({ useAppContext: () => state.app }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 vi.mock("@/components/labels/TransactionLabels", () => ({
   useLabelOptions: () => [],
 }))

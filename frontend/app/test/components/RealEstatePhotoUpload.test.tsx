@@ -9,7 +9,6 @@ import {
 
 import { RealEstateFormModal } from "@/components/RealEstateFormModal"
 import { DataDisplayModeProvider } from "@/context/DataDisplayModeContext"
-import { ModalRegistryProvider } from "@/context/ModalRegistryContext"
 import en from "@/i18n/locales/en.json"
 import type { RealEstate } from "@/types"
 
@@ -65,14 +64,12 @@ describe("real estate photo upload", () => {
   it("previews and uploads the selected file unchanged", async () => {
     const { container } = render(
       <DataDisplayModeProvider>
-        <ModalRegistryProvider>
-          <RealEstateFormModal
-            isOpen
-            onClose={vi.fn()}
-            property={property}
-            onSuccess={vi.fn()}
-          />
-        </ModalRegistryProvider>
+        <RealEstateFormModal
+          isOpen
+          onClose={vi.fn()}
+          property={property}
+          onSuccess={vi.fn()}
+        />
       </DataDisplayModeProvider>,
     )
     const photo = new File(["photo-bytes"], "house.jpg", {

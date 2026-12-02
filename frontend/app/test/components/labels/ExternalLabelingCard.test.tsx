@@ -75,7 +75,6 @@ vi.mock("@/services/api", () => ({
   deleteLocalModel,
   getHuggingFaceQuants,
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 
 const external = en.labels.external
 const localCopy = en.settings.localModels
@@ -352,7 +351,7 @@ describe("ExternalLabelingCard models", () => {
     const info = screen.getByRole("dialog", { name: external.priorityTitle })
     expect(
       within(info).getByTestId("external-priority-notice"),
-    ).toHaveTextContent(external.platformPriorityNotice)
+    ).toHaveTextContent(external.priorityNotice)
     fireEvent.keyDown(info, { key: "Escape" })
     expect(
       screen.queryByTestId("external-priority-notice"),

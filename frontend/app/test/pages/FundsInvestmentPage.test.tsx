@@ -200,7 +200,7 @@ const makeFund = (overrides: Partial<FundDetail> = {}): FundDetail => ({
 const setFunds = (funds: FundDetail[]) => {
   const entity = {
     id: "entity-a",
-    name: "Indexa Capital",
+    name: "Fund Broker",
     type: EntityType.FINANCIAL_INSTITUTION,
     origin: EntityOrigin.NATIVE,
   } as Entity
@@ -381,7 +381,7 @@ describe("FundsInvestmentPage fund evolution", () => {
 
     const header = fundHeader("Vanguard US 500")
     const notPrevented = fireEvent.keyDown(
-      within(header).getByRole("button", { name: "Indexa Capital" }),
+      within(header).getByRole("button", { name: "Fund Broker" }),
       { key: "Enter" },
     )
 

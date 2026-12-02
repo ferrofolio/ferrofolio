@@ -46,7 +46,6 @@ vi.mock("@/components/ExternalEntityConnection", () => ({
   useExternalEntityConnection: () => ({ hasAvailableEntityProvider: true }),
   ExternalEntityConnectionModals: () => null,
 }))
-vi.mock("@/hooks/useModalBackHandler", () => ({ useModalBackHandler: vi.fn() }))
 vi.mock("@/context/ThemeContext", () => ({
   useTheme: () => ({ theme: "light", setThemeMode: vi.fn() }),
 }))
@@ -106,7 +105,6 @@ beforeEach(() => {
     showToast: vi.fn(),
     fetchSettings: vi.fn(),
     isLoadingSettings: false,
-    featureFlags: {},
   }
   setupIntegration.mockResolvedValue(undefined)
   disableIntegration.mockResolvedValue(undefined)
@@ -291,30 +289,8 @@ describe("Integration tabs", () => {
   })
 })
 
-describe("Settings integration migration", () => {
-  it.each(["", "&focus=OPENAI"])(
-    "redirects legacy integration links%s",
-    async suffix => {
-      state.app.isLoadingSettings = true
-      renderRoute(`/settings?tab=integrations${suffix}`)
-      await waitFor(() =>
-        expect(screen.getByTestId("location")).toHaveTextContent(
-          `/entities?tab=providers${suffix}`,
-        ),
-      )
-      expect(
-        screen.getByRole("tab", { name: en.entities.tabProviders }),
-      ).toHaveAttribute("aria-selected", "true")
-      // The focused provider's card opens after the redirect has rendered.
-      if (suffix)
-        await waitFor(() =>
-          expect(screen.getByLabelText("API Key")).toBeVisible(),
-        )
-    },
-  )
-
+describe("Settings tabs", () => {
   it("keeps the settings tabs fixed", () => {
-    state.app.featureFlags = {}
     renderRoute("/settings")
     expect(
       screen.getAllByRole("tab").map(tab => tab.textContent?.trim()),
@@ -329,7 +305,7 @@ describe("Settings integration migration", () => {
     ).toHaveAttribute("aria-selected", "true")
   })
 
-  it.each(["cloud", "unknown"])(
+  it.each(["cloud", "integrations", "mcp", "unknown"])(
     "opens the general settings tab for the removed or unknown tab %s",
     tab => {
       renderRoute(`/settings?tab=${tab}`)
@@ -338,11 +314,4 @@ describe("Settings integration migration", () => {
       ).toHaveAttribute("aria-selected", "true")
     },
   )
-
-  it("opens the AI & MCP settings tab from the legacy MCP link", () => {
-    renderRoute("/settings?tab=mcp")
-    expect(
-      screen.getByRole("tab", { name: en.settings.aiTab.title }),
-    ).toHaveAttribute("aria-selected", "true")
-  })
 })

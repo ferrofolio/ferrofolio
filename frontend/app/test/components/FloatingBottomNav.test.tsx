@@ -33,7 +33,7 @@ function renderNav(
 ) {
   if (bar)
     localStorage.setItem(
-      "finanze-bottom-nav",
+      "ferrofolio-bottom-nav",
       JSON.stringify({ version: 1, bar, menu }),
     )
   const tree = () => (
