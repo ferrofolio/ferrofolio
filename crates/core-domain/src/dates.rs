@@ -37,6 +37,14 @@ pub fn add_days(date: Date, days: i64) -> Option<Date> {
     date.checked_add(span).ok().filter(in_python_range)
 }
 
+/// `(later - earlier).days`: the days from `earlier` to `later`, negative when
+/// `later` is before it.
+pub fn days_between(later: Date, earlier: Date) -> i64 {
+    later
+        .since(earlier)
+        .map_or(0, |span| i64::from(span.get_days()))
+}
+
 /// The calendar distance `relativedelta(later, earlier)` for `later >= earlier`,
 /// expressed as whole months plus remaining days.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +71,116 @@ pub fn months_and_days_between(later: Date, earlier: Date) -> Option<MonthsAndDa
     }
     let days = i64::from(later.since(shifted).ok()?.get_days());
     Some(MonthsAndDays { months, days })
+}
+
+/// `date.fromisoformat(text)` for the formats Python accepts for dates:
+/// `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-Www`, `YYYYWww`, `YYYY-Www-D` and `YYYYWwwD`.
+///
+/// A well-formed calendar date that does not exist fails with the message of
+/// Python's `date` constructor, everything else as an invalid isoformat string.
+pub fn iso_date(text: &str) -> Result<Date, String> {
+    let invalid = || {
+        format!(
+            "Invalid isoformat string: {}",
+            crate::pyrepr::repr_str(text)
+        )
+    };
+    let bytes = text.as_bytes();
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = text.get(range)?;
+        part.bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| part.parse().ok())?
+    };
+    let dash = |index: usize| bytes.get(index) == Some(&b'-');
+    let week_marker = |index: usize| bytes.get(index) == Some(&b'W');
+    match bytes.len() {
+        10 if dash(4) && dash(7) => {
+            calendar_date(number(0..4), number(5..7), number(8..10)).ok_or_else(invalid)?
+        }
+        // CPython 3.15 reads a ten-character compact date from its first eight
+        // characters and ignores the rest ("20240101xx" is 1 January 2024).
+        8 | 10 if !dash(4) && !week_marker(4) => {
+            calendar_date(number(0..4), number(4..6), number(6..8)).ok_or_else(invalid)?
+        }
+        10 if dash(4) && week_marker(5) && dash(8) => {
+            week_date(number(0..4), number(6..8), number(9..10)).ok_or_else(invalid)?
+        }
+        8 if dash(4) && week_marker(5) => {
+            week_date(number(0..4), number(6..8), Some(1)).ok_or_else(invalid)?
+        }
+        // The same quirk for compact week dates: "2025W011xx" is 30 December 2024.
+        // CPython counts the UTF-8 bytes, so "2025W011é" has ten as well.
+        8 | 10 if week_marker(4) => {
+            week_date(number(0..4), number(5..7), number(7..8)).ok_or_else(invalid)?
+        }
+        7 if week_marker(4) => {
+            week_date(number(0..4), number(5..7), Some(1)).ok_or_else(invalid)?
+        }
+        _ => Err(invalid()),
+    }
+}
+
+/// A calendar date with the range checks of Python's `date(year, month, day)`.
+/// `None` when a component is not a number.
+fn calendar_date(
+    year: Option<u32>,
+    month: Option<u32>,
+    day: Option<u32>,
+) -> Option<Result<Date, String>> {
+    let (year, month, day) = (year?, month?, day?);
+    if !(1..=9999).contains(&year) {
+        return Some(Err(format!("year must be in 1..9999, not {year}")));
+    }
+    if !(1..=12).contains(&month) {
+        return Some(Err(format!("month must be in 1..12, not {month}")));
+    }
+    let year_number = i16::try_from(year).ok()?;
+    let month_number = i8::try_from(month).ok()?;
+    let days_in_month = Date::new(year_number, month_number, 1)
+        .ok()?
+        .days_in_month();
+    let date = i8::try_from(day)
+        .ok()
+        .and_then(|day| Date::new(year_number, month_number, day).ok());
+    Some(date.ok_or_else(|| {
+        format!("day {day} must be in range 1..{days_in_month} for month {month} in year {year}")
+    }))
+}
+
+/// An ISO week date; `None` when the week or weekday does not exist or a part is not
+/// a number. A date after 9999-12-31 fails like Python's `date` constructor.
+fn week_date(
+    year: Option<u32>,
+    week: Option<u32>,
+    weekday: Option<u32>,
+) -> Option<Result<Date, String>> {
+    let weekday = match weekday? {
+        1 => jiff::civil::Weekday::Monday,
+        2 => jiff::civil::Weekday::Tuesday,
+        3 => jiff::civil::Weekday::Wednesday,
+        4 => jiff::civil::Weekday::Thursday,
+        5 => jiff::civil::Weekday::Friday,
+        6 => jiff::civil::Weekday::Saturday,
+        7 => jiff::civil::Weekday::Sunday,
+        _ => return None,
+    };
+    let year = i16::try_from(year?).ok()?;
+    let week = i8::try_from(week?).ok()?;
+    match jiff::civil::ISOWeekDate::new(year, week, weekday) {
+        Ok(date) => {
+            Some(Ok(date.date())).filter(|date| date.as_ref().is_ok_and(|date| date.year() >= 1))
+        }
+        // The week exists, but this day of it falls into year 10000.
+        Err(_)
+            if year == 9999
+                && jiff::civil::ISOWeekDate::new(year, week, jiff::civil::Weekday::Monday)
+                    .is_ok() =>
+        {
+            Some(Err("year must be in 1..9999, not 10000".to_owned()))
+        }
+        Err(_) => None,
+    }
 }
 
 #[cfg(test)]

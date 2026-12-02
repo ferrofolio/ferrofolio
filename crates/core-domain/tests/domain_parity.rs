@@ -22,6 +22,7 @@ use core_domain::Uuid;
 use core_domain::auto_contributions::{
     ContributionFrequency, ContributionTargetSubtype, ContributionTargetType,
 };
+use core_domain::available_sources::FinancialEntityStatus;
 use core_domain::commodity::{
     COMMODITY_HISTORIC_CUTOFF, CommodityType, WeightUnit, to_troy_ounces, weight_conversion,
 };
@@ -32,6 +33,7 @@ use core_domain::crypto::{
     AddressSource, CryptoCurrencyType, CryptoFetchResult, CryptoFetchResults,
     CryptoFetchedPosition, CryptoPositionType, CryptoWalletConnectionFailureCode, crypto_rate_key,
 };
+use core_domain::crypto_chain::normalize_crypto_chain;
 use core_domain::dates::Date;
 use core_domain::datetime::DateTime;
 use core_domain::dezimal::{ArithmeticError, Dezimal};
@@ -40,7 +42,13 @@ use core_domain::entity::{
     Entity, EntityOrigin, EntityType, Feature, TransactionKind, is_account_scoped_entity,
 };
 use core_domain::exception::PositionError;
-use core_domain::external_integration::ExternalIntegrationId;
+use core_domain::external_entity::{
+    EXTERNAL_ENTITY_FEATURES, EXTERNAL_ENTITY_TRANSACTION_KINDS, ExternalEntitySetupResponseCode,
+    ExternalEntityStatus, PsuType,
+};
+use core_domain::external_integration::{
+    AIProviderFamily, ExternalIntegrationId, ExternalIntegrationStatus, ExternalIntegrationType,
+};
 use core_domain::fetch_record::DataSource;
 use core_domain::global_position::{
     AccountType, AssetType, CardType, CreditDetail, CryptoCurrencyPosition, Deposit,
@@ -48,8 +56,16 @@ use core_domain::global_position::{
     InstallmentFrequency, InterestType, Loan, LoanType, MarginType, PositionDirection, ProductType,
     RealEstateCFDetail, StockDetail, compute_investment_hash, compute_loan_hash,
 };
+use core_domain::historic::{HistoricSortBy, HistoricTxDeletion, SortOrder};
+use core_domain::money_event::{MoneyEventFrequency, MoneyEventType};
+use core_domain::native_entities::NATIVE_ENTITIES;
+use core_domain::native_entity::{
+    CredentialType, EntitySessionCategory, EntitySetupLoginType, NativeEntity, PinChannel,
+};
 use core_domain::profitability::{ProfitabilityTerms, annualized_profitability};
 use core_domain::public_key::{CoinType, ScriptType};
+use core_domain::transactions::{LabelOrigin, TransactionSortBy, TransactionSortOrder, TxType};
+use core_domain::virtual_data::VirtualDataSource;
 use serde_json::Value;
 
 const ENUMS: &str = include_str!("fixtures/domain_enums.json");
@@ -172,12 +188,41 @@ fn rust_enums() -> BTreeMap<&'static str, (&'static str, Vec<&'static str>)> {
         ("commodity.WeightUnit", values::<WeightUnit>()),
         ("crypto.AddressSource", values::<AddressSource>()),
         ("crypto.CryptoCurrencyType", values::<CryptoCurrencyType>()),
+        (
+            "instrument.InstrumentType",
+            values::<core_domain::instrument::InstrumentType>(),
+        ),
+        (
+            "instrument_issuer.KnownIssuer",
+            values::<core_domain::instrument_issuer::KnownIssuer>(),
+        ),
         ("crypto.CryptoPositionType", values::<CryptoPositionType>()),
         (
             "crypto.CryptoWalletConnectionFailureCode",
             values::<CryptoWalletConnectionFailureCode>(),
         ),
         ("earnings_expenses.FlowFrequency", values::<FlowFrequency>()),
+        ("historic.HistoricSortBy", values::<HistoricSortBy>()),
+        (
+            "historic.HistoricTxDeletion",
+            values::<HistoricTxDeletion>(),
+        ),
+        ("historic.SortOrder", values::<SortOrder>()),
+        (
+            "money_event.MoneyEventFrequency",
+            values::<MoneyEventFrequency>(),
+        ),
+        ("money_event.MoneyEventType", values::<MoneyEventType>()),
+        ("transactions.LabelOrigin", values::<LabelOrigin>()),
+        (
+            "transactions.TransactionSortBy",
+            values::<TransactionSortBy>(),
+        ),
+        (
+            "transactions.TransactionSortOrder",
+            values::<TransactionSortOrder>(),
+        ),
+        ("transactions.TxType", values::<TxType>()),
         ("entity.EntityOrigin", values::<EntityOrigin>()),
         ("entity.EntityType", values::<EntityType>()),
         ("entity.Feature", values::<Feature>()),
@@ -187,6 +232,42 @@ fn rust_enums() -> BTreeMap<&'static str, (&'static str, Vec<&'static str>)> {
             values::<ExternalIntegrationId>(),
         ),
         ("fetch_record.DataSource", values::<DataSource>()),
+        (
+            "gains_timeline.FixedIncomeAccrual",
+            values::<core_domain::gains_timeline::FixedIncomeAccrual>(),
+        ),
+        (
+            "gains_timeline.GainsCalculationMode",
+            values::<core_domain::gains_timeline::GainsCalculationMode>(),
+        ),
+        (
+            "gains_timeline.GainsMethod",
+            values::<core_domain::gains_timeline::GainsMethod>(),
+        ),
+        (
+            "gains_timeline.GainsBasis",
+            values::<core_domain::gains_timeline::GainsBasis>(),
+        ),
+        (
+            "gains_timeline.GainsQuality",
+            values::<core_domain::gains_timeline::GainsQuality>(),
+        ),
+        (
+            "gains_timeline.GainsBasisStatus",
+            values::<core_domain::gains_timeline::GainsBasisStatus>(),
+        ),
+        (
+            "gains_timeline.GainsWarning",
+            values::<core_domain::gains_timeline::GainsWarning>(),
+        ),
+        (
+            "gains_timeline.GainsNotApplicableReason",
+            values::<core_domain::gains_timeline::GainsNotApplicableReason>(),
+        ),
+        (
+            "gains_timeline.GainsFlowProvenance",
+            values::<core_domain::gains_timeline::GainsFlowProvenance>(),
+        ),
         ("global_position.AccountType", values::<AccountType>()),
         ("global_position.AssetType", values::<AssetType>()),
         ("global_position.CardType", values::<CardType>()),
@@ -210,6 +291,70 @@ fn rust_enums() -> BTreeMap<&'static str, (&'static str, Vec<&'static str>)> {
         ("global_position.ProductType", values::<ProductType>()),
         ("public_key.CoinType", values::<CoinType>()),
         ("public_key.ScriptType", values::<ScriptType>()),
+        (
+            "available_sources.FinancialEntityStatus",
+            values::<FinancialEntityStatus>(),
+        ),
+        ("native_entity.PinChannel", values::<PinChannel>()),
+        ("native_entity.CredentialType", values::<CredentialType>()),
+        (
+            "native_entity.EntitySetupLoginType",
+            values::<EntitySetupLoginType>(),
+        ),
+        (
+            "native_entity.EntitySessionCategory",
+            values::<EntitySessionCategory>(),
+        ),
+        (
+            "virtual_data.VirtualDataSource",
+            values::<VirtualDataSource>(),
+        ),
+        (
+            "external_entity.ExternalEntityStatus",
+            values::<ExternalEntityStatus>(),
+        ),
+        ("external_entity.PsuType", values::<PsuType>()),
+        (
+            "external_entity.ExternalEntitySetupResponseCode",
+            values::<ExternalEntitySetupResponseCode>(),
+        ),
+        (
+            "external_integration.ExternalIntegrationType",
+            values::<ExternalIntegrationType>(),
+        ),
+        (
+            "external_integration.ExternalIntegrationStatus",
+            values::<ExternalIntegrationStatus>(),
+        ),
+        (
+            "external_integration.AIProviderFamily",
+            values::<AIProviderFamily>(),
+        ),
+        (
+            "ai.AIClientFeature",
+            values::<core_domain::ai::AIClientFeature>(),
+        ),
+        ("ai.AITask", values::<core_domain::ai::AITask>()),
+        (
+            "cashflow.CashflowGranularity",
+            values::<core_domain::cashflow::CashflowGranularity>(),
+        ),
+        (
+            "mcp.McpToolCategory",
+            values::<core_domain::mcp::McpToolCategory>(),
+        ),
+        (
+            "real_estate.RealEstateFlowSubtype",
+            values::<core_domain::real_estate::RealEstateFlowSubtype>(),
+        ),
+        (
+            "template_fields.TemplateFieldType",
+            values::<core_domain::template_fields::TemplateFieldType>(),
+        ),
+        (
+            "template_type.TemplateType",
+            values::<core_domain::template_type::TemplateType>(),
+        ),
     ])
 }
 
@@ -758,5 +903,159 @@ fn credit_availability() {
             expected(case).map(dezimal),
             "{case}"
         );
+    }
+}
+
+fn names<E: StrEnum>(members: &[E]) -> Value {
+    Value::from(
+        members
+            .iter()
+            .map(|member| member.as_str())
+            .collect::<Vec<_>>(),
+    )
+}
+
+fn optional<T: Into<Value>>(value: Option<T>) -> Value {
+    value.map_or(Value::Null, Into::into)
+}
+
+/// A native entity as Python's `asdict` gives it, with its class name.
+fn native_json(native: &NativeEntity) -> Value {
+    let base =
+        |id: Uuid, name: &str, natural_id, r#type: EntityType, origin: EntityOrigin, icon_url| {
+            serde_json::json!({
+                "id": id.to_string(),
+                "name": name,
+                "natural_id": optional(natural_id),
+                "type": r#type.as_str(),
+                "origin": origin.as_str(),
+                "icon_url": optional(icon_url),
+            })
+        };
+    let exchange = matches!(native, NativeEntity::CryptoExchange(_));
+    let (class, mut fields, extra) = match native {
+        NativeEntity::Financial(native) | NativeEntity::CryptoExchange(native) => (
+            if exchange {
+                "NativeCryptoExchangeEntity"
+            } else {
+                "NativeFinancialEntity"
+            },
+            base(
+                native.id,
+                native.name,
+                native.natural_id,
+                native.r#type,
+                native.origin,
+                native.icon_url,
+            ),
+            serde_json::json!({
+                "setup_login_type": native.setup_login_type.as_str(),
+                "session_category": native.session_category.as_str(),
+                "credentials_template": native
+                    .credentials_template
+                    .iter()
+                    .map(|(name, kind)| ((*name).to_owned(), Value::from(kind.as_str())))
+                    .collect::<serde_json::Map<_, _>>(),
+                "features": names(native.features),
+                "products": names(native.products),
+                "pin": native.pin.map(|pin| serde_json::json!({
+                    "positions": pin.positions,
+                    "channel": optional(pin.channel.map(|channel| channel.as_str())),
+                    "pattern": optional(pin.pattern),
+                })),
+                "transaction_kinds": names(native.transaction_kinds),
+            }),
+        ),
+        NativeEntity::CryptoWallet(native) => (
+            "NativeCryptoWalletEntity",
+            base(
+                native.id,
+                native.name,
+                native.natural_id,
+                native.r#type,
+                native.origin,
+                native.icon_url,
+            ),
+            serde_json::json!({
+                "features": names(native.features),
+                "required_external_integrations": names(native.required_external_integrations),
+                "allows_hd_wallet": native.allows_hd_wallet,
+            }),
+        ),
+        NativeEntity::Entity(native) => (
+            "Entity",
+            base(
+                native.id,
+                native.name,
+                native.natural_id,
+                native.r#type,
+                native.origin,
+                native.icon_url,
+            ),
+            serde_json::json!({}),
+        ),
+    };
+    if let (Value::Object(fields), Value::Object(extra)) = (&mut fields, extra) {
+        fields.extend(extra);
+    }
+    serde_json::json!({ "class": class, "fields": fields })
+}
+
+#[test]
+fn native_entities_are_pythons() {
+    let python = cases("native_entities");
+    let rust: Vec<Value> = NATIVE_ENTITIES.iter().map(native_json).collect();
+    assert_eq!(Value::from(rust), python);
+}
+
+#[test]
+fn features_are_named_by_their_values() {
+    for (name, value) in cases("feature_names").as_object().unwrap() {
+        assert_eq!(name, text(value), "Feature[{name}] is read by name");
+        assert!(Feature::from_value(name).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn external_integrations_have_pythons_tables() {
+    for case in cases("external_integrations").as_array().unwrap() {
+        let id: ExternalIntegrationId = parse_enum(&case["id"]);
+        let family = id.ai_provider_family();
+        assert_eq!(
+            optional(family.map(|family| family.as_str())),
+            case["family"],
+            "{case}"
+        );
+        assert_eq!(
+            optional(family.map(AIProviderFamily::display_name)),
+            case["family_name"],
+            "{case}"
+        );
+        let schema = id.payload_schema().map(|schema| {
+            schema
+                .iter()
+                .map(|(field, label)| Value::from(vec![*field, *label]))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(optional(schema), case["payload_schema"], "{case}");
+        assert_eq!(
+            optional(id.optional_fields().map(|fields| fields.to_vec())),
+            case["optional_fields"],
+            "{case}"
+        );
+    }
+    let constants = cases("external_entity_constants");
+    assert_eq!(names(&EXTERNAL_ENTITY_FEATURES), constants["features"]);
+    assert_eq!(
+        names(&EXTERNAL_ENTITY_TRANSACTION_KINDS),
+        constants["transaction_kinds"]
+    );
+}
+
+#[test]
+fn crypto_chains_are_normalized_like_python() {
+    for case in cases("normalize_crypto_chain").as_array().unwrap() {
+        let result = normalize_crypto_chain(case["chain"].as_str());
+        assert_eq!(optional(result), case["result"], "{case}");
     }
 }

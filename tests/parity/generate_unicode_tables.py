@@ -5,7 +5,7 @@
     python tests/parity/generate_unicode_tables.py --check
 
 The tables follow the Unicode database of the running Python, so run this with the
-Python version the backend uses (3.14, Unicode 16.0.0). --check exits with status 1
+Python version the backend uses (3.15, Unicode 17.0.0). --check exits with status 1
 when a file does not match what this Python produces.
 """
 
@@ -65,7 +65,7 @@ def digits_table():
     lines = ["    " + " ".join(items[i : i + 10]) for i in range(0, len(items), 10)]
     return (
         "/// First code point of every block of ten decimal digits (Unicode category Nd) in\n"
-        f"/// Unicode {unicodedata.unidata_version}, the version of Python 3.14. Every block "
+        f"/// Unicode {unicodedata.unidata_version}, the version of Python 3.15. Every block "
         "holds the digits 0 to 9 in\n"
         "/// order, so a digit's value is its distance from the start of its block. Generated\n"
         f"/// with `unicodedata`; the blocks cover all {10 * len(zeros)} Nd characters.\n"
@@ -77,7 +77,7 @@ def printable_table():
     ranges = non_printable_ranges()
     lines = [f"    (0x{first:05X}, 0x{last:05X})," for first, last in ranges]
     return (
-        "/// Inclusive ranges of the code points Python 3.14 "
+        "/// Inclusive ranges of the code points Python 3.15 "
         f"(Unicode {unicodedata.unidata_version}) does\n"
         "/// not print in `repr()`: control, format, surrogate, private-use and unassigned\n"
         "/// characters and all separators except the ASCII space. Generated with\n"
@@ -88,9 +88,121 @@ def printable_table():
     )
 
 
+def _rust_char(character):
+    return f"\\u{{{ord(character):X}}}"
+
+
+def glob_table():
+    # The backend's own function, so that a change to it or to the Unicode
+    # database shows here. Imported late: the other tables need no backend.
+    sys.path.insert(0, str(ROOT / "ferrofolio"))
+    from infrastructure.repository.transaction.transaction_repository import (
+        _glob_char,
+    )
+
+    entries = []
+    for code in range(sys.maxunicode + 1):
+        if 0xD800 <= code <= 0xDFFF:
+            continue
+        character = chr(code)
+        pattern = _glob_char(character)
+        if pattern != character:
+            text = "".join(
+                part
+                if part.isascii() and part.isprintable() and part not in '\\"'
+                else _rust_char(part)
+                for part in pattern
+            )
+            entries.append(f"    ('{_rust_char(character)}', \"{text}\"),")
+    return (
+        "/// `_glob_char` of every character whose class is not the character itself,\n"
+        "/// sorted by character. Generated with the backend's `_glob_char` on Python 3.15\n"
+        f"/// (Unicode {unicodedata.unidata_version}).\n"
+        "#[rustfmt::skip]\n"
+        f"static GLOB_CHARS: [(char, &str); {len(entries)}] = [\n"
+        + "\n".join(entries)
+        + "\n];"
+    )
+
+
+HANGUL_FIRST, HANGUL_LAST = 0xAC00, 0xD7A3
+
+
+def _fold(character):
+    """`normalize_text` of the backend's labeling for one character, before it
+    splits on whitespace: NFKD without combining marks, case folded. The whole
+    function works character by character (see python_text.rs)."""
+    decomposed = unicodedata.normalize("NFKD", character)
+    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
+
+
+def _rust_text(text):
+    return "".join(
+        part
+        if part.isascii() and part.isprintable() and part not in '\\"'
+        else _rust_char(part)
+        for part in text
+    )
+
+
+def fold_table():
+    entries = []
+    for code in range(sys.maxunicode + 1):
+        if 0xD800 <= code <= 0xDFFF or HANGUL_FIRST <= code <= HANGUL_LAST:
+            continue
+        character = chr(code)
+        folded = _fold(character)
+        if folded != character:
+            entries.append(
+                f"    ('{_rust_char(character)}', \"{_rust_text(folded)}\"),"
+            )
+    return (
+        '/// Every character that `unicodedata.normalize("NFKD")`, removing the\n'
+        "/// combining marks and `str.casefold()` change, with what they make of it,\n"
+        "/// sorted by character; Hangul syllables are decomposed by their formula\n"
+        f"/// instead. Generated on Python 3.15 (Unicode {unicodedata.unidata_version}).\n"
+        "#[rustfmt::skip]\n"
+        f"static FOLDED_CHARS: [(char, &str); {len(entries)}] = [\n"
+        + "\n".join(entries)
+        + "\n];"
+    )
+
+
+def word_table():
+    ranges = []
+    start = None
+    for code in range(sys.maxunicode + 2):
+        word = (
+            code <= sys.maxunicode
+            and not 0xD800 <= code <= 0xDFFF
+            and (chr(code).isalnum() or chr(code) == "_")
+        )
+        if word and start is None:
+            start = code
+        if not word and start is not None:
+            ranges.append((start, code - 1))
+            start = None
+    lines = [f"    (0x{first:05X}, 0x{last:05X})," for first, last in ranges]
+    return (
+        "/// Inclusive ranges of the characters `\\w` matches in Python's `re` for a\n"
+        "/// `str`: `str.isalnum()` or `_`. Generated on Python 3.15 "
+        f"(Unicode {unicodedata.unidata_version}).\n"
+        "#[rustfmt::skip]\n"
+        f"static WORD_RANGES: [(u32, u32); {len(ranges)}] = [\n"
+        + "\n".join(lines)
+        + "\n];"
+    )
+
+
+def text_tables():
+    return fold_table() + "\n\n" + word_table()
+
+
 TABLES = {
     ROOT / "crates/core-domain/src/unicode_digits.rs": digits_table,
+    ROOT / "crates/core-domain/src/python_text.rs": text_tables,
     ROOT / "crates/core-domain/src/python_printable.rs": printable_table,
+    ROOT / "crates/infra-db/src/glob.rs": glob_table,
 }
 
 
@@ -101,14 +213,14 @@ def render(path, table):
     return text[:start] + table() + text[end:]
 
 
-UNICODE_VERSION = "16.0.0"
+UNICODE_VERSION = "17.0.0"
 
 
 def main():
     require_ci_python()
     if unicodedata.unidata_version != UNICODE_VERSION:
         print(
-            f"needs the Unicode {UNICODE_VERSION} database of Python 3.14, this Python "
+            f"needs the Unicode {UNICODE_VERSION} database of Python 3.15, this Python "
             f"has {unicodedata.unidata_version}",
             file=sys.stderr,
         )

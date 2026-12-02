@@ -10,7 +10,7 @@
 //! many inputs.
 
 use jiff::Timestamp;
-use jiff::tz::TimeZone;
+pub use jiff::tz::TimeZone;
 
 use crate::dates::Date;
 
@@ -235,6 +235,41 @@ impl DateTime {
         self.offset
     }
 
+    /// Whether the value has an offset, as an aware `datetime` has.
+    pub fn is_aware(&self) -> bool {
+        self.offset.is_some()
+    }
+
+    /// How Python orders two datetimes: by instant when both are aware, by wall
+    /// time when both are naive. `None` for a naive and an aware one, which Python
+    /// refuses to order with a `TypeError`.
+    pub fn python_cmp(&self, other: &DateTime) -> Option<std::cmp::Ordering> {
+        match (self.offset, other.offset) {
+            (Some(_), Some(_)) => Some(self.timestamp_micros()?.cmp(&other.timestamp_micros()?)),
+            (None, None) => Some(
+                (
+                    self.year,
+                    self.month,
+                    self.day,
+                    self.hour,
+                    self.minute,
+                    self.second,
+                    self.microsecond,
+                )
+                    .cmp(&(
+                        other.year,
+                        other.month,
+                        other.day,
+                        other.hour,
+                        other.minute,
+                        other.second,
+                        other.microsecond,
+                    )),
+            ),
+            _ => None,
+        }
+    }
+
     /// `datetime.isoformat()`.
     pub fn isoformat(&self) -> String {
         let mut text = format!(
@@ -267,6 +302,58 @@ impl DateTime {
                 + i128::from(self.microsecond)
                 - i128::from(offset.microseconds),
         )
+    }
+
+    /// The instant and the local date of this value made aware in `time_zone` as
+    /// the gains timeline's repository does: `replace(tzinfo=tzlocal())` of a naive
+    /// value, `astimezone(tzlocal())` of an aware one. The instant is in
+    /// microseconds since 1970. A local wall time that is skipped moves forward by
+    /// the gap and one that is repeated is the earlier, as Python's `fold=0` does;
+    /// `None` only outside the years Python's `datetime` holds.
+    pub fn local_instant(&self, time_zone: &TimeZone) -> Option<(i128, Date)> {
+        let civil = match self.offset {
+            None => jiff::civil::DateTime::new(
+                i16::try_from(self.year).ok()?,
+                i8::try_from(self.month).ok()?,
+                i8::try_from(self.day).ok()?,
+                i8::try_from(self.hour).ok()?,
+                i8::try_from(self.minute).ok()?,
+                i8::try_from(self.second).ok()?,
+                i32::try_from(self.microsecond * 1000).ok()?,
+            )
+            .ok()?,
+            Some(_) => {
+                let micros = i64::try_from(self.timestamp_micros()?).ok()?;
+                time_zone.to_datetime(Timestamp::from_microsecond(micros).ok()?)
+            }
+        };
+        if !(1..=MAX_YEAR).contains(&i64::from(civil.year())) {
+            return None;
+        }
+        let instant = time_zone
+            .to_ambiguous_timestamp(civil)
+            .compatible()
+            .ok()?
+            .as_microsecond();
+        Some((i128::from(instant), civil.date()))
+    }
+
+    /// `value.astimezone(tzlocal())` of an aware datetime, with `time_zone` as the
+    /// local time zone; `None` for a naive one and outside the calendar.
+    pub fn to_local(&self, time_zone: &TimeZone) -> Option<DateTime> {
+        let micros = i64::try_from(self.timestamp_micros()?).ok()?;
+        let timestamp = Timestamp::from_microsecond(micros).ok()?;
+        DateTime::from_zoned(&timestamp.to_zoned_datetime(time_zone.clone()))
+    }
+
+    /// `datetime.combine(day, time.min, tzinfo=tzlocal())`: midnight of a day,
+    /// aware in `time_zone`.
+    pub fn local_midnight(day: Date, time_zone: &TimeZone) -> Option<DateTime> {
+        let zoned = time_zone
+            .to_ambiguous_zoned_datetime(day.to_datetime(jiff::civil::Time::midnight()))
+            .compatible()
+            .ok()?;
+        DateTime::from_zoned(&zoned)
     }
 
     /// `self.astimezone()` of a naive datetime, with `time_zone` as the local time
@@ -516,7 +603,9 @@ fn parse_time(bytes: Bytes<'_>, start: usize, end: usize) -> Result<Time, Invali
     }
     let sign = if bytes.at(zone) == b'-' { -1 } else { 1 };
     let ([hours, minutes, seconds], microseconds, more) = parse_hh_mm_ss_ff(bytes, zone + 1, end)?;
-    if more {
+    // Since Python 3.15 the fields of an offset must be in the ranges of a time
+    // (`check_time_args`); before, `+05:99` read as `+06:39`.
+    if hours > 23 || minutes > 59 || seconds > 59 || more {
         return Err(InvalidIsoformat);
     }
     time.offset = Some(
@@ -703,6 +792,94 @@ impl Local<'_> {
     }
 }
 
+/// The text `datetime.isoformat()` writes of a `datetime` field of a pydantic
+/// dataclass read from `text`, for the forms Rust reads exactly as pydantic does:
+/// `YYYY-MM-DD`, at midnight, or `YYYY-MM-DD` with `T`, `t`, a space or `_`, then
+/// `HH:MM`, optionally `:SS` with a fraction of up to six digits after `.` or `,`,
+/// and optionally `Z`, `z`, `±HH:MM` or `±HHMM`. `None` for any other form: pydantic
+/// rejects some of them and reads others, such as a number of seconds since 1970,
+/// in ways Rust leaves to Python.
+pub fn pydantic_datetime(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let number = |range: std::ops::Range<usize>| -> Option<u32> {
+        let part = bytes.get(range)?;
+        if !part.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        part.iter().try_fold(0u32, |value, digit| {
+            Some(value * 10 + u32::from(digit - b'0'))
+        })
+    };
+    let at = |index: usize| bytes.get(index).copied();
+    if at(4) != Some(b'-') || at(7) != Some(b'-') {
+        return None;
+    }
+    let date = Date::new(
+        i16::try_from(number(0..4)?).ok()?,
+        i8::try_from(number(5..7)?).ok()?,
+        i8::try_from(number(8..10)?).ok()?,
+    )
+    .ok()
+    .filter(|date| date.year() >= 1)?;
+    if bytes.len() == 10 {
+        return Some(format!("{date}T00:00:00"));
+    }
+    if !matches!(at(10), Some(b'T' | b't' | b' ' | b'_')) || at(13) != Some(b':') {
+        return None;
+    }
+    let hour = number(11..13).filter(|hour| *hour < 24)?;
+    let minute = number(14..16).filter(|minute| *minute < 60)?;
+    let mut index = 16;
+    let mut second = 0;
+    let mut microsecond = 0;
+    if at(index) == Some(b':') {
+        second = number(17..19).filter(|second| *second < 60)?;
+        index = 19;
+        if matches!(at(index), Some(b'.' | b',')) {
+            let digits = bytes
+                .get(index + 1..)?
+                .iter()
+                .take_while(|byte| byte.is_ascii_digit())
+                .count();
+            if !(1..=6).contains(&digits) {
+                return None;
+            }
+            let fraction = number(index + 1..index + 1 + digits)?;
+            microsecond = fraction * 10u32.pow(u32::try_from(6 - digits).ok()?);
+            index += 1 + digits;
+        }
+    }
+    let offset = match bytes.get(index..)? {
+        [] => None,
+        [b'Z' | b'z'] => Some(0),
+        [sign @ (b'+' | b'-'), rest @ ..] => {
+            let (hours, minutes) = match rest {
+                [_, _, b':', _, _] => {
+                    (number(index + 1..index + 3)?, number(index + 4..index + 6)?)
+                }
+                [_, _, _, _] => (number(index + 1..index + 3)?, number(index + 3..index + 5)?),
+                _ => return None,
+            };
+            if hours >= 24 || minutes >= 60 {
+                return None;
+            }
+            let minutes = i64::from(hours * 60 + minutes);
+            Some(if *sign == b'-' { -minutes } else { minutes })
+        }
+        _ => return None,
+    };
+    let mut iso = format!("{date}T{hour:02}:{minute:02}:{second:02}");
+    if microsecond != 0 {
+        iso.push_str(&format!(".{microsecond:06}"));
+    }
+    if let Some(offset) = offset {
+        let sign = if offset < 0 { '-' } else { '+' };
+        let offset = offset.unsigned_abs();
+        iso.push_str(&format!("{sign}{:02}:{:02}", offset / 60, offset % 60));
+    }
+    Some(iso)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -762,11 +939,18 @@ mod tests {
             parse("2026-03-01T10:00:00 +01:00").as_deref(),
             Some("2026-03-01T10:00:00+01:00")
         );
+        assert_eq!(
+            parse("2026-03-01T10:00:00+23:59:59.999999").as_deref(),
+            Some("2026-03-01T10:00:00+23:59:59.999999")
+        );
         for invalid in [
             "2026-3-1",
             "2026-02-30",
             "2026-03-01T10:00z",
             "2026-03-01T10:00:00+24:00",
+            "2026-03-01T10:00:00+05:99",
+            "2026-03-01T10:00:00-0060",
+            "2026-03-01T10:00:00+00:00:60",
             "x",
         ] {
             assert_eq!(parse(invalid), None, "{invalid}");
@@ -802,6 +986,47 @@ mod tests {
         assert_eq!(
             localized("9999-12-31T22:59:59").unwrap_err().to_string(),
             "year must be in 1..9999, not 10000"
+        );
+    }
+
+    #[test]
+    fn local_instants_use_fold_zero() {
+        let zone = TimeZone::posix("CET-1CEST,M3.5.0,M10.5.0/3").unwrap();
+        let instant = |text: &str| {
+            DateTime::from_isoformat(text)
+                .unwrap()
+                .local_instant(&zone)
+                .map(|(micros, day)| (micros, day.to_string()))
+        };
+        let expected = |text: &str| {
+            DateTime::from_isoformat(text)
+                .unwrap()
+                .timestamp_micros()
+                .unwrap()
+        };
+        // A repeated wall time is the earlier instant, as `fold=0` makes it.
+        assert_eq!(
+            instant("2026-10-25T02:30:00"),
+            Some((
+                expected("2026-10-25T00:30:00Z"),
+                "2026-10-25".to_owned()
+            ))
+        );
+        // A skipped wall time moves forward by the gap, as `fold=0` does.
+        assert_eq!(
+            instant("2026-03-29T02:30:00"),
+            Some((
+                expected("2026-03-29T01:30:00Z"),
+                "2026-03-29".to_owned()
+            ))
+        );
+        // An aware value keeps its instant and takes the local date.
+        assert_eq!(
+            instant("2026-10-25T00:30:00Z"),
+            Some((
+                expected("2026-10-25T00:30:00Z"),
+                "2026-10-25".to_owned()
+            ))
         );
     }
 

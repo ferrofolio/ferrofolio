@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Savings calculation types from `finanze/domain/calculations.py`.
+//! Savings calculation types from `ferrofolio/domain/calculations.py`.
 
 use crate::dezimal::Dezimal;
 

@@ -25,6 +25,7 @@ import json
 import random
 import sys
 from contextlib import contextmanager
+from dataclasses import asdict
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
@@ -33,24 +34,44 @@ from uuid import UUID
 from ci_python import require_ci_python
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "finanze"))
+sys.path.insert(0, str(ROOT / "ferrofolio"))
 
 # Check the interpreter before importing the domain modules: they need third-party
 # packages that a developer running the wrong Python may not have installed.
 require_ci_python()
 
+import domain.ai as ai  # noqa: E402
 import domain.auto_contributions as auto_contributions  # noqa: E402
+import domain.available_sources as available_sources  # noqa: E402
+import domain.cashflow as cashflow  # noqa: E402
 import domain.commodity as commodity  # noqa: E402
 import domain.constants as constants  # noqa: E402
 import domain.crypto as crypto  # noqa: E402
+import domain.crypto_chain as crypto_chain  # noqa: E402
 import domain.earnings_expenses as earnings_expenses  # noqa: E402
 import domain.entity as entity  # noqa: E402
 import domain.entity_account as entity_account  # noqa: E402
+import domain.euribor as euribor  # noqa: E402
+import domain.exchange_rate as exchange_rate  # noqa: E402
+import domain.instrument as instrument  # noqa: E402
+import domain.instrument_issuer as instrument_issuer  # noqa: E402
+import domain.external_entity as external_entity  # noqa: E402
 import domain.external_integration as external_integration  # noqa: E402
 import domain.fetch_record as fetch_record  # noqa: E402
+import domain.gains_timeline as gains_timeline  # noqa: E402
 import domain.global_position as global_position  # noqa: E402
+import domain.historic as historic  # noqa: E402
+import domain.mcp as mcp  # noqa: E402
+import domain.money_event as money_event  # noqa: E402
+import domain.native_entities as native_entities  # noqa: E402
+import domain.native_entity as native_entity  # noqa: E402
 import domain.profitability as profitability  # noqa: E402
 import domain.public_key as public_key  # noqa: E402
+import domain.real_estate as real_estate  # noqa: E402
+import domain.template_fields as template_fields  # noqa: E402
+import domain.template_type as template_type  # noqa: E402
+import domain.transactions as transactions  # noqa: E402
+import domain.virtual_data as virtual_data  # noqa: E402
 from domain.dezimal import Dezimal  # noqa: E402
 from domain.exception.exceptions import MissingFieldsError  # noqa: E402
 
@@ -60,20 +81,54 @@ CASES = "domain_cases.json"
 # Modules ported completely: every enum they define must exist in Rust.
 COMPLETE_MODULES = [
     auto_contributions,
+    available_sources,
     commodity,
     crypto,
+    crypto_chain,
     entity,
     entity_account,
+    euribor,
+    exchange_rate,
     fetch_record,
+    gains_timeline,
     global_position,
+    instrument,
+    instrument_issuer,
+    money_event,
+    native_entities,
+    native_entity,
     profitability,
     public_key,
+    virtual_data,
 ]
 
-# Modules ported only as far as the complete ones need them.
+# Modules ported only as far as the complete ones and the ported routes need them.
 PARTIAL_MODULES = {
+    ai: ["AIClientFeature", "AITask"],
+    cashflow: ["CashflowGranularity"],
     earnings_expenses: ["FlowFrequency"],
-    external_integration: ["ExternalIntegrationId"],
+    external_entity: [
+        "ExternalEntityStatus",
+        "PsuType",
+        "ExternalEntitySetupResponseCode",
+    ],
+    external_integration: [
+        "ExternalIntegrationType",
+        "ExternalIntegrationStatus",
+        "ExternalIntegrationId",
+        "AIProviderFamily",
+    ],
+    historic: ["HistoricSortBy", "HistoricTxDeletion", "SortOrder"],
+    mcp: ["McpToolCategory"],
+    real_estate: ["RealEstateFlowSubtype"],
+    template_fields: ["TemplateFieldType"],
+    template_type: ["TemplateType"],
+    transactions: [
+        "TxType",
+        "LabelOrigin",
+        "TransactionSortBy",
+        "TransactionSortOrder",
+    ],
 }
 
 # The date Python's clock reports while cases that depend on today are recorded.
@@ -1064,9 +1119,93 @@ def credit_cases() -> list[dict]:
     ]
 
 
+def _plain(value):
+    """A value of a dataclass as JSON: enums by value, UUIDs as text."""
+    if isinstance(value, dict):
+        return {str(_plain(key)): _plain(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(item) for item in value]
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, UUID):
+        return str(value)
+    return value
+
+
+def native_entity_cases() -> dict:
+    """Every native entity as `asdict` gives it, with its class, and the names of
+    the features, which the repositories read by name."""
+    return {
+        "native_entities": [
+            {"class": type(native).__name__, "fields": _plain(asdict(native))}
+            for native in native_entities.NATIVE_ENTITIES
+        ],
+        "feature_names": {feature.name: feature.value for feature in entity.Feature},
+    }
+
+
+def external_integration_cases() -> dict:
+    return {
+        "external_integrations": [
+            {
+                "id": integration.value,
+                "family": _plain(
+                    external_integration.AI_PROVIDER_FAMILIES.get(integration)
+                ),
+                "family_name": external_integration.AI_PROVIDER_FAMILY_NAMES.get(
+                    external_integration.AI_PROVIDER_FAMILIES.get(integration)
+                ),
+                "payload_schema": (
+                    [
+                        [field, label]
+                        for field, label in external_integration.EXTERNAL_INTEGRATION_PAYLOAD_SCHEMAS[
+                            integration
+                        ].items()
+                    ]
+                    if integration
+                    in external_integration.EXTERNAL_INTEGRATION_PAYLOAD_SCHEMAS
+                    else None
+                ),
+                "optional_fields": (
+                    sorted(
+                        external_integration.EXTERNAL_INTEGRATION_OPTIONAL_FIELDS[
+                            integration
+                        ]
+                    )
+                    if integration
+                    in external_integration.EXTERNAL_INTEGRATION_OPTIONAL_FIELDS
+                    else None
+                ),
+            }
+            for integration in external_integration.ExternalIntegrationId
+        ],
+        "external_entity_constants": {
+            "features": _plain(external_entity.EXTERNAL_ENTITY_FEATURES),
+            "transaction_kinds": _plain(
+                external_entity.EXTERNAL_ENTITY_TRANSACTION_KINDS
+            ),
+        },
+    }
+
+
+def crypto_chain_cases() -> dict:
+    chains = [None, "", "  ", "\x1c", "Ethereum", " BSC ", "binance-smart-chain"]
+    chains += ["Zksync-Era", "solana", "56", "ΟΔΟΣ", "İstanbul", "base\n"]
+    chains += [alias.upper() for alias in crypto_chain.CHAIN_ALIASES]
+    return {
+        "normalize_crypto_chain": [
+            {"chain": chain, "result": crypto_chain.normalize_crypto_chain(chain)}
+            for chain in chains
+        ]
+    }
+
+
 def cases() -> dict:
     groups = {}
     for build in (
+        native_entity_cases,
+        external_integration_cases,
+        crypto_chain_cases,
         entity_cases,
         constant_cases,
         commodity_cases,

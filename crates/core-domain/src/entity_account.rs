@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Accounts within an entity, from `finanze/domain/entity_account.py`.
+//! Accounts within an entity, from `ferrofolio/domain/entity_account.py`.
 
 use uuid::Uuid;
 

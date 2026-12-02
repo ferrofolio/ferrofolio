@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The user's settings, ported from `finanze/domain/settings.py`.
+//! The user's settings, ported from `ferrofolio/domain/settings.py`.
 //!
 //! The types serialize to the shape of Python's `dataclasses.asdict`, which is both
 //! how the backend stores a section and how the API returns it. The validators of
@@ -10,7 +10,6 @@
 use std::collections::HashSet;
 
 use serde::{Serialize, Serializer};
-use serde_json::{Map, Value};
 
 use crate::text;
 
@@ -18,7 +17,7 @@ use crate::text;
 pub const CURRENT_VERSION: u32 = 8;
 /// `MAX_AI_PROVIDERS`: the most providers a list of AI providers may hold.
 pub const MAX_AI_PROVIDERS: usize = 5;
-/// `MAX_IBAN_LENGTH` of `finanze/domain/transactions.py`.
+/// `MAX_IBAN_LENGTH` of `ferrofolio/domain/transactions.py`.
 pub const MAX_IBAN_LENGTH: usize = 34;
 /// Length limits of a provider and a model name, in characters.
 const PROVIDER_NAME_LENGTH: std::ops::RangeInclusive<usize> = 1..=200;
@@ -68,7 +67,6 @@ value_enum! {
     SettingsSection {
         General = "general",
         Data = "data",
-        Export = "export",
         Importing = "importing",
         Assets = "assets",
         Labeling = "labeling",
@@ -99,11 +97,11 @@ value_enum! {
 }
 
 value_enum! {
-    /// `LabelOrigin` of `finanze/domain/transactions.py`.
+    /// `LabelOrigin` of `ferrofolio/domain/transactions.py`.
     LabelOrigin { Manual = "MANUAL", Rule = "RULE", External = "EXTERNAL" }
 }
 
-/// `WeightUnit.GRAM` of `finanze/domain/commodity.py`, the default weight unit.
+/// `WeightUnit.GRAM` of `ferrofolio/domain/commodity.py`, the default weight unit.
 pub const GRAM: &str = "GRAM";
 
 /// `GeneralConfig`.
@@ -155,89 +153,6 @@ impl Default for AutoRefresh {
 #[serde(rename_all = "camelCase")]
 pub struct DataConfig {
     pub auto_refresh: AutoRefresh,
-}
-
-/// `SheetsGlobalConfig`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SheetsGlobalConfig {
-    pub spreadsheet_id: String,
-    pub datetime_format: Option<String>,
-    pub date_format: Option<String>,
-}
-
-/// `FilterValues`: one value or several.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(untagged)]
-pub enum FilterValues {
-    One(String),
-    Many(Vec<String>),
-}
-
-/// `FilterConfig`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct FilterConfig {
-    pub field: String,
-    pub values: FilterValues,
-}
-
-/// `TemplateConfig`: a template and its parameters, which can be any JSON object.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct TemplateConfig {
-    pub id: String,
-    pub params: Option<Map<String, Value>>,
-}
-
-/// `ExportSheetConfig` and its subclasses for positions, contributions,
-/// transactions and history, which add nothing to it.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ExportSheetConfig {
-    pub range: String,
-    pub spreadsheet_id: Option<String>,
-    pub datetime_format: Option<String>,
-    pub date_format: Option<String>,
-    pub last_update: Option<bool>,
-    pub data: Vec<String>,
-    pub filters: Option<Vec<FilterConfig>>,
-    pub template: Option<TemplateConfig>,
-}
-
-/// `SheetsExportConfig`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct SheetsExportConfig {
-    pub globals: Option<SheetsGlobalConfig>,
-    pub position: Vec<ExportSheetConfig>,
-    pub contributions: Vec<ExportSheetConfig>,
-    pub transactions: Vec<ExportSheetConfig>,
-    pub historic: Vec<ExportSheetConfig>,
-}
-
-/// `ExportConfig`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct ExportConfig {
-    pub sheets: Option<SheetsExportConfig>,
-}
-
-/// `ImportSheetConfig` and its subclasses for positions and transactions.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ImportSheetConfig {
-    pub range: String,
-    pub spreadsheet_id: Option<String>,
-    pub datetime_format: Option<String>,
-    pub date_format: Option<String>,
-    pub last_update: Option<bool>,
-    pub template: Option<TemplateConfig>,
-    pub data: String,
-}
-
-/// `SheetsImportConfig`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct SheetsImportConfig {
-    pub globals: Option<SheetsGlobalConfig>,
-    pub position: Option<Vec<ImportSheetConfig>>,
-    pub transactions: Option<Vec<ImportSheetConfig>>,
 }
 
 /// `AIProviderEntry`. Build it with [`AiProviderEntry::new`], which applies the
@@ -314,7 +229,6 @@ pub struct AiImportConfig {
 /// `ImportConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct ImportConfig {
-    pub sheets: Option<SheetsImportConfig>,
     pub ai: AiImportConfig,
 }
 
@@ -453,7 +367,6 @@ pub struct LabelingConfig {
 pub enum SectionConfig {
     General(GeneralConfig),
     Data(DataConfig),
-    Export(ExportConfig),
     Importing(ImportConfig),
     Assets(AssetConfig),
     Labeling(LabelingConfig),
@@ -472,8 +385,6 @@ pub struct PartialSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<DataConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub export: Option<ExportConfig>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub importing: Option<ImportConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub assets: Option<AssetConfig>,
@@ -491,7 +402,6 @@ impl PartialSettings {
             version: CURRENT_VERSION,
             general: None,
             data: None,
-            export: None,
             importing: None,
             assets: None,
             labeling: None,
@@ -504,7 +414,6 @@ impl PartialSettings {
         match section {
             SectionConfig::General(value) => self.general = Some(value),
             SectionConfig::Data(value) => self.data = Some(value),
-            SectionConfig::Export(value) => self.export = Some(value),
             SectionConfig::Importing(value) => self.importing = Some(value),
             SectionConfig::Assets(value) => self.assets = Some(value),
             SectionConfig::Labeling(value) => self.labeling = Some(value),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Loan calculation types from `finanze/domain/loan_calculator.py`.
+//! Loan calculation types from `ferrofolio/domain/loan_calculator.py`.
 
 use crate::dates::Date;
 use crate::dezimal::Dezimal;

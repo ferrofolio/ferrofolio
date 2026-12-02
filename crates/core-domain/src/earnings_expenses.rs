@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Earnings and expenses, the part of `finanze/domain/earnings_expenses.py` the
+//! Earnings and expenses, the part of `ferrofolio/domain/earnings_expenses.py` the
 //! ported routes read.
 
 use crate::Dezimal;

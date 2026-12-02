@@ -129,7 +129,57 @@ def cases():
         case("pow", Decimal("1e-600000"), 2**62),
         case("pow", Decimal("-1e-600000"), 2**62 + 1),
         case("pow", Decimal("1e-600000"), -(2**62)),
+        # Exponents as Python keeps them: trailing zeros stay, a sum takes the
+        # smaller exponent, also with a zero, an exact quotient the ideal one.
+        case("mul", Decimal("123.4"), Decimal("10")),
+        case("add", Decimal("1.5"), Decimal("0E-5")),
+        case("add", Decimal("1E+10"), Decimal("0E-30")),
+        case("add", Decimal("0.00"), Decimal("0E-5")),
+        case("add", Decimal("-0.00"), Decimal("-0E-1")),
+        case("add", Decimal("0E+2000000"), Decimal("0")),
+        case("sub", Decimal("1.50"), Decimal("1.50")),
+        case("sub", Decimal("5"), Decimal("5.000")),
+        case("add", Decimal("1E+2"), Decimal("-1E+2")),
+        case("add", Decimal("9.5"), Decimal("0.5")),
+        case("neg", Decimal("1E+2")),
+        case("neg", Decimal("-0E+3")),
+        case("mul", Decimal("0.00"), Decimal("5.0")),
+        case("mul", Decimal("0E-2000000"), Decimal("1")),
+        case("div", Decimal("0E-3"), Decimal("2.0")),
+        case("div", Decimal("-0.0"), Decimal("2")),
+        case("div", Decimal("1"), Decimal("4")),
+        case("div", Decimal("1.00"), Decimal("4")),
+        case("div", Decimal("100"), Decimal("1")),
+        case("div", Decimal("1E+2"), Decimal("1")),
+        case("div", Decimal("10"), Decimal("0.5")),
+        case("div", Decimal("2.40"), Decimal("1.2")),
+        case("div", Decimal("12345678901234567890123456789012345678"), Decimal("1")),
+        case("div", Decimal("1E+20"), Decimal("1E-20")),
+        case("pow", Decimal("1.10"), 2),
+        case("pow", Decimal("2.0"), -2),
+        case("pow", Decimal("1.0"), 3),
+        case("pow", Decimal("1.0"), 100),
+        case("pow", Decimal("1.0"), -2),
+        case("pow", Decimal("-1.0"), 3),
+        case("pow", Decimal("0.0"), 2),
+        case("pow", Decimal("5.0"), 0),
+        case("cents", Decimal("1.5")),
+        case("cents", Decimal("0E+5")),
     ]
+    for _ in range(300):
+        # Operands with trailing zeros, and zeros with exponents.
+        a = random_operand(rng, 20).scaleb(0) * Decimal(f"1E{rng.randint(0, 6)}")
+        a = Decimal(f"{a}".replace("E", "0E") if rng.random() < 0.5 else f"{a}")
+        b = random_operand(rng, 20)
+        b = (
+            Decimal(f"{rng.choice(['', '-'])}0E{rng.randint(-40, 10)}")
+            if rng.random() < 0.3
+            else b
+        )
+        for op in ("add", "sub", "mul", "div", "neg"):
+            entries.append(case(op, a, b))
+        entries.append(case("add", b, b))
+        entries.append(case("sub", a, a))
     for _ in range(600):
         a, b = random_operand(rng), random_operand(rng)
         for op in ("add", "sub", "mul", "div", "cmp"):

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Python's `repr()` of a string, which error messages of the Python backend quote
-//! values with.
+//! values with, `repr()` of a float, and `int()` of a text.
 
 use crate::python_printable::is_printable;
 
@@ -90,13 +90,89 @@ pub fn repr_bytes(bytes: &[u8]) -> String {
     out
 }
 
+/// `repr()` of a Python float: the shortest round-trip digits, with an exponent of
+/// at least two digits and an explicit sign (`1e+16`, `1e-05`).
+pub fn repr_float(float: f64) -> String {
+    let debug = format!("{float:?}");
+    match debug.split_once('e') {
+        Some((mantissa, exponent)) => {
+            let (sign, digits) = match exponent.strip_prefix('-') {
+                Some(digits) => ('-', digits),
+                None => ('+', exponent),
+            };
+            format!("{mantissa}e{sign}{digits:0>2}")
+        }
+        None => debug,
+    }
+}
+
+/// What `int(text)` gives for a text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PyInt {
+    /// An integer in the range of `i64`.
+    Value(i64),
+    /// Python fails with a `ValueError`.
+    Invalid,
+    /// An integer outside the range of `i64`, which Python reads exactly, or fails
+    /// to read when it has more than 4300 digits.
+    OutOfRange,
+}
+
+/// `int(text)`: whitespace around, a sign, and decimal digits of any script with
+/// single underscores between them. CPython keeps ASCII characters as they are
+/// and strips only ASCII whitespace among them, so unlike `str.strip()` it keeps
+/// the separators U+001C to U+001F, as Rust's `trim` does.
+pub fn py_int(text: &str) -> PyInt {
+    let stripped = text.trim();
+    let (negative, digits) = match stripped.chars().next() {
+        Some('-') => (true, stripped.get(1..).unwrap_or_default()),
+        Some('+') => (false, stripped.get(1..).unwrap_or_default()),
+        _ => (false, stripped),
+    };
+    let mut value: i128 = 0;
+    let mut out_of_range = false;
+    let mut previous_digit = false;
+    let mut any = false;
+    // CPython refuses more than 4300 digits, leading zeros included; Rust leaves
+    // such a text to Python as one out of range.
+    let mut count: usize = 0;
+    for character in digits.chars() {
+        if character == '_' {
+            if !previous_digit {
+                return PyInt::Invalid;
+            }
+            previous_digit = false;
+            continue;
+        }
+        let Some(digit) = crate::unicode_digits::decimal_digit(character) else {
+            return PyInt::Invalid;
+        };
+        previous_digit = true;
+        any = true;
+        count += 1;
+        out_of_range |= count > 4300;
+        if !out_of_range {
+            value = value * 10 + i128::from(digit);
+            out_of_range = value > i128::from(i64::MAX) + 1;
+        }
+    }
+    if !any || !previous_digit {
+        return PyInt::Invalid;
+    }
+    let signed = if negative { -value } else { value };
+    match i64::try_from(signed) {
+        Ok(value) if !out_of_range => PyInt::Value(value),
+        _ => PyInt::OutOfRange,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn writes_bytes_like_python() {
-        // Recorded from Python 3.14.
+        // Recorded from Python 3.15.
         assert_eq!(repr_bytes(b"INCOME"), "b'INCOME'");
         assert_eq!(repr_bytes(b"it's\x00\xff\\"), "b\"it's\\x00\\xff\\\\\"");
         assert_eq!(repr_bytes(b"a'b\"c\n"), "b'a\\'b\"c\\n'");

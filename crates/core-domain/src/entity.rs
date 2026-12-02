@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Financial entities, from `finanze/domain/entity.py`.
+//! Financial entities, from `ferrofolio/domain/entity.py`.
 
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -33,7 +33,6 @@ str_enum! {
         FinancialInstitution = "FINANCIAL_INSTITUTION",
         CryptoWallet = "CRYPTO_WALLET",
         CryptoExchange = "CRYPTO_EXCHANGE",
-        MarketForecastPlatform = "MARKET_FORECAST_PLATFORM",
         Commodity = "COMMODITY",
     }
 }
@@ -78,10 +77,7 @@ impl Hash for Entity {
 
 /// `ACCOUNT_SCOPED_ENTITY_TYPES`: entities whose positions belong to an account of
 /// the entity rather than to the entity itself.
-pub const ACCOUNT_SCOPED_ENTITY_TYPES: [EntityType; 2] = [
-    EntityType::CryptoExchange,
-    EntityType::MarketForecastPlatform,
-];
+pub const ACCOUNT_SCOPED_ENTITY_TYPES: [EntityType; 1] = [EntityType::CryptoExchange];
 
 /// `is_account_scoped_entity(entity)`.
 pub fn is_account_scoped_entity(entity: &Entity) -> bool {
@@ -122,12 +118,9 @@ mod tests {
     }
 
     #[test]
-    fn exchanges_and_forecast_platforms_are_account_scoped() {
+    fn exchanges_are_account_scoped() {
         for r#type in EntityType::ALL {
-            let scoped = matches!(
-                r#type,
-                EntityType::CryptoExchange | EntityType::MarketForecastPlatform
-            );
+            let scoped = matches!(r#type, EntityType::CryptoExchange);
             assert_eq!(is_account_scoped_entity(&entity("E", *r#type)), scoped);
         }
     }

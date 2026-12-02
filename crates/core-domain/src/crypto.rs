@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Crypto wallets, assets and fetch results, from `finanze/domain/crypto.py`.
+//! Crypto wallets, assets and fetch results, from `ferrofolio/domain/crypto.py`.
 
 use std::ops::Add;
 
@@ -38,9 +38,10 @@ str_enum! {
 /// exchange rate, the contract address in lower case for a token that has one, else
 /// the symbol in upper case. Empty strings count as missing, as in Python.
 ///
-/// Case follows Unicode as the standard library knows it, version 17 for Rust 1.99,
-/// while Python 3.14 knows version 16: the 56 letters added in between change case
-/// here and stay as they are in Python. No ticker symbol or hex address has them.
+/// Case follows Unicode as the standard library knows it, version 18 for Rust 1.100,
+/// while Python 3.15 knows version 17: the 41 letters that gained a case mapping in
+/// between change case here and stay as they are in Python. No ticker symbol or hex
+/// address has them.
 pub fn crypto_rate_key(
     asset_type: CryptoCurrencyType,
     symbol: Option<&str>,

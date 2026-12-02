@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Positions, from `finanze/domain/global_position.py`.
+//! Positions, from `ferrofolio/domain/global_position.py`.
 //!
 //! Python builds every position with its dataclass constructor, which runs
 //! `__post_init__` after assigning the fields. The Rust structs are written as
@@ -54,7 +54,6 @@ str_enum! {
         Bond = "BOND",
         Credit = "CREDIT",
         Derivative = "DERIVATIVE",
-        MarketForecast = "MARKET_FORECAST",
     }
 }
 
@@ -725,28 +724,6 @@ pub struct DerivativeDetail {
     pub source: DataSource,
 }
 
-/// `MarketForecastDetail`: a position on the outcome of a prediction market.
-#[derive(Debug, Clone, PartialEq)]
-pub struct MarketForecastDetail {
-    pub id: Option<Uuid>,
-    pub size: Dezimal,
-    pub entry_price: Dezimal,
-    pub currency: String,
-    pub mark_price: Option<Dezimal>,
-    pub market_value: Option<Dezimal>,
-    pub unrealized_pnl: Option<Dezimal>,
-    pub expiry: Option<Date>,
-    pub name: Option<String>,
-    pub initial_investment: Option<Dezimal>,
-    pub market_key: Option<String>,
-    pub event_key: Option<String>,
-    pub outcome_key: Option<String>,
-    pub market_url: Option<String>,
-    pub icon_url: Option<String>,
-    pub outcome: Option<String>,
-    pub source: DataSource,
-}
-
 /// `CreditDetail`: a credit line.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CreditDetail {
@@ -890,8 +867,6 @@ entries! {
     Credits(CreditDetail);
     /// `DerivativePositions`.
     DerivativePositions(DerivativeDetail);
-    /// `MarketForecastPositions`.
-    MarketForecastPositions(MarketForecastDetail);
 }
 
 /// `ProductPosition`: the positions of one product type, the union of the
@@ -912,7 +887,6 @@ pub enum ProductPosition {
     Commodities(Commodities),
     Credits(Credits),
     DerivativePositions(DerivativePositions),
-    MarketForecastPositions(MarketForecastPositions),
 }
 
 /// `ProductPositions`: the positions by product type, in the order they were added.
@@ -965,6 +939,11 @@ pub struct HistoricalPosition {
 pub struct EntitiesPosition {
     pub positions: IndexMap<String, Vec<GlobalPosition>>,
 }
+
+/// The global positions by entity, `dict[Entity, list[GlobalPosition]]`, in the
+/// order Python's `dict` keeps them: an entity hashes by its name and equals another
+/// with the same fields.
+pub type PositionsByEntity = IndexMap<Entity, Vec<GlobalPosition>>;
 
 /// `PositionQueryRequest`: which positions to read; `None` does not filter.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

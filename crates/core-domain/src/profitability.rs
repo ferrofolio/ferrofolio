@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Simple interest over a term, from `finanze/domain/profitability.py`.
+//! Simple interest over a term, from `ferrofolio/domain/profitability.py`.
 
 use jiff::Unit;
 

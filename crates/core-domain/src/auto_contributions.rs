@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Periodic contributions, from `finanze/domain/auto_contributions.py`.
+//! Periodic contributions, from `ferrofolio/domain/auto_contributions.py`.
 
 use indexmap::IndexMap;
 use uuid::Uuid;
@@ -52,7 +52,7 @@ pub struct PeriodicContribution {
     pub id: Uuid,
     pub alias: Option<String>,
     pub target: String,
-    pub target_name: String,
+    pub target_name: Option<String>,
     pub target_type: ContributionTargetType,
     pub target_subtype: Option<ContributionTargetSubtype>,
     pub amount: Dezimal,
@@ -67,6 +67,22 @@ pub struct PeriodicContribution {
     pub entity_account_id: Option<Uuid>,
 }
 
+/// `ManualPeriodicContribution`: a contribution the user enters for an entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManualPeriodicContribution {
+    pub entity_id: Uuid,
+    pub name: String,
+    pub target: String,
+    pub target_name: Option<String>,
+    pub target_type: ContributionTargetType,
+    pub target_subtype: Option<ContributionTargetSubtype>,
+    pub amount: Dezimal,
+    pub currency: String,
+    pub since: Date,
+    pub until: Option<Date>,
+    pub frequency: ContributionFrequency,
+}
+
 /// `AutoContributions`: the periodic contributions of one entity.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AutoContributions {
@@ -78,10 +94,11 @@ pub struct AutoContributions {
 pub type EntityContributions = IndexMap<String, AutoContributions>;
 
 /// `ContributionQueryRequest`: the filters of the route. An empty filter is `None`,
-/// as the route passes it to the use case.
+/// as the route passes it to the use case. The entity ids are `UUID`s, as pydantic
+/// reads them, so that the repository binds `str(UUID)` as Python does.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ContributionQueryRequest {
-    pub entities: Option<Vec<String>>,
+    pub entities: Option<Vec<Uuid>>,
     pub excluded_entities: Option<Vec<Uuid>>,
     pub real: Option<bool>,
 }

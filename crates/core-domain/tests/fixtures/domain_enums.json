@@ -22,6 +22,11 @@
     "PRIVATE_EQUITY",
     "PENSION_FUND"
   ],
+  "available_sources.FinancialEntityStatus": [
+    "CONNECTED",
+    "DISCONNECTED",
+    "REQUIRES_LOGIN"
+  ],
   "commodity.CommodityType": [
     "GOLD",
     "SILVER",
@@ -69,7 +74,6 @@
     "FINANCIAL_INSTITUTION",
     "CRYPTO_WALLET",
     "CRYPTO_EXCHANGE",
-    "MARKET_FORECAST_PLATFORM",
     "COMMODITY"
   ],
   "entity.EntityOrigin": [
@@ -79,9 +83,60 @@
     "INTERNAL"
   ],
   "fetch_record.DataSource": [
-    "SHEETS",
     "MANUAL",
     "REAL"
+  ],
+  "gains_timeline.FixedIncomeAccrual": [
+    "NONE",
+    "NET",
+    "GROSS"
+  ],
+  "gains_timeline.GainsCalculationMode": [
+    "HYBRID",
+    "SNAPSHOTS"
+  ],
+  "gains_timeline.GainsMethod": [
+    "HYBRID_VALUE",
+    "SNAPSHOT_BOOK_BASIS",
+    "NOT_APPLICABLE"
+  ],
+  "gains_timeline.GainsBasis": [
+    "NET_CONTRIBUTIONS",
+    "BOOK_BASIS",
+    "NOT_APPLICABLE"
+  ],
+  "gains_timeline.GainsQuality": [
+    "COMPLETE",
+    "ESTIMATED",
+    "DEGRADED",
+    "UNAVAILABLE"
+  ],
+  "gains_timeline.GainsBasisStatus": [
+    "COMPLETE",
+    "PARTIAL_UNKNOWN",
+    "UNKNOWN",
+    "NOT_APPLICABLE"
+  ],
+  "gains_timeline.GainsWarning": [
+    "UNRECONCILED_FLOWS",
+    "REPLAYED_POSITIONS",
+    "INFERRED_FLOWS",
+    "ORPHAN_SELLS",
+    "PARTIAL_COST_BASIS"
+  ],
+  "gains_timeline.GainsNotApplicableReason": [
+    "IRR_UNVALUED_FLOWS",
+    "NO_COST_BASIS"
+  ],
+  "gains_timeline.GainsFlowProvenance": [
+    "ACTIVITY",
+    "SETTLEMENT",
+    "TRANSFER_PAIR",
+    "OPENING_BASIS",
+    "QUANTITY_RESIDUAL",
+    "NET_CONTRIBUTION_FALLBACK",
+    "REPLAYED_POSITIONS",
+    "UNKNOWN"
   ],
   "global_position.ProductType": [
     "ACCOUNT",
@@ -98,8 +153,7 @@
     "COMMODITY",
     "BOND",
     "CREDIT",
-    "DERIVATIVE",
-    "MARKET_FORECAST"
+    "DERIVATIVE"
   ],
   "global_position.AccountType": [
     "CHECKING",
@@ -165,6 +219,96 @@
     "CROSS",
     "ISOLATED"
   ],
+  "instrument.InstrumentType": [
+    "STOCK",
+    "ETF",
+    "MUTUAL_FUND"
+  ],
+  "instrument_issuer.KnownIssuer": [
+    "21Shares",
+    "Allianz",
+    "Amundi",
+    "Andbank",
+    "Apollo",
+    "Ark",
+    "AXA",
+    "Azvalor",
+    "BBVA",
+    "Bitwise",
+    "BlackRock",
+    "BNP Paribas",
+    "Caser",
+    "CBNK",
+    "CoinShares",
+    "Crescenta",
+    "DDA",
+    "DWS",
+    "EQT",
+    "Fidelity",
+    "First Trust",
+    "Franklin Templeton",
+    "Generali",
+    "Global X",
+    "Goldman",
+    "GraniteShares",
+    "Groupama",
+    "HANetf",
+    "HSBC",
+    "ING",
+    "Invesco",
+    "JP Morgan",
+    "KraneShares",
+    "Legal & General",
+    "Leverage Shares",
+    "Morgan Stanley",
+    "MyInvestor",
+    "PIMCO",
+    "Robeco",
+    "Sprott",
+    "State Street",
+    "UBS",
+    "VanEck",
+    "Vanguard",
+    "Vontobel",
+    "WisdomTree",
+    "Xtrackers"
+  ],
+  "money_event.MoneyEventType": [
+    "CONTRIBUTION",
+    "PERIODIC_FLOW",
+    "PENDING_FLOW",
+    "MATURITY"
+  ],
+  "money_event.MoneyEventFrequency": [
+    "DAILY",
+    "WEEKLY",
+    "BIWEEKLY",
+    "MONTHLY",
+    "EVERY_TWO_MONTHS",
+    "EVERY_FOUR_MONTHS",
+    "QUARTERLY",
+    "SEMIANNUAL",
+    "YEARLY"
+  ],
+  "native_entity.PinChannel": [
+    "SMS"
+  ],
+  "native_entity.CredentialType": [
+    "PIN",
+    "PHONE",
+    "API_TOKEN",
+    "INTERNAL_TEMP"
+  ],
+  "native_entity.EntitySetupLoginType": [
+    "MANUAL",
+    "AUTOMATED"
+  ],
+  "native_entity.EntitySessionCategory": [
+    "NONE",
+    "SHORT",
+    "MEDIUM",
+    "UNDEFINED"
+  ],
   "public_key.CoinType": [
     "BITCOIN",
     "LITECOIN"
@@ -174,6 +318,27 @@
     "p2sh-p2wpkh",
     "p2wpkh",
     "p2tr"
+  ],
+  "virtual_data.VirtualDataSource": [
+    "MANUAL"
+  ],
+  "ai.AIClientFeature": [
+    "GENERATION",
+    "DECISIONS",
+    "UPSTREAM_PROVIDERS",
+    "MODEL_LISTING",
+    "CUSTOM_MODELS",
+    "SERVER_INFO",
+    "ATTACHMENTS",
+    "OPTIONAL_FIELDS"
+  ],
+  "ai.AITask": [
+    "LABELING",
+    "IMPORTING"
+  ],
+  "cashflow.CashflowGranularity": [
+    "DAY",
+    "MONTH"
   ],
   "earnings_expenses.FlowFrequency": [
     "DAILY",
@@ -187,8 +352,31 @@
     "SEMIANNUALLY",
     "YEARLY"
   ],
+  "external_entity.ExternalEntityStatus": [
+    "UNLINKED",
+    "LINKED",
+    "ORPHAN"
+  ],
+  "external_entity.PsuType": [
+    "personal",
+    "business"
+  ],
+  "external_entity.ExternalEntitySetupResponseCode": [
+    "ALREADY_LINKED",
+    "CONTINUE_WITH_LINK"
+  ],
+  "external_integration.ExternalIntegrationType": [
+    "CRYPTO_PROVIDER",
+    "ENTITY_PROVIDER",
+    "CRYPTO_MARKET_PROVIDER",
+    "AI_PROVIDER"
+  ],
+  "external_integration.ExternalIntegrationStatus": [
+    "ON",
+    "OFF",
+    "EXPIRED"
+  ],
   "external_integration.ExternalIntegrationId": [
-    "GOOGLE_SHEETS",
     "ETHERSCAN",
     "ETHPLORER",
     "ZERION",
@@ -203,5 +391,91 @@
     "LOCAL_MODELS",
     "CLAUDE_AGENT",
     "CHATGPT"
+  ],
+  "external_integration.AIProviderFamily": [
+    "OPENAI",
+    "ANTHROPIC",
+    "OPENROUTER",
+    "LOCAL_MODELS",
+    "CUSTOM"
+  ],
+  "historic.HistoricSortBy": [
+    "maturity",
+    "last_invest_date",
+    "invested"
+  ],
+  "historic.HistoricTxDeletion": [
+    "NONE",
+    "SETTLEMENT",
+    "ALL"
+  ],
+  "historic.SortOrder": [
+    "asc",
+    "desc"
+  ],
+  "mcp.McpToolCategory": [
+    "positions",
+    "transactions",
+    "activity_labels",
+    "budget",
+    "crypto",
+    "real_estate",
+    "market_data",
+    "calculators",
+    "connections"
+  ],
+  "real_estate.RealEstateFlowSubtype": [
+    "LOAN",
+    "SUPPLY",
+    "COST",
+    "RENT"
+  ],
+  "template_fields.TemplateFieldType": [
+    "TEXT",
+    "CURRENCY",
+    "INTEGER",
+    "DECIMAL",
+    "DATE",
+    "DATETIME",
+    "BOOLEAN",
+    "ENUM"
+  ],
+  "template_type.TemplateType": [
+    "EXPORT",
+    "IMPORT"
+  ],
+  "transactions.TxType": [
+    "BUY",
+    "SELL",
+    "DIVIDEND",
+    "RIGHT_ISSUE",
+    "RIGHT_SELL",
+    "SUBSCRIPTION",
+    "SPLIT",
+    "SWAP_FROM",
+    "SWAP_TO",
+    "TRANSFER_IN",
+    "TRANSFER_OUT",
+    "SWITCH_FROM",
+    "SWITCH_TO",
+    "INVESTMENT",
+    "REPAYMENT",
+    "INTEREST",
+    "FEE",
+    "INFLOW",
+    "OUTFLOW"
+  ],
+  "transactions.LabelOrigin": [
+    "MANUAL",
+    "RULE",
+    "EXTERNAL"
+  ],
+  "transactions.TransactionSortBy": [
+    "date",
+    "amount"
+  ],
+  "transactions.TransactionSortOrder": [
+    "asc",
+    "desc"
   ]
 }

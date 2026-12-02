@@ -4,8 +4,9 @@
 //!
 //! The fixtures are recorded by `tests/parity/generate_decimal_fixtures.py`: seeded
 //! random and hand-picked additions, subtractions, multiplications, divisions,
-//! integer powers, roundings to cents and comparisons. Every result must have the
-//! same value as Python's, and every trapped signal must be the same.
+//! integer powers, roundings to cents and comparisons. Every result must be
+//! written as Python's `str()` writes it, with the same digits, trailing zeros and
+//! exponent, and every trapped signal must be the same.
 
 // Test helpers outside #[test] functions may panic on broken fixtures.
 #![allow(
@@ -46,33 +47,7 @@ fn outcome(case: &Value) -> Result<String, ArithmeticError> {
         }
         other => panic!("unknown operation {other}"),
     };
-    result.map(|value| value.to_string())
-}
-
-/// A decimal text as sign, significant digits without trailing zeros and the power
-/// of ten of the last digit; zero keeps its sign. Accepts Python's `str()` forms.
-fn canonical(text: &str) -> Option<(bool, String, i64)> {
-    let (negative, unsigned) = match text.strip_prefix('-') {
-        Some(rest) => (true, rest),
-        None => (false, text),
-    };
-    let (mantissa, exponent) = match unsigned.split_once(['e', 'E']) {
-        Some((mantissa, exponent)) => (mantissa, exponent.parse::<i64>().ok()?),
-        None => (unsigned, 0),
-    };
-    let (integral, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-    let digits = format!("{integral}{fraction}");
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    let significant = digits.trim_start_matches('0');
-    if significant.is_empty() {
-        return Some((negative, String::new(), 0));
-    }
-    let trimmed = significant.trim_end_matches('0');
-    let exponent = exponent - i64::try_from(fraction.len()).ok()?
-        + i64::try_from(significant.len() - trimmed.len()).ok()?;
-    Some((negative, trimmed.to_owned(), exponent))
+    result.map(Dezimal::to_scientific_string)
 }
 
 fn matches(case: &Value, actual: &Result<String, ArithmeticError>) -> bool {
@@ -84,13 +59,9 @@ fn matches(case: &Value, actual: &Result<String, ArithmeticError>) -> bool {
         // Python returns Infinity for 0 ** -n without trapping; there is no
         // infinite amount here (docs/rust-backend.md, known deviations).
         ("Infinity", Err(ArithmeticError::DivisionByZero)) => true,
-        (_, Ok(value)) if case["op"] == "cmp" => value == expected,
-        // Rounding to cents fixes the scale as well: Python's `30.40`, not `30.4`.
-        (_, Ok(value)) if case["op"] == "cents" => value == expected,
-        // The same digits, power of ten and sign, also for zero, which the API
-        // reports as -0.0; `1.5` and `1.50` are the same result. The texts are
-        // compared without `Dezimal`'s own comparison.
-        (_, Ok(value)) => canonical(value).is_some() && canonical(value) == canonical(expected),
+        // The text `str()` gives, with the exponent Python keeps: `1.50`, not
+        // `1.5`; `0E+2`, `2E+1`.
+        (_, Ok(value)) => value == expected,
         _ => false,
     }
 }

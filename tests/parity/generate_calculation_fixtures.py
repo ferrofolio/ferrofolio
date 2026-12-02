@@ -28,7 +28,7 @@ from pathlib import Path
 from ci_python import require_ci_python
 
 ROOT = Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "finanze"))
+sys.path.insert(0, str(ROOT / "ferrofolio"))
 
 from application.use_cases.authorize_api_access import (  # noqa: E402
     AuthorizeApiAccessImpl,

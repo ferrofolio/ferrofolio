@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Precious metals, from `finanze/domain/commodity.py`.
+//! Precious metals, from `ferrofolio/domain/commodity.py`.
 
 use crate::dates::Date;
 use crate::dezimal::{ArithmeticError, Dezimal};

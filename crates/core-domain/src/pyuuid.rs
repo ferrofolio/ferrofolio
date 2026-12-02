@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! `uuid.UUID(text)` of Python, which the repositories apply to every id they read.
+//! `uuid.UUID(text)` of Python, which the repositories apply to every id they read,
+//! and the reading of a `UUID` field by pydantic.
 
 use crate::pyrepr::repr_str_limited;
 use crate::unicode_digits::decimal_digit;
@@ -89,6 +90,40 @@ fn int_base16(text: &str) -> Option<u128> {
     Some(value)
 }
 
+/// A `UUID` field of a pydantic dataclass read from a string: 32 hex digits, in
+/// groups of 8, 4, 4, 4 and 12 with hyphens, also in braces or after `urn:uuid:`,
+/// or without hyphens, in either case; `None` where pydantic raises a
+/// `ValidationError`. Unlike `uuid.UUID`, it takes no whitespace, sign, prefix or
+/// other digits.
+pub fn parse_pydantic(text: &str) -> Option<uuid::Uuid> {
+    let hyphenated = |text: &str| {
+        let bytes = text.as_bytes();
+        bytes.len() == 36
+            && bytes.iter().enumerate().all(|(index, byte)| {
+                if matches!(index, 8 | 13 | 18 | 23) {
+                    *byte == b'-'
+                } else {
+                    byte.is_ascii_hexdigit()
+                }
+            })
+    };
+    let valid = match text.len() {
+        32 => text.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        36 => hyphenated(text),
+        38 => text
+            .strip_prefix('{')
+            .and_then(|inner| inner.strip_suffix('}'))
+            .is_some_and(hyphenated),
+        45 => text.strip_prefix("urn:uuid:").is_some_and(hyphenated),
+        _ => false,
+    };
+    if valid {
+        uuid::Uuid::parse_str(text).ok()
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,7 +141,7 @@ mod tests {
         ] {
             assert_eq!(parse(spelling).as_deref(), Ok(canonical), "{spelling}");
         }
-        // Recorded from Python 3.14.
+        // Recorded from Python 3.15.
         let a31 = "a".repeat(31);
         assert_eq!(
             parse(&format!("+{a31}")).as_deref(),

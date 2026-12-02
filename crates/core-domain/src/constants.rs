@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Constants from `finanze/domain/constants.py`.
+//! Constants from `ferrofolio/domain/constants.py`.
 
 use crate::dezimal::Dezimal;
 

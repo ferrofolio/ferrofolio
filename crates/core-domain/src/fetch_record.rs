@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Fetch records and data sources, from `finanze/domain/fetch_record.py`.
+//! Fetch records and data sources, from `ferrofolio/domain/fetch_record.py`.
 
 use uuid::Uuid;
 
@@ -22,7 +22,6 @@ str_enum! {
     /// an entity, is the default of every `source` field in Python.
     #[derive(Default)]
     pub enum DataSource {
-        Sheets = "SHEETS",
         Manual = "MANUAL",
         #[default]
         Real = "REAL",

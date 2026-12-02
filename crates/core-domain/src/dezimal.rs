@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Exact decimal numbers for money, the counterpart of `finanze/domain/dezimal.py`.
+//! Exact decimal numbers for money, the counterpart of `ferrofolio/domain/dezimal.py`.
 //!
 //! Python's `Dezimal` wraps `decimal.Decimal` and computes in the default context:
 //! every result of `+ - * /` is the exact result rounded to 28 significant digits
@@ -251,17 +251,60 @@ impl Dezimal {
             .unwrap_or(f64::NAN)
     }
 
+    /// A zero with the exponent a result of Python's context gets: kept between
+    /// `Etiny` and `Emax`, as libmpdec clamps it.
+    fn zero(negative: bool, exponent: i64) -> Self {
+        let clamped = exponent.clamp(ETINY, EMAX);
+        Dezimal {
+            negative,
+            coefficient: 0,
+            exponent: i32::try_from(clamped).unwrap_or(0),
+        }
+    }
+
+    /// `str(value)` in Python, the to-scientific-string of the General Decimal
+    /// Arithmetic: plain notation while the exponent is not positive and the
+    /// adjusted exponent is at least -6 (`0.000001`, `1.50`, `0E-7` is not),
+    /// scientific notation otherwise (`1E+2`, `1.234E+37`). The coefficient keeps
+    /// its trailing zeros, as Python's does.
+    pub fn to_scientific_string(self) -> String {
+        let sign = if self.negative { "-" } else { "" };
+        let digits = self.coefficient.to_string();
+        let length = i64::try_from(digits.len()).unwrap_or(i64::MAX);
+        let exponent = i64::from(self.exponent);
+        let adjusted = exponent + length - 1;
+        if exponent <= 0 && adjusted >= -6 {
+            let places = usize::try_from(-exponent).unwrap_or(0);
+            if places == 0 {
+                return format!("{sign}{digits}");
+            }
+            if digits.len() > places {
+                let (integral, fraction) = digits.split_at(digits.len() - places);
+                return format!("{sign}{integral}.{fraction}");
+            }
+            let zeros = "0".repeat(places - digits.len());
+            return format!("{sign}0.{zeros}{digits}");
+        }
+        let (first, rest) = digits.split_at(1);
+        let mantissa = if rest.is_empty() {
+            first.to_owned()
+        } else {
+            format!("{first}.{rest}")
+        };
+        let exponent_sign = if adjusted >= 0 { "+" } else { "-" };
+        format!(
+            "{sign}{mantissa}E{exponent_sign}{}",
+            adjusted.unsigned_abs()
+        )
+    }
+
     fn from_parts(
         negative: bool,
         coefficient: u128,
         exponent: i64,
     ) -> Result<Self, ArithmeticError> {
         if coefficient == 0 {
-            return Ok(Dezimal {
-                negative,
-                coefficient: 0,
-                exponent: 0,
-            });
+            return Ok(Dezimal::zero(negative, exponent));
         }
         let adjusted = exponent + i64::from(digits(coefficient.as_::<U256>())) - 1;
         if adjusted > EMAX {
@@ -293,9 +336,10 @@ impl Default for Dezimal {
 }
 
 impl fmt::Display for Dezimal {
-    /// Plain notation like Python's `f"{value:f}"`: the same value and sign, also
-    /// for zero. Parsed values do not keep trailing zeros (`1.50` prints `1.5`), so
-    /// the number of places can differ; results of `round_cents` have two.
+    /// Plain notation like Python's `f"{value:f}"`, which `str(Dezimal)` writes:
+    /// the same value, sign and places, also for zero. Values keep the exponent
+    /// Python's `Decimal` gives them, so `1.50` prints `1.50` and
+    /// `Decimal("123.4") * 10` prints `1234.0`.
     ///
     /// The output has as many digits as the exponent demands, up to about two
     /// billion for a parsed `1e2147483647`, as in Python. Nothing in the server
@@ -306,6 +350,10 @@ impl fmt::Display for Dezimal {
         let exponent = i64::from(self.exponent);
         if exponent >= 0 {
             write!(f, "{sign}{digits}")?;
+            // `f"{Decimal('0E+2'):f}"` is `0`: a zero has no digits to shift.
+            if self.coefficient == 0 {
+                return Ok(());
+            }
             return write_zeros(f, exponent.unsigned_abs());
         }
         let places = exponent.unsigned_abs();
@@ -402,10 +450,20 @@ impl Hash for Dezimal {
 impl Neg for Dezimal {
     type Output = Checked;
 
-    /// `-value` in Python's context, as `Decimal.__neg__` computes it: rounded to 28
-    /// significant digits, and the negation of a zero is a positive zero.
+    /// `-value` in Python's context, as `Decimal.__neg__` computes it (libmpdec's
+    /// `minus`): the exponent stays, the result is rounded to 28 significant
+    /// digits, and the negation of a zero is a positive zero.
     fn neg(self) -> Checked {
-        Checked(add(Dezimal::ZERO, flip_sign(self), PRECISION))
+        if self.is_zero() {
+            return Checked(Ok(Dezimal::zero(false, i64::from(self.exponent))));
+        }
+        Checked(round_to_precision(
+            !self.negative,
+            self.coefficient.as_::<U256>(),
+            i64::from(self.exponent),
+            false,
+            PRECISION,
+        ))
     }
 }
 
@@ -687,27 +745,58 @@ fn round_small(
     Dezimal::from_parts(negative, quotient, exponent)
 }
 
+/// `value + 0E<exponent>`: the value written with the zero's exponent where that
+/// is smaller, as many of its places as `precision` digits hold, as Python's sum
+/// with a zero is (`1E+10 + 0E-30` is `10000000000.00000000000000000`).
+fn pad_to_exponent(
+    value: Dezimal,
+    exponent: i64,
+    precision: u32,
+) -> Result<Dezimal, ArithmeticError> {
+    let own = i64::from(value.exponent);
+    let length = i64::from(digits(value.coefficient.as_::<U256>()));
+    if exponent >= own || length >= i64::from(precision) {
+        return round_to_precision(
+            value.negative,
+            u256(value.coefficient),
+            own,
+            false,
+            precision,
+        );
+    }
+    // Shift by the places the zero asks for, at most up to the precision; the
+    // shifted digits are zeros, so nothing is rounded.
+    let shift = (own - exponent).min(i64::from(precision) - length);
+    let shift = u32::try_from(shift).unwrap_or(0);
+    let coefficient = u256(value.coefficient) * ten_to(shift);
+    round_to_precision(
+        value.negative,
+        coefficient,
+        own - i64::from(shift),
+        false,
+        precision,
+    )
+}
+
 /// `lhs + rhs` rounded to `precision` digits.
 fn add(lhs: Dezimal, rhs: Dezimal, precision: u32) -> Result<Dezimal, ArithmeticError> {
+    // The exact sum has the smaller exponent of the two (`1.5 + 0.00` is `1.50`),
+    // also when it is zero (`1.50 - 1.50` is `0.00`).
+    let low_exponent = i64::from(lhs.exponent.min(rhs.exponent));
     if rhs.is_zero() || lhs.is_zero() {
         let (value, other) = if rhs.is_zero() {
             (lhs, rhs)
         } else {
             (rhs, lhs)
         };
-        let negative = if value.is_zero() {
+        if value.is_zero() {
             // The sum of two zeros is negative only if both are.
-            value.negative && other.negative
-        } else {
-            value.negative
-        };
-        return round_to_precision(
-            negative,
-            value.coefficient.as_::<U256>(),
-            i64::from(value.exponent),
-            false,
-            precision,
-        );
+            return Ok(Dezimal::zero(
+                value.negative && other.negative,
+                low_exponent,
+            ));
+        }
+        return pad_to_exponent(value, low_exponent, precision);
     }
     let (high, low) = if lhs.exponent >= rhs.exponent {
         (lhs, rhs)
@@ -734,7 +823,7 @@ fn add(lhs: Dezimal, rhs: Dezimal, precision: u32) -> Result<Dezimal, Arithmetic
             }
             if high.negative != low.negative {
                 return match high_scaled.cmp(&low_scaled) {
-                    Ordering::Equal => Ok(Dezimal::ZERO),
+                    Ordering::Equal => Ok(Dezimal::zero(false, exponent)),
                     Ordering::Greater => round_small(
                         high.negative,
                         high_scaled - low_scaled,
@@ -768,7 +857,7 @@ fn add(lhs: Dezimal, rhs: Dezimal, precision: u32) -> Result<Dezimal, Arithmetic
             );
         }
         return match high_scaled.cmp(&low_scaled) {
-            Ordering::Equal => Ok(Dezimal::ZERO),
+            Ordering::Equal => Ok(Dezimal::zero(false, exponent)),
             Ordering::Greater => round_to_precision(
                 high.negative,
                 high_scaled - low_scaled,
@@ -825,22 +914,27 @@ fn divide(lhs: Dezimal, rhs: Dezimal, precision: u32) -> Result<Dezimal, Arithme
             ArithmeticError::DivisionByZero
         });
     }
+    // Python's ideal exponent of a quotient: an exact one keeps it where its
+    // digits allow (`2.40 / 1.2` is `2.0`, `10 / 0.5` is `2E+1`).
+    let ideal = i64::from(lhs.exponent) - i64::from(rhs.exponent);
     if lhs.is_zero() {
-        return Ok(Dezimal {
-            negative,
-            coefficient: 0,
-            exponent: 0,
-        });
+        return Ok(Dezimal::zero(negative, ideal));
     }
     // Scale the dividend so that the quotient has at least two digits more than
     // the precision; the remainder then decides the rounding exactly.
     let shift =
         (precision + 2 + digits_u128(rhs.coefficient)).saturating_sub(digits_u128(lhs.coefficient));
-    let exponent = i64::from(lhs.exponent) - i64::from(rhs.exponent) - i64::from(shift);
+    let exponent = ideal - i64::from(shift);
     let scaled_small = ten_to_small(shift).and_then(|scale| lhs.coefficient.checked_mul(scale));
     if let Some(scaled) = scaled_small {
         let quotient = scaled / rhs.coefficient;
         let sticky = scaled % rhs.coefficient != 0;
+        if !sticky
+            && let Some(exact) =
+                exact_quotient(negative, u256(quotient), exponent, ideal, precision)
+        {
+            return exact;
+        }
         return round_small(negative, quotient, exponent, sticky, precision);
     }
     let dividend = lhs.coefficient.as_::<U256>();
@@ -848,7 +942,38 @@ fn divide(lhs: Dezimal, rhs: Dezimal, precision: u32) -> Result<Dezimal, Arithme
     let scaled = dividend * ten_to(shift);
     let quotient = scaled / divisor;
     let sticky = scaled % divisor != U256::MIN;
+    if !sticky && let Some(exact) = exact_quotient(negative, quotient, exponent, ideal, precision) {
+        return exact;
+    }
     round_to_precision(negative, quotient, exponent, sticky, precision)
+}
+
+/// An exact quotient as libmpdec gives it: its trailing zeros removed while its
+/// exponent stays below the ideal one; `None` when it then still has more digits
+/// than the precision, which rounds it as an inexact one.
+fn exact_quotient(
+    negative: bool,
+    mut quotient: U256,
+    mut exponent: i64,
+    ideal: i64,
+    precision: u32,
+) -> Option<Result<Dezimal, ArithmeticError>> {
+    let ten = u256(10);
+    while exponent < ideal && quotient != U256::MIN && quotient % ten == U256::MIN {
+        quotient /= ten;
+        exponent += 1;
+    }
+    if digits(quotient) > precision {
+        return None;
+    }
+    let coefficient = u128::try_from(quotient).ok()?;
+    Some(round_small(
+        negative,
+        coefficient,
+        exponent,
+        false,
+        precision,
+    ))
 }
 
 /// `base ** exponent` for an integer exponent, computed the way libmpdec does
@@ -872,11 +997,19 @@ fn power(base: Dezimal, exponent: i64) -> Result<Dezimal, ArithmeticError> {
     if exponent == 0 {
         return Ok(Dezimal::ONE);
     }
-    if base.abs() == Dezimal::ONE {
-        // Exact for every exponent, as in Python.
+    if base.abs() == Dezimal::ONE && exponent > 0 {
+        // Exact for every exponent, as in Python (`_qcheck_pow_one`): one with
+        // the places of the base times the exponent, at most 27 of them, so
+        // `1.0 ** 3` is `1.000`.
+        let places = i64::from(base.exponent)
+            .saturating_neg()
+            .saturating_mul(exponent)
+            .clamp(0, i64::from(PRECISION) - 1);
+        let places = u32::try_from(places).unwrap_or(0);
         return Ok(Dezimal {
             negative,
-            ..Dezimal::ONE
+            coefficient: ten_to_small(places).unwrap_or(1),
+            exponent: -i32::try_from(places).unwrap_or(0),
         });
     }
     // At most 28 + 19 + 3 = 50 digits, which the 512-bit intermediates hold.
@@ -1034,14 +1167,21 @@ mod wide {
         // A quotient with two digits more than the precision decides the rounding.
         let shift = precision + 2 + digits(divisor);
         let dividend = ten_to(shift).ok_or(ArithmeticError::Overflow)?;
-        let quotient = dividend / divisor;
+        let mut quotient = dividend / divisor;
         let sticky = dividend % divisor != U512::MIN;
-        round(
-            quotient,
-            -i64::from(base.exponent) - i64::from(shift),
-            sticky,
-            precision,
-        )
+        let mut exponent = -i64::from(base.exponent) - i64::from(shift);
+        if !sticky {
+            // An exact reciprocal keeps the ideal exponent of `1 / base` where
+            // its digits allow, as libmpdec's division does (`2 ** -2` is
+            // `0.25`).
+            let ideal = -i64::from(base.exponent);
+            let ten = u512(10);
+            while exponent < ideal && quotient % ten == U512::MIN {
+                quotient /= ten;
+                exponent += 1;
+            }
+        }
+        round(quotient, exponent, sticky, precision)
     }
 }
 
@@ -1128,25 +1268,34 @@ fn parse_python_decimal(raw: &str) -> Result<Dezimal, ParseDezimalError> {
     let all_digits = format!("{integral}{fractional}");
     let significant = all_digits.trim_start_matches('0');
     if significant.is_empty() {
-        // A zero keeps the limit on the exponent that every other value has:
-        // Python rejects `0e1000000000000000000`, and an exponent beyond 32 bits
-        // is rejected here as for any other value (a recorded deviation).
+        // A zero keeps its exponent, as Python's `Decimal("0.00")` does, and the
+        // limit on the exponent that every other value has: Python rejects
+        // `0e1000000000000000000`, and an exponent beyond 32 bits is rejected
+        // here as for any other value (a recorded deviation).
         let exponent = i64::try_from(fractional.len())
             .ok()
-            .and_then(|length| exponent.checked_sub(length));
-        if exponent
+            .and_then(|length| exponent.checked_sub(length))
             .and_then(|value| i32::try_from(value).ok())
-            .is_none()
-        {
-            return Err(ParseDezimalError);
-        }
+            .ok_or(ParseDezimalError)?;
         return Ok(Dezimal {
             negative,
             coefficient: 0,
-            exponent: 0,
+            exponent,
         });
     }
-    let trimmed_digits = significant.trim_end_matches('0');
+    // Python keeps every digit, trailing zeros too (`1.50` stays `1.50`). A
+    // coefficient beyond 38 digits keeps its value without the trailing zeros
+    // that do not fit; only its text then differs from Python's.
+    let trimmed_digits = if significant.len() > MAX_DIGITS as usize {
+        let trimmed = significant.trim_end_matches('0');
+        let keep = trimmed
+            .len()
+            .max(MAX_DIGITS as usize)
+            .min(significant.len());
+        significant.get(..keep).unwrap_or(trimmed)
+    } else {
+        significant
+    };
     let trailing_zeros = significant.len() - trimmed_digits.len();
     if trimmed_digits.len() > MAX_DIGITS as usize {
         return Err(ParseDezimalError);
@@ -1260,8 +1409,22 @@ mod tests {
         // 150 × (0.01 / 12): Python rounds the product to exactly 0.125.
         let rate = (d("0.01") / Dezimal::from(12)).value().unwrap();
         assert_eq!(rate.to_string(), "0.0008333333333333333333333333333");
-        // Parsed values drop trailing zeros, so the places can differ from Python's.
-        assert_eq!(d("1.50").to_string(), "1.5");
+        // Values keep Python's exponent: trailing zeros stay, products add the
+        // places, exact quotients take the ideal exponent.
+        assert_eq!(d("1.50").to_string(), "1.50");
+        assert_eq!(
+            (d("123.4") * d("10")).value().unwrap().to_string(),
+            "1234.0"
+        );
+        assert_eq!((d("1.50") - d("1.50")).value().unwrap().to_string(), "0.00");
+        assert_eq!((d("2.40") / d("1.2")).value().unwrap().to_string(), "2.0");
+        assert_eq!(
+            (d("10") / d("0.5")).value().unwrap().to_scientific_string(),
+            "2E+1"
+        );
+        assert_eq!(d("0E+2").to_string(), "0");
+        assert_eq!(d("1E-7").to_scientific_string(), "1E-7");
+        assert_eq!(d("0.000001").to_scientific_string(), "0.000001");
         assert_eq!(d("-2.505").round_cents().unwrap().to_string(), "-2.51");
         assert_eq!(d("-0.001").round_cents().unwrap().to_string(), "-0.00");
         assert_eq!(d("1.5").round_cents().unwrap().to_string(), "1.50");

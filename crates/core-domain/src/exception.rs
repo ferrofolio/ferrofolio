@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Domain errors from `finanze/domain/exception/exceptions.py`, ported as needed.
+//! Domain errors from `ferrofolio/domain/exception/exceptions.py`, ported as needed.
 
 use crate::dezimal::ArithmeticError;
 

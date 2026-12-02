@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Addresses derived from extended public keys, from `finanze/domain/public_key.py`.
+//! Addresses derived from extended public keys, from `ferrofolio/domain/public_key.py`.
 
 use crate::entity::Entity;
 use crate::str_enum::str_enum;
