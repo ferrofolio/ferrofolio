@@ -154,4 +154,16 @@ mod tests {
         assert_eq!(StateKey::from_hex(&key.to_hex()).unwrap().bytes, key.bytes);
         assert!(!format!("{key:?}").contains('7'));
     }
+
+    #[test]
+    fn a_state_with_a_known_key_matches_python() {
+        // tests/unit/infrastructure/client/financial/enablebanking/test_auth_state.py
+        // builds the same states with the same key.
+        let key = StateKey::new([7; 32]);
+        assert_eq!(key.build("abc", None), "abc~~1HKn3fAyjD1_V003YDza2A");
+        assert_eq!(
+            key.build("abc", Some("http://host/done")),
+            "abc~aHR0cDovL2hvc3QvZG9uZQ~Woaxh1CfpmYE0bpSMwQkFg"
+        );
+    }
 }

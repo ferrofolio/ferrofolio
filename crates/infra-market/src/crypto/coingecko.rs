@@ -19,7 +19,7 @@ use infra_http::{Client, Request};
 use serde_json::Value;
 
 use crate::crypto::dataset::{CryptoDatasetClient, DatasetKey, LIST_MAX_AGE, now_micros};
-use crate::pyjson::{self, PyJson};
+use core_domain::pyjson::{self, PyJson};
 
 /// `DIAClient.SYMBOLS`.
 const DIA_SYMBOLS: [&str; 21] = [

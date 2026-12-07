@@ -230,7 +230,6 @@ dependencies = [
  "http",
  "indexmap",
  "infra-http",
- "infra-market",
  "jiff",
  "ring",
  "serde_json",

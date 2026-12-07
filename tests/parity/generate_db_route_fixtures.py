@@ -39,6 +39,7 @@ from db_routes import (
     market,
     mcp_config,
     money_events,
+    open_banking,
     pending_flows,
     periodic_flows,
     position_writes,
@@ -85,6 +86,7 @@ SLICES = [
     *market.SLICES,
     *assets.SLICES,
     *position_writes.SLICES,
+    open_banking.SLICE,
 ]
 
 

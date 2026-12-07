@@ -8,7 +8,7 @@ use bytes::Bytes;
 use http::header::{AUTHORIZATION, CONTENT_TYPE};
 use http::{HeaderValue, Method};
 use infra_http::{Client, Request};
-use infra_market::pyjson::PyJson;
+use core_domain::pyjson::PyJson;
 
 /// How a request failed.
 #[derive(Debug, Clone, PartialEq)]

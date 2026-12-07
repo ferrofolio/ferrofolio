@@ -21,7 +21,7 @@ use core_domain::external_integration::{
 };
 use core_domain::global_position::{Account, AccountType};
 use http::Method;
-use infra_market::pyjson::PyJson;
+use core_domain::pyjson::PyJson;
 use serde_json::json;
 use tokio::sync::Mutex;
 

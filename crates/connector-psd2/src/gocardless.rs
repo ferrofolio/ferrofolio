@@ -21,7 +21,7 @@ use core_domain::external_integration::{
 };
 use core_domain::global_position::Account;
 use http::Method;
-use infra_market::pyjson::PyJson;
+use core_domain::pyjson::PyJson;
 use tokio::sync::Mutex;
 
 use crate::Context;
@@ -830,7 +830,7 @@ impl GoCardlessClient {
             let total = total
                 .as_ref()
                 .map(PyJson::to_value)
-                .and_then(|value| infra_market::pyjson::dezimal(&value))
+                .and_then(|value| core_domain::pyjson::dezimal(&value))
                 .ok_or_else(|| ProviderFailure::PassOn("an amount Python reads with its own coercions".to_owned()))?;
             let Some(currency) = currency.as_str().map(str::to_owned) else {
                 return Err(ProviderFailure::PassOn("a currency that is not text".to_owned()));

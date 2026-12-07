@@ -17,7 +17,7 @@ use core_domain::exchange_rate::ExchangeRates;
 use jiff::tz::TimeZone;
 use serde_json::Value;
 
-use crate::pyjson;
+use core_domain::pyjson;
 
 /// `FILENAME`.
 pub const FILENAME: &str = "rates.json";

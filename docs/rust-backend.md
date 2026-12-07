@@ -674,7 +674,7 @@ flowchart LR
   `CRYPTO_DATASET_URL` and the copies in the data directory as fallback; 20 minutes), the Euribor from the ECB (a day,
   an empty answer too), and the historic metal prices of `METAL_RATES_URL` (twelve hours). JSON numbers are read as
   Python's `json` and `Dezimal` read them: an integer exactly, a number with a fraction or an exponent as the float it
-  rounds to, written as `repr` (`infra_market::pyjson`).
+  rounds to, written as `repr` (`core_domain::pyjson`).
 - **The refresh** (`core_app::use_cases::get_exchange_rates`) is Python's `GetExchangeRatesImpl` statement by
   statement: the matrix `rates[base][quote]` of the supported currencies, the fiat rates merged into what is loaded,
   the inverse prices of the metals and of the crypto assets (the positions' coins and tokens after a login, the base
@@ -739,7 +739,7 @@ gives the gains timeline the instrument prices and splits (see [The timelines](#
   platforms from CoinGecko's platform list (each cached for five days, the coin datasets first where they are
   configured), the CoinMarketCap dataset where CoinGecko has nothing; the details are CoinGecko's coin (an hour), the
   CoinGecko dataset where CoinGecko fails. JSON objects whose order reaches an answer (the platforms of a coin, the
-  returns of extraETF) are read in the order of the text (`infra_market::pyjson::PyJson`), as Python's dicts keep it.
+  returns of extraETF) are read in the order of the text (`core_domain::pyjson::PyJson`), as Python's dicts keep it.
 
 The parity fixtures (`tests/parity/db_routes/assets.py`, `instrument_upstream.py`) point every Python client at the fake
 upstream, yfinance through its URL constants with the crumb the fake serves; its time zone cache lives in a temporary

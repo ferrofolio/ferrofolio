@@ -19,7 +19,6 @@ http = "1.6.0"
 bytes = "1.12.2"
 indexmap = "2.14.2"
 infra-http.workspace = true
-infra-market.workspace = true
 jiff = "1.0.3"
 # RS256 for Enable Banking's JWT and HMAC-SHA256 for the signed callback state,
 # with the `ring` that rustls already builds (docs/rust-backend.md, "Dependencies").

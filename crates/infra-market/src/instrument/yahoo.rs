@@ -47,7 +47,7 @@ use serde_json::Value;
 
 use super::common::{Failure, Result, py_str};
 use crate::cache::TtlCache;
-use crate::pyjson::{self, PyJson};
+use core_domain::pyjson::{self, PyJson};
 
 /// The browser yfinance's curl_cffi session impersonates.
 const CHROME: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36";

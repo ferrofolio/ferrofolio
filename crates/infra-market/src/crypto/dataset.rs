@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use infra_http::{Client, Request};
 use serde_json::Value;
 
-use crate::pyjson::{self, PyJson};
+use core_domain::pyjson::{self, PyJson};
 
 /// `LIST_MAX_AGE`: how old the coin list may be.
 pub const LIST_MAX_AGE: Duration = Duration::from_secs(5 * 24 * 60 * 60);

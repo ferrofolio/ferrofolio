@@ -12,7 +12,7 @@ use infra_http::{Client, Request};
 use serde_json::Value;
 
 use crate::cache::TtlCache;
-use crate::pyjson;
+use core_domain::pyjson;
 
 /// `EURIBOR_1Y_SERIES`.
 const EURIBOR_1Y_SERIES: &str = "M.U2.EUR.RT.MM.EURIBOR1YD_.HSTA";

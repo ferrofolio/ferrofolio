@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::common::{self, FIREFOX, Result, header};
 use crate::cache::TtlCache;
-use crate::pyjson::{self, PyJson};
+use core_domain::pyjson::{self, PyJson};
 
 const SEARCH_TTL: Duration = Duration::from_secs(3_600);
 const INFO_TTL: Duration = Duration::from_secs(43_200);

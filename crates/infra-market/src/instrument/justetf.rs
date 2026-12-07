@@ -19,7 +19,7 @@ use super::common::{self, CHROME, Failure, JUSTETF_AGENT, Result, header};
 use super::html::Document;
 use crate::cache::TtlCache;
 use crate::crypto::dataset::truthy;
-use crate::pyjson;
+use core_domain::pyjson;
 
 const INFO_TTL: Duration = Duration::from_secs(43_200);
 const CHART_TTL: Duration = Duration::from_secs(86_400);

@@ -1,17 +1,47 @@
 import base64
 import hashlib
 import hmac
+import os
 import secrets
 from typing import Optional
 from urllib.parse import urlsplit
 
 EXTERNAL_COMPLETE_DEEPLINK = "ferrofolio://external/complete"
+AUTH_STATE_KEY_VARIABLE = "FERROFOLIO_AUTH_STATE_KEY"
 _SEPARATOR = "~"
 _SIGNATURE_BYTES = 16
+_KEY_BYTES = 32
+
+
+def _load_signing_key() -> bytes:
+    """The key the Rust server passes, so that a callback either serves verifies
+    a state either issued. A standalone Python start makes its own key; a set but
+    invalid key fails loudly, because a mismatch would silently break callbacks.
+    """
+    configured = os.environ.get(AUTH_STATE_KEY_VARIABLE)
+    # If the variable is not set at all, generate a random key
+    if configured is None:
+        return secrets.token_bytes(_KEY_BYTES)
+    
+    # If the variable is set but blank (empty string), reject it
+    if not configured.strip():
+        raise ValueError(
+            f"{AUTH_STATE_KEY_VARIABLE} must be set to a valid hex key, not blank"
+        )
+    
+    key = bytes.fromhex(configured)
+    if len(key) != _KEY_BYTES:
+        raise ValueError(
+            f"{AUTH_STATE_KEY_VARIABLE} must be {_KEY_BYTES * 2} hex digits"
+        )
+    return key
+
 
 # The key lives as long as the process. An authorization that is started before a
 # restart cannot be completed afterwards and has to be started again.
-_signing_key = secrets.token_bytes(32)
+# Note: If FERROFOLIO_AUTH_STATE_KEY changes between restarts, signatures
+# from previous sessions will be rejected.
+_signing_key = _load_signing_key()
 
 
 class InvalidAuthState(ValueError):

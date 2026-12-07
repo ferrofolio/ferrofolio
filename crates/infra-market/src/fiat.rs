@@ -14,7 +14,7 @@ use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::cache::TtlCache;
-use crate::pyjson;
+use core_domain::pyjson;
 
 /// `AVAILABLE_CURRENCIES`.
 const AVAILABLE_CURRENCIES: [&str; 2] = ["EUR", "USD"];

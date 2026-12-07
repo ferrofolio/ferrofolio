@@ -13,7 +13,7 @@ use core_domain::Dezimal;
 use core_domain::dates::{Date, iso_date};
 use core_domain::text::is_space;
 use core_domain::transactions::{TxType, normalize_iban};
-use infra_market::pyjson::PyJson;
+use core_domain::pyjson::PyJson;
 
 /// `MAX_NAME_LENGTH`.
 const MAX_NAME_LENGTH: usize = 250;

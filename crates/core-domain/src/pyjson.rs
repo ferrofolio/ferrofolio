@@ -8,8 +8,8 @@
 //! (`arbitrary_precision`), from which Rust takes the same value: the integer as
 //! written, or the float its text rounds to, written as Python's `repr`.
 
-use core_domain::Dezimal;
-use core_domain::pyrepr::repr_float;
+use crate::Dezimal;
+use crate::pyrepr::repr_float;
 use serde_json::Value;
 
 /// `str(value)` of a JSON number as Python reads it: the integer's digits, or the
@@ -153,9 +153,11 @@ impl PyJson {
         match self {
             PyJson::Null => false,
             PyJson::Bool(flag) => *flag,
-            PyJson::Number(number) => {
-                crate::crypto::dataset::truthy(&Value::Number(number.clone()))
-            }
+            PyJson::Number(number) => number
+                .to_string()
+                .bytes()
+                .take_while(|byte| !matches!(byte, b'e' | b'E'))
+                .any(|byte| matches!(byte, b'1'..=b'9')),
             PyJson::String(text) => !text.is_empty(),
             PyJson::Array(items) => !items.is_empty(),
             PyJson::Object(entries) => !entries.is_empty(),
@@ -220,7 +222,7 @@ impl PyJson {
             PyJson::Bool(true) => "True".to_owned(),
             PyJson::Bool(false) => "False".to_owned(),
             PyJson::Number(number) => python_number(&number.to_string(), false),
-            PyJson::String(text) => core_domain::pyrepr::repr_str(text),
+            PyJson::String(text) => crate::pyrepr::repr_str(text),
             PyJson::Array(items) => format!(
                 "[{}]",
                 items
@@ -235,7 +237,7 @@ impl PyJson {
                     .iter()
                     .map(|(key, value)| format!(
                         "{}: {}",
-                        core_domain::pyrepr::repr_str(key),
+                        crate::pyrepr::repr_str(key),
                         value.py_repr()
                     ))
                     .collect::<Vec<_>>()

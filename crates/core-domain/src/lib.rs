@@ -47,6 +47,7 @@ pub mod networth_timeline;
 pub mod position_aggregation;
 pub mod profitability;
 pub mod public_key;
+pub mod pyjson;
 pub mod pyrepr;
 pub mod python_printable;
 pub mod python_text;

@@ -18,7 +18,7 @@ use infra_http::{Client, Error, Request};
 use serde_json::Value;
 
 use crate::cache::TtlCache;
-use crate::pyjson;
+use core_domain::pyjson;
 
 /// `PRICE_CACHE_TTL`.
 const PRICE_CACHE_TTL: Duration = Duration::from_secs(20 * 60);

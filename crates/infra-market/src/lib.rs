@@ -13,7 +13,6 @@ pub mod ecb;
 pub mod fiat;
 pub mod instrument;
 pub mod metal;
-pub mod pyjson;
 pub mod sources;
 pub mod storage;
 
