@@ -29,6 +29,7 @@ pub mod manual_positions;
 pub mod market;
 pub mod mcp_config;
 pub mod money_events;
+pub mod open_banking;
 pub mod pending_flows;
 pub mod periodic_flows;
 pub mod position_writes;

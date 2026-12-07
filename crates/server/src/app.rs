@@ -30,8 +30,9 @@ use crate::routes::{
     self, ai_providers, assets, calculations, cashflow, contribution_writes, contributions,
     crypto_wallets, entities, flow_writes, forecast, historic, ignored_recurring, integrations,
     labeling_rules, labels, manual_data, manual_positions, market, mcp_config, money_events,
-    pending_flows, periodic_flows, position_writes, positions, real_estate, real_estate_writes,
-    settings, telemetry, template_writes, templates, timelines, transaction_labels, transactions,
+    open_banking, pending_flows, periodic_flows, position_writes, positions, real_estate,
+    real_estate_writes, settings, telemetry, template_writes, templates, timelines,
+    transaction_labels, transactions,
 };
 use crate::sessions::Sessions;
 use crate::user_data::DataDir;
@@ -428,6 +429,46 @@ pub const PORTED_ROUTES: &[PortedRoute] = &[
         path: position_writes::UPDATE_LOANS_PATH,
         mount: |methods, filter| methods.on(filter, position_writes::update_tracked_loans),
     },
+    PortedRoute {
+        method: Method::GET,
+        path: open_banking::CANDIDATES_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::get_available_external_entities),
+    },
+    PortedRoute {
+        method: Method::POST,
+        path: open_banking::EXTERNAL_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::connect_external_entity),
+    },
+    PortedRoute {
+        method: Method::POST,
+        path: open_banking::COMPLETE_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::complete_external_entity_connection),
+    },
+    PortedRoute {
+        method: Method::POST,
+        path: open_banking::CALLBACK_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::relay_external_entity_callback),
+    },
+    PortedRoute {
+        method: Method::DELETE,
+        path: open_banking::EXTERNAL_ENTITY_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::delete_external_entity),
+    },
+    PortedRoute {
+        method: Method::GET,
+        path: open_banking::FETCH_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::fetch_external_financial_data),
+    },
+    PortedRoute {
+        method: Method::POST,
+        path: open_banking::INTEGRATION_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::connect_external_integration),
+    },
+    PortedRoute {
+        method: Method::DELETE,
+        path: open_banking::INTEGRATION_PATH,
+        mount: |methods, filter| methods.on(filter, open_banking::disconnect_external_integration),
+    },
 ];
 
 /// Shared state of all handlers.
@@ -469,16 +510,27 @@ pub struct AppState {
     /// one that runs (`routes::REPLACEMENT_SLOTS`), so that they cannot hold the
     /// body budget that logins and calculations need.
     pub replacements: Arc<Semaphore>,
+    /// PSD2 connectors (Enable Banking / GoCardless).
+    pub psd2: Arc<connector_psd2::Psd2>,
+    /// Public base URL override for callback/redirect URLs.
+    pub public_url: Option<String>,
+    /// Public port used by provider redirects.
+    pub public_port: u16,
+    /// Key for signing/verifying callback state.
+    pub auth_state_key: connector_psd2::StateKey,
+    /// Per-process locks for connect/fetch use cases.
+    pub open_banking_locks: Arc<core_app::use_cases::open_banking::UseCaseLocks>,
 }
 
 impl AppState {
     pub fn new(backend: Backend, clock: Arc<dyn Clock>, sessions: Sessions) -> Self {
         let cores = std::thread::available_parallelism().map_or(1, NonZeroUsize::get);
         let time_zone = TimeZone::system();
+        let http = infra_http::Client::new(infra_http::ClientConfig::default());
         // Without a data directory the rates stay in memory; `run` replaces it
         // with the market data of the data directory.
         let market = Arc::new(Market::new(
-            &infra_http::Client::new(infra_http::ClientConfig::default()),
+            &http,
             &MarketSources::from_env(),
             None,
             time_zone.clone(),
@@ -486,6 +538,20 @@ impl AppState {
         let started = DateTime::from_zoned(&ZonedDateTime::now().with_time_zone(time_zone.clone()))
             .map(|started| started.isoformat())
             .unwrap_or_default();
+        let psd2 = Arc::new(connector_psd2::Psd2::new(
+            &http,
+            &connector_psd2::Psd2Sources::production(),
+        ));
+        let public_port = std::env::var("FERROFOLIO_PUBLIC_PORT")
+            .ok()
+            .and_then(|v| v.parse::<u16>().ok())
+            .unwrap_or(0);
+        let public_url = std::env::var("FERROFOLIO_PUBLIC_URL").ok().filter(|v| !v.is_empty());
+        let auth_state_key = connector_psd2::StateKey::from_hex(
+            &std::env::var(connector_psd2::auth_state::KEY_VARIABLE).unwrap_or_default(),
+        )
+        .or_else(connector_psd2::StateKey::random)
+        .unwrap_or_else(|| connector_psd2::StateKey::new([0u8; 32]));
         AppState {
             backend,
             sessions,
@@ -501,6 +567,11 @@ impl AppState {
             calculation_wait: routes::CALCULATION_WAIT,
             body_budget: Arc::new(Semaphore::new(routes::BODY_BUDGET_KIB as usize)),
             replacements: Arc::new(Semaphore::new(routes::REPLACEMENT_SLOTS)),
+            psd2,
+            public_url,
+            public_port,
+            auth_state_key,
+            open_banking_locks: Arc::new(core_app::use_cases::open_banking::UseCaseLocks::default()),
         }
     }
 }

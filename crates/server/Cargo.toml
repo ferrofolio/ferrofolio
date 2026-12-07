@@ -17,6 +17,7 @@ axum = "0.8.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 core-app.workspace = true
 core-domain.workspace = true
+connector-psd2.workspace = true
 getrandom = "0.4.3"
 indexmap = "2.14.2"
 infra-db.workspace = true
