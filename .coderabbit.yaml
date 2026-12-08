@@ -1,304 +1,94 @@
-# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# yaml-language-server: $schema=https://www.coderabbit.ai/integrations/schema.v3.json
 #
-# Review policy for Ferrofolio.
+# CodeRabbit review settings for Ferrofolio (schema V3).
 #
-# Sections 1 to 4 are not specific to this repository. When a second repository
-# is added they can move unchanged to `.coderabbit.yaml` in a repository named
-# `ferrofolio/coderabbit`, and this file then keeps section 5 plus
-# `inheritance: true`.
+# Only values that differ from CodeRabbit's defaults are set here.
+# - Review guidance per area: .coderabbit/instructions/*.md
+# - Pass/fail checks on pull requests: .coderabbit/pre-merge-checks/*.md
+# - The project rules themselves live in .github/CONTRIBUTING.md and are read from
+#   there as code guidelines. They are not copied into this file.
+# - Knowledge base settings are not part of V3 files; their defaults apply.
 
+version: 3
 language: en-US
-tone_instructions: "Be direct and concise. Lead with the concrete defect and how to fix it. No praise and no filler."
 
 reviews:
-  # ---------------------------------------------------------------------------
-  # 1. How reviews run
-  # ---------------------------------------------------------------------------
-  profile: chill
-  high_level_summary: true
-  commit_status: true
-  # A review that stops with an error counts as failed instead of passing silently.
-  fail_commit_status: true
-  poem: false
-  in_progress_fortune: false
+  behavior:
+    profile: chill
+
+    # Generated or binary content that a review cannot judge.
+    path_filters:
+      - "!**/pnpm-lock.yaml"
+      - "!resources/**"
+      - "!tests/resources/**"
+      # Parity fixtures are generated from the Python code; CI checks that they are current.
+      - "!crates/*/tests/fixtures/**"
+
+    code_guidelines:
+      enabled: true
+      filePatterns:
+        - ".github/CONTRIBUTING.md"
+        - "docs/development.md"
+        - "docs/rust-backend.md"
+
+    status:
+      # A review that stops with an error fails the check instead of passing silently.
+      fail_on_error: true
+
+    # CodeRabbit approves only low-risk pull requests without open findings. An approval
+    # is not a merge: a maintainer merges in every case.
+    auto_approvals:
+      enabled: true
+      max_merge_risk: low
+      approve_on_skipped_review: false
+      allow_author_approval: false
+      overrides:
+        # Areas where a maintainer always decides (see .github/CONTRIBUTING.md).
+        - enabled: false
+          paths:
+            - ".github/**"
+            - ".coderabbit.yaml"
+            - ".coderabbit/**"
+            - "**/Dockerfile"
+            - "docker-compose.yml"
+            - "LICENSE"
+            - "NOTICE"
+            - "ferrofolio/infrastructure/controller/**"
+            - "ferrofolio/infrastructure/repository/**"
+            - "ferrofolio/infrastructure/client/**"
+            - "crates/connector-*/**"
+            - "crates/infra-db/**"
+            - "crates/server/**"
+
+    merge_risk_instructions: |
+      High risk: the areas that .github/CONTRIBUTING.md says need a maintainer's decision;
+      changes under /api/v1 that are not purely additive; CI workflows and container images.
+      Moderate risk: new dependencies; data import and export; changes that touch more than
+      one architectural layer.
+      Low risk: documentation only, tests only, locale files, UI text and styling without logic.
+      A change that deletes or skips tests, or loosens assertions, for code that still exists
+      is never low risk. Deleting tests together with the code they cover does not raise the
+      risk by itself; judge the removal by what still depends on the removed code.
+
+    security_risk_instructions: |
+      Ferrofolio is self-hosted. Instances are often reachable from the internet through a
+      reverse proxy, and many run on plain HTTP inside a home network. The SQLCipher
+      database, encrypted with the user's password, holds bank and broker credentials,
+      session tokens and complete financial histories. Every request needs a session token
+      except a short list of public paths; each addition to that list is high risk.
+      Callback routes are reached by browser redirects from third parties without a session:
+      they must validate their input and never redirect to unvalidated URLs. Connectors are
+      read-only by design; code that could move money or place an order is high risk.
 
   auto_review:
-    enabled: true
     drafts: false
-    # Every base branch, so that stacked pull requests whose base is another feature
-    # branch are reviewed too. Without it their review is skipped and they can never
-    # be approved.
+    # Every base branch, so that stacked pull requests are reviewed too.
     base_branches:
       - ".*"
-    # Dependency updates are covered by CI; reviewing them would only use up the review quota.
-    ignore_usernames:
-      - "dependabot[bot]"
+    # Skip dependency updates: Dependabot labels its pull requests "dependencies", and CI
+    # covers them. V3 has no setting to ignore authors.
+    labels:
+      - "!dependencies"
 
-  # ---------------------------------------------------------------------------
-  # 2. Approval policy
-  #
-  # CodeRabbit requests changes for blocking findings. It approves only when all
-  # threads are resolved, the pre-merge checks pass and the merge risk is low.
-  # Sensitive areas are never approved automatically: a maintainer decides.
-  # A maintainer merges in every case; an approval is not a merge.
-  # ---------------------------------------------------------------------------
-  auto_approvals:
-    enabled: true
-    max_merge_risk: low
-    approve_on_skipped_review: false
-    # Authors cannot approve or resolve their own pull request through commands.
-    allow_author_approval: false
-    overrides:
-      - enabled: false
-        paths:
-          # Authentication, sessions, CORS
-          - "ferrofolio/infrastructure/controller/api_session_guard.py"
-          - "ferrofolio/infrastructure/controller/config.py"
-          - "ferrofolio/infrastructure/api_session/**"
-          - "ferrofolio/application/use_cases/user_login.py"
-          - "ferrofolio/application/use_cases/register_user.py"
-          - "ferrofolio/application/use_cases/change_user_password.py"
-          # Backup encryption, key derivation, credentials
-          - "ferrofolio/infrastructure/cloud/**"
-          - "ferrofolio/infrastructure/crypto/**"
-          - "ferrofolio/infrastructure/keychain/**"
-          - "ferrofolio/infrastructure/repository/credentials/**"
-          - "ferrofolio/infrastructure/repository/sessions/**"
-          # Database schema
-          - "ferrofolio/infrastructure/repository/db/**"
-          # Bank and broker connectors
-          - "ferrofolio/infrastructure/client/entity/**"
-          - "ferrofolio/infrastructure/client/financial/**"
-          # Money arithmetic
-          - "ferrofolio/domain/dezimal.py"
-          - "ferrofolio/infrastructure/calculations/**"
-          - "crates/core-domain/src/dezimal.rs"
-          - "crates/core-domain/src/unicode_digits.rs"
-          - "crates/core-domain/src/loan_calculator.rs"
-          - "crates/core-domain/src/calculations.rs"
-          - "crates/core-app/src/services/loan_calculator.rs"
-          - "crates/core-app/src/use_cases/calculate_*.rs"
-          # Rust workspace, once it exists
-          - "crates/server/**"
-          - "crates/infra-db/**"
-          - "crates/connectors-*/**"
-          - "crates/sync/**"
-          # Build, release and project governance
-          - ".github/**"
-          - "Dockerfile"
-          - "frontend/Dockerfile"
-          - "docker-compose.yml"
-          - ".coderabbit.yaml"
-          - "LICENSE"
-          - "NOTICE"
-
-  merge_risk_instructions: |
-    High risk: authentication, sessions and CORS; cryptography and the backup format;
-    database migrations; arithmetic on money and rounding; bank and broker connectors
-    and anything that stores or sends their credentials; changes to routes under
-    /api/v1 that are not purely additive; CI workflows and container images;
-    licensing files.
-    Moderate risk: new dependencies; changes to data import and export; changes that
-    touch more than one architectural layer.
-    Low risk: documentation only, tests only, locale files, UI text and styling
-    without logic.
-    A change that deletes or skips tests, or loosens assertions, for code that still
-    exists is never low risk. Deleting tests together with the code, platform or
-    feature they cover does not raise the risk by itself; judge the removal by what
-    still depends on the removed code.
-
-  security_risk_instructions: |
-    The application is self-hosted. Instances are often reachable from the internet
-    through a reverse proxy, and many run on plain HTTP inside a home network.
-    The database is SQLCipher, encrypted with the user's password, and holds bank and
-    broker credentials, session tokens and complete financial histories.
-    Every request needs a bearer session token, except a short list of public paths
-    in api_session_guard.py. Each addition to that list is high risk.
-    Callback routes are reached by browser redirects from third parties without a
-    session; they must validate their input and must not redirect to unvalidated URLs.
-    Connectors are read-only by design. Code that could move money or place an order
-    is high risk.
-
-  # ---------------------------------------------------------------------------
-  # 3. Pre-merge checks
-  # ---------------------------------------------------------------------------
-  pre_merge_checks:
-    # With a single maintainer the author is also the only person who can override
-    # a false positive. Set this to true once there is a second maintainer.
-    override_requested_reviewers_only: false
-    title:
-      mode: warning
-      requirements: |
-        Follows Conventional Commits: a type (feat, fix, docs, chore, ci, refactor, test,
-        perf, build) with an optional scope in parentheses, a colon and a space, then
-        the subject. The subject is in English, in the imperative, starts lower case,
-        has no trailing period and the whole title is at most 72 characters.
-    description:
-      mode: warning
-    issue_assessment:
-      mode: "off"
-    custom_checks:
-      - name: English only
-        mode: error
-        instructions: |
-          Fail if the pull request adds text in a language other than English in code,
-          comments, identifiers, documentation, the pull request title or description,
-          or commit messages. Files under an i18n locale directory are exempt, and so
-          are quoted names of banks, products and people.
-      - name: No trailers or tool attribution
-        mode: error
-        instructions: |
-          Fail if a commit message or the pull request description contains a
-          Co-authored-by or Signed-off-by trailer, or a line that credits a tool or
-          assistant with producing the change. Pass otherwise.
-      - name: No secrets or personal data
-        mode: error
-        instructions: |
-          Fail if the change adds a credential, API key, token, private key, session
-          payload, or a real IBAN, account number, phone number or personal name to
-          code, tests, fixtures, logs or documentation. Obvious placeholders and
-          values generated for tests pass.
-      - name: Tests are not weakened
-        mode: error
-        instructions: |
-          Fail if the change deletes a test, skips a test or loosens an assertion and
-          the pull request description does not explain why that test was wrong.
-      - name: Money is exact
-        mode: error
-        instructions: |
-          Fail if the change stores, computes or compares a monetary amount using a
-          binary floating point type. Python uses Dezimal, Rust uses core_domain::Dezimal.
-          Converting to a float only to serialise a response at the API boundary passes.
-      - name: API stays compatible
-        mode: error
-        instructions: |
-          Fail if the change removes or renames a route, a request field or a response
-          field under /api/v1, or changes the type of an existing field. Adding routes
-          and optional fields passes.
-      - name: Behaviour changes come with tests
-        mode: warning
-        instructions: |
-          Fail if the change alters runtime behaviour and adds or updates no test that
-          covers it. Documentation, configuration and pure refactoring pass.
-      - name: New dependencies are justified
-        mode: warning
-        instructions: |
-          Fail if the change adds a runtime dependency and the pull request description
-          does not state why it is needed.
-      # --- specific to this repository ---
-      - name: No new upstream service calls
-        mode: error
-        instructions: |
-          Fail if the change adds a request to, or a hard-coded URL of, a host under
-          finanze.me. Removing such references passes. Mentions in NOTICE, README and
-          documentation that describe the origin of the project pass.
-      - name: Merged migrations are immutable
-        mode: error
-        instructions: |
-          Fail if the change edits or deletes an existing file under
-          ferrofolio/infrastructure/repository/db/versions or crates/infra-db/migrations.
-          Adding a new migration named ferrofolio:<n>_<topic>, appended in
-          ferrofolio/infrastructure/repository/db/version_registry.py, passes.
-
-  # ---------------------------------------------------------------------------
-  # 4. Tools
-  # ---------------------------------------------------------------------------
-  tools:
-    gitleaks:
-      enabled: true
-    semgrep:
-      enabled: true
-    osvScanner:
-      enabled: true
-    actionlint:
-      enabled: true
-    zizmor:
-      enabled: true
-    hadolint:
-      enabled: true
-    ruff:
-      enabled: true
-    eslint:
-      enabled: true
-    clippy:
-      enabled: true
-
-  # ---------------------------------------------------------------------------
-  # 5. This repository: what to skip and what to look for where
-  # ---------------------------------------------------------------------------
-  path_filters:
-    - "!**/pnpm-lock.yaml"
-    - "!tests/resources/**"
-    - "!resources/**"
-
-  path_instructions:
-    - path: "ferrofolio/**/*.py"
-      instructions: |
-        Money is never a float. Amounts use the Dezimal type from domain/dezimal.py.
-        SQL uses bound parameters only, never string formatting.
-        Credentials, tokens, session payloads and IBANs must not appear in logs or error messages.
-        The layering is domain -> application -> infrastructure; domain and application code
-        must not import from infrastructure.
-    - path: "ferrofolio/infrastructure/controller/**"
-      instructions: |
-        Every new route must be covered by the API session guard unless it is deliberately public.
-        A route added to PUBLIC_PATHS needs a justification in the pull request.
-        Redirect targets taken from request data must be validated; flag open redirects.
-        Changes to /api/v1 must be additive: no removed fields, no changed types.
-    - path: "ferrofolio/infrastructure/repository/db/versions/**"
-      instructions: |
-        Migrations are immutable once merged. Flag any edit to an existing migration.
-        A new migration needs a test that upgrades a database from the previous version.
-    - path: "ferrofolio/infrastructure/client/**"
-      instructions: |
-        Responses from banks, brokers and other remote services are untrusted input.
-        Parsing failures must become typed errors and must not crash a fetch.
-        Connectors are read-only: flag any call that could move money or place an order.
-    - path: "frontend/app/src/**"
-      instructions: |
-        User-facing text goes through the i18n locale files; a new key must exist in every locale.
-        Tokens and credentials must not be written to logs or sent to third parties.
-    - path: "crates/**/*.rs"
-      instructions: |
-        Money is never computed, stored or compared as f32 or f64, always as
-        core_domain::Dezimal. Converting an amount to f64 only to serialise an API
-        response as a JSON number is allowed.
-        No unwrap, expect or panic outside tests. No unsafe.
-        SQL only with bound parameters.
-        No credentials, tokens or IBANs in logs.
-    - path: "crates/core-app/src/{services,use_cases}/**/*.rs"
-      instructions: |
-        This code ports Python use cases and must produce the same results: ported routes keep their
-        behaviour, and changes to money arithmetic need a maintainer. Report every difference from the
-        Python implementation it names. A weakness the Python code shares is fixed in Python and Rust
-        together, never in Rust alone; report it as an addition to "Weaknesses of the Python reference" in
-        docs/rust-backend.md.
-    - path: "tests/**"
-      instructions: |
-        Flag deleted tests and weakened or removed assertions explicitly.
-    - path: "frontend/app/test/**"
-      instructions: |
-        Flag deleted tests and weakened or removed assertions explicitly.
-    - path: ".github/workflows/**"
-      instructions: |
-        Workflows run with read-only token permissions unless a job states why it needs more.
-        Third-party actions should be pinned. Flag use of pull_request_target and any step
-        that exposes secrets to code from a pull request.
-    - path: "docs/**"
-      instructions: |
-        Check statements about the code against the code. Flag claims that are not verifiable.
-
-knowledge_base:
-  web_search:
-    enabled: true
-  # The contribution rules are read as coding guidelines, in addition to the
-  # default guideline files.
-  code_guidelines:
-    enabled: true
-    filePatterns:
-      - ".github/CONTRIBUTING.md"
-  # Review decisions recorded in one repository apply across the organisation.
-  learnings:
-    scope: global
-  pull_requests:
-    scope: global
+fun:
+  tone_instructions: "Be direct and concise. Lead with the concrete defect and how to fix it. No praise and no filler."

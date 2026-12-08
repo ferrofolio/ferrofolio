@@ -38,8 +38,9 @@ grant nobody the right to relicense it.
    `fix/sync-error`). Keep each pull request to one concern.
 2. **Commits:** Follow [Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`,
    `chore:`, `ci:`, `refactor:`, `test:`, with an optional scope such as `feat(i18n):`). The subject is in the
-   imperative, without a trailing period. Commits and pull request descriptions carry no trailers such as
-   `Co-authored-by` or `Signed-off-by`, and no line crediting a tool.
+   imperative, without a trailing period. Commits and pull request descriptions may carry trailers such as
+   `Co-authored-by` or `Signed-off-by`, and a line crediting a tool that helped write the change. A sign-off is not
+   required.
 3. **Code Style & Formatting:**
    - **Backend:** Run `ruff format` and `ruff check`.
    - **Rust:** Run `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.

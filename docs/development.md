@@ -38,7 +38,7 @@ for the rules of the project. Planned and open work is tracked in the
 3. Install the dependencies and the Git hooks:
 
    ```sh
-   pip install -r requirements.txt -r requirements-dev.txt -r requirements-lint.txt
+   pip install -r requirements.txt -r requirements-dev.txt -r requirements-lint.txt -r requirements-test.txt
    pre-commit install
    ```
 
