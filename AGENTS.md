@@ -26,13 +26,12 @@ a summary or on what you remember from an earlier read.
 - Frontend imports use the `@/` alias. UI building blocks come from the existing components in `@/components/ui`.
 - Match the style of the surrounding code. Comments explain why, not what.
 
-## This machine
+## Environment
 
-- Python tools come only from the virtual environment `~/.venvs/ferrofolio`, called by path:
-  `~/.venvs/ferrofolio/bin/pytest`, `~/.venvs/ferrofolio/bin/ruff`, `~/.venvs/ferrofolio/bin/python`. Never create a
-  virtual environment inside the repository or a worktree.
-- Write paths in the home directory as `~/…` in shell commands, never as absolute paths. Permission rules match the
-  command text literally.
-- The frontend needs `pnpm install --frozen-lockfile` in `frontend/app` once per worktree before its checks.
-- `actionlint`, `hadolint`, `shellcheck` and `gitleaks` are installed. Run them when the change touches what they
-  check.
+- Set up Python, Rust and the frontend as `docs/development.md` describes. Where local agent instructions name a
+  different environment, follow them.
+- Never commit a virtual environment or other local setup.
+- A worktree needs its own frontend dependencies: run `pnpm install --frozen-lockfile` in `frontend/app` before the
+  frontend checks.
+- Run `actionlint`, `hadolint`, `shellcheck` and `gitleaks` when the change touches what they check and they are
+  installed.
