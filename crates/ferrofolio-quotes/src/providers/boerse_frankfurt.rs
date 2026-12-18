@@ -66,6 +66,8 @@ struct PriceCurrency {
 
 #[derive(Debug, Deserialize)]
 struct History {
+    // Some deployments answer `{}` instead of `{"s":"no_data"}`.
+    #[serde(default)]
     s: String,
     #[serde(default)]
     t: Vec<i64>,
@@ -137,7 +139,7 @@ fn parse_latest(info: PriceInfo) -> Result<Quote, Error> {
 }
 
 fn parse_history(h: History, currency: &str, percent: bool) -> Result<Vec<Quote>, Error> {
-    if h.s == "no_data" {
+    if h.s == "no_data" || (h.s.is_empty() && h.t.is_empty()) {
         return Err(Error::NotFound);
     }
     if h.s != "ok" {
@@ -330,6 +332,8 @@ mod tests {
         assert_eq!(q[0].volume, Some(dec!(100)));
         let none: History = serde_json::from_str(r#"{"s":"no_data"}"#).unwrap();
         assert_eq!(parse_history(none, "EUR", false), Err(Error::NotFound));
+        let empty: History = serde_json::from_str("{}").unwrap();
+        assert_eq!(parse_history(empty, "EUR", false), Err(Error::NotFound));
     }
 
     #[test]
