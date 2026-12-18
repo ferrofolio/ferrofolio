@@ -21,7 +21,15 @@ jobs:
       matrix:
         image: [backend, web]
     steps:
-      - uses: actions/checkout@v4
+      # This repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch (it always runs a plain `git init`). Check out by hand instead.
+      - name: Checkout
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "https://github.com/${{ github.repository }}.git"
+          git fetch --quiet --depth=1 --no-tags origin "${{ github.ref }}"
+          git checkout --quiet --detach FETCH_HEAD
+          git log -1 --format='Checked out %H'
       - uses: docker/setup-qemu-action@v3
         if: github.event_name != 'pull_request'
       - uses: docker/setup-buildx-action@v3
