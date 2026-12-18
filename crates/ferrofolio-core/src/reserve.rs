@@ -79,29 +79,40 @@ pub fn split_balance(balance: Decimal, allocations: &[Allocation]) -> Vec<Decima
         .filter(|a| matches!(a, Allocation::Remainder))
         .count();
     if remainder_slots > 0 {
-        let n = Decimal::from(remainder_slots);
-        // Division rounds at 28 digits and can round up; truncate and step
-        // down one unit until the shares fit, so the residual is never negative.
-        let dp = (left.scale() + 4).min(28);
-        let ulp = Decimal::new(1, dp);
-        let mut share = (left / n).round_dp_with_strategy(dp, rust_decimal::RoundingStrategy::ToZero);
-        while share > Decimal::ZERO && share.checked_mul(n).is_none_or(|total| total > left) {
-            share -= ulp;
-        }
-        let share = share.max(Decimal::ZERO);
+        let (share, last) = split_evenly(left, remainder_slots);
         let mut seen = 0;
         for (slot, alloc) in out.iter_mut().zip(allocations) {
             if matches!(alloc, Allocation::Remainder) {
                 seen += 1;
-                *slot = if seen == remainder_slots {
-                    left - share * Decimal::from(seen - 1)
-                } else {
-                    share
-                };
+                *slot = if seen == remainder_slots { last } else { share };
             }
         }
     }
     out
+}
+
+/// Splits a non-negative amount into `n` equal shares plus a last share that
+/// takes the residual, using exact integer arithmetic on the mantissa: up to
+/// four extra decimal places where they fit, never rounding up.
+fn split_evenly(amount: Decimal, n: usize) -> (Decimal, Decimal) {
+    const MAX_MANTISSA: i128 = (1 << 96) - 1;
+    let n = n as i128;
+    let (mut mantissa, mut scale) = (amount.mantissa(), amount.scale());
+    for _ in 0..4 {
+        match mantissa.checked_mul(10) {
+            Some(m) if m <= MAX_MANTISSA && scale < 28 => {
+                mantissa = m;
+                scale += 1;
+            }
+            _ => break,
+        }
+    }
+    let share = mantissa / n;
+    let last = mantissa - share * (n - 1);
+    (
+        Decimal::from_i128_with_scale(share, scale),
+        Decimal::from_i128_with_scale(last, scale),
+    )
 }
 
 #[cfg(test)]
@@ -152,6 +163,15 @@ mod tests {
         let parts = split_balance(tiny, &[Allocation::Remainder; 5]);
         assert!(parts.iter().all(|p| *p >= Decimal::ZERO), "{parts:?}");
         assert_eq!(parts.iter().copied().sum::<Decimal>(), tiny);
+    }
+
+    #[test]
+    fn remainder_of_the_maximum_balance_is_split_exactly() {
+        let parts = split_balance(Decimal::MAX, &[Allocation::Remainder; 2]);
+        assert_eq!(parts.iter().copied().sum::<Decimal>(), Decimal::MAX);
+        assert!(parts.iter().all(|p| *p >= Decimal::ZERO));
+        let euros = split_balance(dec!(10), &[Allocation::Remainder; 3]);
+        assert_eq!(euros, vec![dec!(3.3333), dec!(3.3333), dec!(3.3334)]);
     }
 
     #[test]
