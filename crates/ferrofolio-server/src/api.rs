@@ -115,7 +115,7 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
         version: env!("CARGO_PKG_VERSION").into(),
         auth: AuthMethods {
             password: c.auth_password,
-            passkeys: c.auth_passkeys,
+            passkeys: state.auth.passkeys.enabled(),
             oidc: c.oidc.as_ref().map(|o| OidcInfo {
                 display_name: o.display_name.clone(),
             }),
@@ -147,7 +147,7 @@ mod tests {
         map.insert("FERROFOLIO_DATABASE_URL".into(), "sqlite::memory:".into());
         let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
-        app::router(config, pool)
+        app::router(config, pool).unwrap()
     }
 
     async fn get_json(app: axum::Router, uri: &str) -> (u16, serde_json::Value) {
@@ -170,6 +170,7 @@ mod tests {
     #[tokio::test]
     async fn system_reflects_compose_settings() {
         let app = test_app(&[
+            ("PUBLIC_URL", "https://finanzen.example.org"),
             ("OIDC_ISSUER", "https://id.example.org"),
             ("OIDC_CLIENT_ID", "ferrofolio"),
             ("OIDC_DISPLAY_NAME", "Pocket-ID"),
@@ -180,6 +181,7 @@ mod tests {
         let (status, body) = get_json(app, "/api/v1/system").await;
         assert_eq!(status, 200);
         assert_eq!(body["auth"]["password"], false);
+        assert_eq!(body["auth"]["passkeys"], true);
         assert_eq!(body["auth"]["oidc"]["display_name"], "Pocket-ID");
         assert_eq!(body["admin_dashboard"], true);
         assert_eq!(body["encryption"], "off");
