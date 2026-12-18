@@ -109,6 +109,16 @@ variable can also be read from a file via `<NAME>_FILE` (Docker secrets). See
 print the effective configuration with secrets hidden. `secrets/` is ignored
 by Git and excluded from Docker builds, so keys stored there stay local.
 
+## Demo
+
+`FERROFOLIO_DEMO=true` turns a server into a public demo: it seeds a sample
+household for the shared login `demo` / `ferrofolio-demo`, shows that login on
+the login screen, closes sign-up and resets the data every
+`FERROFOLIO_DEMO_RESET` (default `1h`, or `off`).
+
+A read-only demo also runs on Cloudflare Workers' free plan, see
+[`deploy/cloudflare`](deploy/cloudflare/README.md).
+
 ## Development
 
 ```sh

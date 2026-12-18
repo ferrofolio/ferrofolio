@@ -22,6 +22,15 @@ enum Command {
     Config,
     /// Exit 0 if the local server answers /healthz (for Docker HEALTHCHECK).
     Healthcheck,
+    /// Seed the demo into a fresh database and write the API answers the web
+    /// UI needs as JSON, for the static Cloudflare demo
+    /// (deploy/cloudflare). Uses FERROFOLIO_DATABASE_URL, by default an
+    /// in-memory database.
+    DemoSnapshot {
+        /// Output file; `-` for stdout.
+        #[arg(long, default_value = "-")]
+        out: String,
+    },
     /// Create a sign-up invitation and print its token, e.g.
     /// `docker compose exec backend ferrofolio invite --admin`.
     Invite {
@@ -54,6 +63,25 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&config.redacted())?);
             Ok(())
         }
+        Command::DemoSnapshot { out } => {
+            let mut config = config;
+            config.enable_demo();
+            config.demo_reset = None;
+            if std::env::var_os("FERROFOLIO_DATABASE_URL").is_none() {
+                config.database_url = Some("sqlite::memory:".into());
+            }
+            let pool = db::connect(&config).await?;
+            let state = app::state(config, pool)?;
+            let snapshot = ferrofolio_server::demo::snapshot(&state).await?;
+            let json = serde_json::to_string_pretty(&snapshot)?;
+            if out == "-" {
+                println!("{json}");
+            } else {
+                std::fs::write(&out, json + "\n").with_context(|| format!("cannot write {out}"))?;
+                eprintln!("demo snapshot written to {out}");
+            }
+            Ok(())
+        }
         Command::Healthcheck => app::healthcheck(config.listen).await,
         Command::Invite { admin, days, note } => {
             let pool = db::connect(&config).await?;
@@ -83,6 +111,12 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_context(|| format!("cannot listen on {}", config.listen))?;
     tracing::info!(address = %config.listen, admin_dashboard = config.admin_dashboard, "ferrofolio listening");
     let state = app::state(config, pool)?;
+    if state.config.demo {
+        ferrofolio_server::demo::ensure_seeded(&state)
+            .await
+            .context("cannot seed the demo data")?;
+        ferrofolio_server::demo::spawn_resets(state.clone());
+    }
     ferrofolio_server::market::spawn_scheduler(state.clone());
     axum::serve(listener, app::router_with(state))
         .with_graceful_shutdown(shutdown_signal())

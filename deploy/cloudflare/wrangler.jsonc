@@ -1,0 +1,21 @@
+// Public, read-only ferrofolio demo on Cloudflare Workers (free plan).
+//
+// The real backend cannot run inside Workers (it needs SQLite and a tokio
+// runtime), so the demo is a snapshot: at deploy time `ferrofolio
+// demo-snapshot` seeds the demo data with the real backend and records the
+// API answers the web UI needs into snapshot.json. This Worker serves the web
+// UI (web/dist) as static assets and answers the API from that snapshot.
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ferrofolio-demo",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "observability": { "enabled": true },
+
+  "assets": {
+    "directory": "../../web/dist",
+    "not_found_handling": "single-page-application",
+    // These paths go to the Worker, everything else straight to the assets.
+    "run_worker_first": ["/api/*", "/healthz", "/config.json"]
+  }
+}

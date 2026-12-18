@@ -1,0 +1,516 @@
+//! Public demo mode (`FERROFOLIO_DEMO=true`): a shared demo account with a
+//! sample household, reset from time to time so every visitor starts from
+//! the same state.
+//!
+//! The sample data goes through the regular HTTP API in-process, so the demo
+//! always exercises the same validation and storage code as real clients.
+
+use anyhow::{Context, bail};
+use axum::body::Body;
+use axum::http::{Method, Request, header};
+use chrono::{Months, NaiveDate, Utc};
+use ferrofolio_types::SignupMode;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use crate::app::{AppState, router_with};
+
+pub const USERNAME: &str = "demo";
+pub const PASSWORD: &str = "ferrofolio-demo";
+
+/// Seeds the demo data unless the demo account exists already.
+pub async fn ensure_seeded(state: &AppState) -> anyhow::Result<()> {
+    let exists: Option<(String,)> = sqlx::query_as("SELECT id FROM users WHERE username = ?")
+        .bind(USERNAME)
+        .fetch_optional(&state.db)
+        .await?;
+    if exists.is_some() {
+        return Ok(());
+    }
+    seed(state).await
+}
+
+/// Deletes all users, portfolios and invitations and seeds the demo again.
+/// Market data (instruments, quotes, FX rates) is kept as a cache.
+pub async fn reset(state: &AppState) -> anyhow::Result<()> {
+    let mut tx = state.db.begin().await?;
+    // Portfolios first: their members restrict deleting users.
+    for statement in [
+        "DELETE FROM portfolios",
+        "DELETE FROM invitations",
+        "DELETE FROM users",
+    ] {
+        sqlx::query(statement)
+            .execute(&mut *tx)
+            .await
+            .with_context(|| format!("demo reset: {statement}"))?;
+    }
+    tx.commit().await?;
+    seed(state).await
+}
+
+/// Resets the demo data every `FERROFOLIO_DEMO_RESET`.
+pub fn spawn_resets(state: AppState) {
+    let Some(every) = state.config.demo_reset else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+        loop {
+            tick.tick().await;
+            match reset(&state).await {
+                Ok(()) => tracing::info!("demo data reset"),
+                Err(e) => tracing::error!(error = %format!("{e:#}"), "demo reset failed"),
+            }
+        }
+    });
+}
+
+/// Seeds the demo into an empty database and records the API responses the
+/// web UI needs, for a static, read-only demo (`ferrofolio demo-snapshot`).
+///
+/// The result maps `"GET <path>"` to `{ "status", "body" }`; `"login"` holds
+/// the answer to a demo login.
+pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
+    ensure_seeded(state).await?;
+    let mut s = Seeder {
+        app: router_with(state.clone()),
+        token: None,
+    };
+    let login = s
+        .post(
+            "/api/v1/auth/login",
+            json!({ "username": USERNAME, "password": PASSWORD }),
+        )
+        .await?;
+    s.token = Some(
+        login["token"]
+            .as_str()
+            .context("login returned no token")?
+            .to_owned(),
+    );
+
+    let mut responses = serde_json::Map::new();
+    let mut record = async |path: String| -> anyhow::Result<Value> {
+        let (status, body) = s.get(&path).await?;
+        responses.insert(format!("GET {path}"), json!({ "status": status, "body": body }));
+        Ok(body)
+    };
+
+    let mut system = record("/api/v1/system".into()).await?;
+    system["demo"]["reset_minutes"] = Value::Null;
+    system["demo"]["read_only"] = json!(true);
+    for path in [
+        "/api/v1/auth/me",
+        "/api/v1/auth/credentials",
+        "/api/v1/admin/invitations",
+        "/api/v1/market-data",
+    ] {
+        record(path.into()).await?;
+    }
+    let portfolios = record("/api/v1/portfolios".into()).await?;
+    for p in portfolios.as_array().into_iter().flatten() {
+        let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap_or_default());
+        for sub in [
+            "",
+            "/members",
+            "/summary",
+            "/reserves",
+            "/holdings",
+            "/savings-plans",
+        ] {
+            record(format!("{base}{sub}")).await?;
+        }
+        let accounts = record(format!("{base}/accounts")).await?;
+        for a in accounts.as_array().into_iter().flatten() {
+            let account = format!("{base}/accounts/{}", a["id"].as_str().unwrap_or_default());
+            record(account.clone()).await?;
+            record(format!("{account}/balances")).await?;
+        }
+    }
+    responses.insert(
+        "GET /api/v1/system".into(),
+        json!({ "status": 200, "body": system }),
+    );
+
+    let mut login = login;
+    // The real token belongs to a throwaway database; the demo Worker keeps
+    // its own cookie instead.
+    login["token"] = json!("demo");
+    Ok(json!({
+        "generated_at": Utc::now(),
+        "login": login,
+        "responses": responses,
+    }))
+}
+
+/// In-process API client for seeding.
+struct Seeder {
+    app: axum::Router,
+    token: Option<String>,
+}
+
+impl Seeder {
+    async fn send(&self, method: Method, uri: &str, body: Value) -> anyhow::Result<Value> {
+        let mut req = Request::builder()
+            .method(method.clone())
+            .uri(uri)
+            .header(header::CONTENT_TYPE, "application/json");
+        if let Some(t) = &self.token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let res = self
+            .app
+            .clone()
+            .oneshot(req.body(Body::from(body.to_string()))?)
+            .await?;
+        let status = res.status();
+        let bytes = axum::body::to_bytes(res.into_body(), 1 << 20).await?;
+        if !status.is_success() {
+            bail!(
+                "{method} {uri} answered {status}: {}",
+                String::from_utf8_lossy(&bytes)
+            );
+        }
+        Ok(if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        })
+    }
+
+    /// GET that also returns error answers, as the web UI would see them.
+    async fn get(&self, uri: &str) -> anyhow::Result<(u16, Value)> {
+        let mut req = Request::get(uri);
+        if let Some(t) = &self.token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let res = self.app.clone().oneshot(req.body(Body::empty())?).await?;
+        let status = res.status().as_u16();
+        let bytes = axum::body::to_bytes(res.into_body(), 4 << 20).await?;
+        let body = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)?
+        };
+        Ok((status, body))
+    }
+
+    async fn post(&self, uri: &str, body: Value) -> anyhow::Result<Value> {
+        self.send(Method::POST, uri, body).await
+    }
+
+    async fn id(&self, uri: &str, body: Value) -> anyhow::Result<String> {
+        let res = self.post(uri, body).await?;
+        res["id"]
+            .as_str()
+            .map(str::to_owned)
+            .with_context(|| format!("POST {uri} returned no id"))
+    }
+}
+
+async fn seed(state: &AppState) -> anyhow::Result<()> {
+    // Sign-up is closed in demo mode; the seeder alone may create the account.
+    let mut config = (*state.config).clone();
+    config.signup = SignupMode::Open;
+    config.admin_users.clear();
+    let seeding_state = AppState {
+        config: std::sync::Arc::new(config),
+        ..state.clone()
+    };
+    let mut s = Seeder {
+        app: router_with(seeding_state),
+        token: None,
+    };
+
+    let signup = s
+        .post(
+            "/api/v1/auth/signup",
+            json!({ "username": USERNAME, "password": PASSWORD }),
+        )
+        .await?;
+    s.token = Some(
+        signup["token"]
+            .as_str()
+            .context("sign-up returned no token")?
+            .to_owned(),
+    );
+
+    let pid = s
+        .id("/api/v1/portfolios", json!({ "name": "Haushalt (Demo)" }))
+        .await?;
+    let base = format!("/api/v1/portfolios/{pid}");
+
+    // Reserves: what the money is for.
+    let reserves = format!("{base}/reserves");
+    let notgroschen = s
+        .id(
+            &reserves,
+            json!({ "name": "Notgroschen", "kind": "emergency",
+                    "target": { "amount": "15000", "currency": "EUR" } }),
+        )
+        .await?;
+    let urlaub = s
+        .id(
+            &reserves,
+            json!({ "name": "Urlaub & Anschaffungen", "kind": "instant_access",
+                    "target": { "amount": "5000", "currency": "EUR" } }),
+        )
+        .await?;
+    let auto = s
+        .id(
+            &reserves,
+            json!({ "name": "Neues Auto", "kind": "fixed_term",
+                    "target": { "amount": "20000", "currency": "EUR" } }),
+        )
+        .await?;
+    let laufend = s
+        .id(
+            &reserves,
+            json!({ "name": "Laufende Kosten", "kind": "cashflow" }),
+        )
+        .await?;
+
+    // Accounts with a few months of balance history.
+    let accounts = format!("{base}/accounts");
+    let today = Utc::now().date_naive();
+    let giro = s
+        .id(
+            &accounts,
+            json!({ "name": "Girokonto", "kind": "checking", "institution": "Demo Bank",
+                    "iban": "DE89 3704 0044 0532 0130 00" }),
+        )
+        .await?;
+    balances(
+        &s,
+        &base,
+        &giro,
+        today,
+        &["2840.12", "3120.55", "2655.80", "3410.27", "2980.64", "3245.18"],
+    )
+    .await?;
+    let tagesgeld = s
+        .id(
+            &accounts,
+            json!({ "name": "Tagesgeld", "kind": "savings", "institution": "Demo Direktbank" }),
+        )
+        .await?;
+    balances(
+        &s,
+        &base,
+        &tagesgeld,
+        today,
+        &["16200", "16750", "17280", "17820", "18240", "18615.42"],
+    )
+    .await?;
+    let festgeld = s
+        .id(
+            &accounts,
+            json!({ "name": "Festgeld 12 Monate", "kind": "fixed_term", "institution": "Demo Direktbank" }),
+        )
+        .await?;
+    balances(
+        &s,
+        &base,
+        &festgeld,
+        today,
+        &["10000", "10000", "10000", "10000", "10000", "10000"],
+    )
+    .await?;
+    let karte = s
+        .id(
+            &accounts,
+            json!({ "name": "Kreditkarte", "kind": "credit_card", "institution": "Demo Bank" }),
+        )
+        .await?;
+    balances(
+        &s,
+        &base,
+        &karte,
+        today,
+        &["-312.40", "-528.10", "-205.99", "-640.00", "-389.75", "-420.37"],
+    )
+    .await?;
+    let bargeld = s
+        .id(&accounts, json!({ "name": "Bargeld", "kind": "cash" }))
+        .await?;
+    balances(&s, &base, &bargeld, today, &["180"]).await?;
+    let depot = s
+        .id(
+            &accounts,
+            json!({ "name": "Depot", "kind": "brokerage", "institution": "Demo Broker" }),
+        )
+        .await?;
+
+    // Which reserve each account's money belongs to.
+    let allocate = |account: &str, body: Value| {
+        let uri = format!("{base}/accounts/{account}/allocations");
+        let s = &s;
+        async move { s.send(Method::PUT, &uri, body).await }
+    };
+    allocate(
+        &tagesgeld,
+        json!([
+            { "reserve_id": notgroschen, "allocation": { "type": "fixed", "value": "15000" } },
+            { "reserve_id": urlaub, "allocation": { "type": "remainder" } }
+        ]),
+    )
+    .await?;
+    allocate(
+        &festgeld,
+        json!([{ "reserve_id": auto, "allocation": { "type": "remainder" } }]),
+    )
+    .await?;
+    allocate(
+        &giro,
+        json!([{ "reserve_id": laufend, "allocation": { "type": "remainder" } }]),
+    )
+    .await?;
+
+    // Positions. The prices are fallbacks: with market data on, the latest
+    // quotes replace them.
+    let price_date = today.to_string();
+    let holdings = format!("{base}/accounts/{depot}/holdings");
+    let holding = |body: Value| {
+        let mut body = body;
+        body["price_as_of"] = json!(price_date);
+        s.id(&holdings, body)
+    };
+    let world = holding(json!({ "name": "iShares Core MSCI World", "isin": "IE00B4L5Y983",
+        "asset_class": "etf", "quantity": "182.4", "cost_basis": "17800", "price": "130" }))
+    .await?;
+    let em = holding(
+        json!({ "name": "iShares Core MSCI EM IMI", "isin": "IE00BKM4GZ66",
+        "asset_class": "etf", "quantity": "210", "cost_basis": "7600", "price": "44.50" }),
+    )
+    .await?;
+    holding(
+        json!({ "name": "Allianz", "isin": "DE0008404005", "asset_class": "stock",
+        "quantity": "20", "cost_basis": "6200", "price": "460" }),
+    )
+    .await?;
+    holding(
+        json!({ "name": "Apple", "isin": "US0378331005", "asset_class": "stock",
+        "quantity": "15", "cost_basis": "3300", "price": "315" }),
+    )
+    .await?;
+    let btc = holding(
+        json!({ "name": "Bitcoin", "symbol": "BTC-EUR", "asset_class": "crypto",
+        "quantity": "0.12", "cost_basis": "4800", "price": "43000" }),
+    )
+    .await?;
+
+    let plans = format!("{base}/savings-plans");
+    s.post(
+        &plans,
+        json!({ "account_id": depot, "holding_id": world, "amount": "400",
+                "interval": "monthly", "day_of_month": 1 }),
+    )
+    .await?;
+    s.post(
+        &plans,
+        json!({ "account_id": depot, "holding_id": em, "amount": "100",
+                "interval": "monthly", "day_of_month": 15 }),
+    )
+    .await?;
+    s.post(
+        &plans,
+        json!({ "account_id": depot, "holding_id": btc, "amount": "50",
+                "interval": "biweekly" }),
+    )
+    .await?;
+
+    tracing::info!(username = USERNAME, "demo data seeded");
+    Ok(())
+}
+
+/// Records month-end balances, the last one for today.
+async fn balances(
+    s: &Seeder,
+    base: &str,
+    account: &str,
+    today: NaiveDate,
+    amounts: &[&str],
+) -> anyhow::Result<()> {
+    let uri = format!("{base}/accounts/{account}/balances");
+    for (i, amount) in amounts.iter().enumerate() {
+        let months_back = (amounts.len() - 1 - i) as u32;
+        let as_of = today
+            .checked_sub_months(Months::new(months_back))
+            .unwrap_or(today);
+        s.post(&uri, json!({ "amount": amount, "as_of": as_of })).await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Config, app, db};
+
+    async fn demo_state() -> AppState {
+        let vars = [
+            ("FERROFOLIO_DEMO", "true"),
+            ("FERROFOLIO_DATABASE_URL", "sqlite::memory:"),
+            ("FERROFOLIO_QUOTES_PROVIDERS", "off"),
+            ("FERROFOLIO_FX_RATES", "off"),
+        ];
+        let config =
+            Config::from_lookup(|k| vars.iter().find(|(n, _)| *n == k).map(|(_, v)| (*v).to_owned()))
+                .unwrap();
+        let pool = db::connect(&config).await.unwrap();
+        app::state(config, pool).unwrap()
+    }
+
+    async fn count(state: &AppState, table: &str) -> i64 {
+        let (n,): (i64,) = sqlx::query_as(sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+            .fetch_one(&state.db)
+            .await
+            .unwrap();
+        n
+    }
+
+    #[tokio::test]
+    async fn seeds_once_and_resets_to_the_same_data() {
+        let state = demo_state().await;
+        assert_eq!(state.config.signup, SignupMode::Closed);
+        ensure_seeded(&state).await.unwrap();
+        ensure_seeded(&state).await.unwrap();
+        assert_eq!(count(&state, "users").await, 1);
+        assert_eq!(count(&state, "accounts").await, 6);
+        assert_eq!(count(&state, "holdings").await, 5);
+        assert_eq!(count(&state, "savings_plans").await, 3);
+
+        sqlx::query("DELETE FROM accounts")
+            .execute(&state.db)
+            .await
+            .unwrap();
+        reset(&state).await.unwrap();
+        assert_eq!(count(&state, "users").await, 1);
+        assert_eq!(count(&state, "accounts").await, 6);
+        assert_eq!(count(&state, "reserves").await, 4);
+    }
+
+    #[tokio::test]
+    async fn snapshot_records_what_the_web_ui_loads() {
+        let state = demo_state().await;
+        let snap = snapshot(&state).await.unwrap();
+        let responses = snap["responses"].as_object().unwrap();
+        let system = &responses["GET /api/v1/system"]["body"];
+        assert_eq!(system["demo"]["read_only"], true);
+        assert_eq!(system["demo"]["username"], USERNAME);
+        assert_eq!(responses["GET /api/v1/auth/me"]["body"]["username"], USERNAME);
+        assert_eq!(snap["login"]["user"]["username"], USERNAME);
+        assert_eq!(snap["login"]["token"], "demo");
+        let portfolios = responses["GET /api/v1/portfolios"]["body"].as_array().unwrap();
+        assert_eq!(portfolios.len(), 1);
+        let pid = portfolios[0]["id"].as_str().unwrap();
+        let summary = &responses[&format!("GET /api/v1/portfolios/{pid}/summary")];
+        assert_eq!(summary["status"], 200);
+        let holdings = &responses[&format!("GET /api/v1/portfolios/{pid}/holdings")]["body"];
+        assert_eq!(holdings.as_array().unwrap().len(), 5);
+        // 6 accounts, each with itself and its balances.
+        let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();
+        assert_eq!(balances, 6);
+    }
+}
