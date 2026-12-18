@@ -56,13 +56,16 @@ pub fn Button(
     #[prop(optional)] size: ButtonSize,
     #[prop(optional, into)] class: String,
     #[prop(optional, into)] disabled: Signal<bool>,
+    /// Submit button of a form instead of a plain button.
+    #[prop(optional)]
+    submit: bool,
     #[prop(optional, into)] on_click: Option<Callback<leptos::ev::MouseEvent>>,
     children: Children,
 ) -> impl IntoView {
     let classes = cn(&[BASE, variant.classes(), size.classes(), &class]);
     view! {
         <button
-            type="button"
+            type=if submit { "submit" } else { "button" }
             class=classes
             disabled=move || disabled.get()
             on:click=move |ev| {
