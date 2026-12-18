@@ -79,8 +79,16 @@ pub fn split_balance(balance: Decimal, allocations: &[Allocation]) -> Vec<Decima
         .filter(|a| matches!(a, Allocation::Remainder))
         .count();
     if remainder_slots > 0 {
-        let share = (left / Decimal::from(remainder_slots))
-            .round_dp_with_strategy(left.scale().max(2) + 2, rust_decimal::RoundingStrategy::ToZero);
+        let n = Decimal::from(remainder_slots);
+        // Division rounds at 28 digits and can round up; truncate and step
+        // down one unit until the shares fit, so the residual is never negative.
+        let dp = (left.scale() + 4).min(28);
+        let ulp = Decimal::new(1, dp);
+        let mut share = (left / n).round_dp_with_strategy(dp, rust_decimal::RoundingStrategy::ToZero);
+        while share > Decimal::ZERO && share.checked_mul(n).is_none_or(|total| total > left) {
+            share -= ulp;
+        }
+        let share = share.max(Decimal::ZERO);
         let mut seen = 0;
         for (slot, alloc) in out.iter_mut().zip(allocations) {
             if matches!(alloc, Allocation::Remainder) {
@@ -136,6 +144,14 @@ mod tests {
         );
         assert_eq!(parts.iter().copied().sum::<Decimal>(), dec!(2));
         assert!(parts.iter().all(|p| *p > dec!(0.66)));
+    }
+
+    #[test]
+    fn remainder_is_never_negative_at_the_precision_limit() {
+        let tiny = Decimal::new(3, 28);
+        let parts = split_balance(tiny, &[Allocation::Remainder; 5]);
+        assert!(parts.iter().all(|p| *p >= Decimal::ZERO), "{parts:?}");
+        assert_eq!(parts.iter().copied().sum::<Decimal>(), tiny);
     }
 
     #[test]
