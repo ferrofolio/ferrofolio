@@ -1,0 +1,71 @@
+# ferrofolio example setup. Copy to docker-compose.yml and adjust.
+# Everything an admin has to configure is set here; values set here are
+# shown as locked in the admin dashboard.
+#
+# Headless: remove the `web` service. Apps and scripts use the backend API.
+
+services:
+  backend:
+    image: ghcr.io/ferrofolio/ferrofolio-backend:latest
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      # Named volume: keeps the image's ownership (the backend runs as UID 65532).
+      # For a bind mount instead, create the directory first and
+      # `chown 65532:65532` it.
+      - ferrofolio-data:/data
+    secrets:
+      - master_key
+      # - oidc_client_secret
+    environment:
+      # URL under which users reach ferrofolio (needed for passkeys and OIDC).
+      FERROFOLIO_PUBLIC_URL: https://finanzen.example.org
+      # Origins allowed to call the API from a browser (the web UI's URL).
+      FERROFOLIO_CORS_ORIGINS: https://finanzen.example.org
+
+      # Sign-up: open | invite | oidc_only | closed
+      FERROFOLIO_SIGNUP: invite
+      FERROFOLIO_AUTH_PASSKEYS: "true"
+      FERROFOLIO_AUTH_PASSWORD: "true"
+      FERROFOLIO_ADMIN_USERS: admin
+
+      # Single sign-on via OIDC, e.g. Pocket-ID
+      # FERROFOLIO_OIDC_ISSUER: https://id.example.org
+      # FERROFOLIO_OIDC_CLIENT_ID: ferrofolio
+      # FERROFOLIO_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
+      # FERROFOLIO_OIDC_DISPLAY_NAME: Pocket-ID
+      # FERROFOLIO_OIDC_ADMIN_GROUP: ferrofolio-admins
+
+      # Admin area in the web UI (only with the web service)
+      FERROFOLIO_ADMIN_DASHBOARD: "false"
+
+      # Encryption: off | at_rest | user_keys (optional, see docs).
+      # Only `off` is accepted until encryption is implemented.
+      FERROFOLIO_ENCRYPTION_MODE: "off"
+      FERROFOLIO_ENCRYPTION_IDLE_LOCK: 30m
+      FERROFOLIO_MASTER_KEY_FILE: /run/secrets/master_key
+
+      FERROFOLIO_LOG: info
+      FERROFOLIO_LOG_FORMAT: text   # text | json
+
+  web:
+    image: ghcr.io/ferrofolio/ferrofolio-web:latest
+    restart: unless-stopped
+    ports:
+      - "3000:8080"
+    environment:
+      # Backend URL as seen from the user's browser.
+      FERROFOLIO_API_URL: https://finanzen.example.org
+
+volumes:
+  ferrofolio-data:
+
+# Keep secret files outside any source checkout, or in ./secrets/, which is
+# ignored by Git and excluded from Docker builds.
+secrets:
+  master_key:
+    # Generate with: mkdir -p secrets && openssl rand -base64 48 > secrets/master_key.txt
+    file: ./secrets/master_key.txt
+  # oidc_client_secret:
+  #   file: ./secrets/oidc_client_secret.txt

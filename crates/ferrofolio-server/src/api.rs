@@ -1,0 +1,153 @@
+//! HTTP routes. Everything clients use lives under `/api/v1`.
+
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::routing::get;
+use axum::{Json, Router};
+use ferrofolio_types::{ApiError, AuthMethods, Health, HealthStatus, OidcInfo, SystemInfo};
+use utoipa::OpenApi;
+
+use crate::app::AppState;
+
+#[derive(OpenApi)]
+#[openapi(
+    info(
+        title = "ferrofolio API",
+        description = "API of the ferrofolio portfolio tracker."
+    ),
+    paths(health, system),
+    components(schemas(ApiError))
+)]
+pub struct ApiDoc;
+
+pub fn routes(state: AppState) -> Router {
+    Router::new()
+        .route("/healthz", get(health))
+        .route("/api/v1/system", get(system))
+        .route("/api/v1/openapi.json", get(openapi))
+        .with_state(state)
+}
+
+/// Liveness and database check.
+#[utoipa::path(
+    get,
+    path = "/healthz",
+    tag = "system",
+    responses(
+        (status = 200, description = "Server and database are fine", body = Health),
+        (status = 503, description = "Database is not reachable", body = Health)
+    )
+)]
+pub async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health>) {
+    match sqlx::query("SELECT 1").execute(&state.db).await {
+        Ok(_) => (
+            StatusCode::OK,
+            Json(Health {
+                status: HealthStatus::Ok,
+            }),
+        ),
+        Err(e) => {
+            tracing::warn!(error = %e, "health check: database unavailable");
+            (
+                StatusCode::SERVICE_UNAVAILABLE,
+                Json(Health {
+                    status: HealthStatus::Degraded,
+                }),
+            )
+        }
+    }
+}
+
+/// What this server offers: login methods, signup mode, admin dashboard,
+/// encryption. Public, so clients can render the login screen.
+#[utoipa::path(
+    get,
+    path = "/api/v1/system",
+    tag = "system",
+    responses((status = 200, description = "Server capabilities", body = SystemInfo))
+)]
+pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
+    let c = &state.config;
+    Json(SystemInfo {
+        name: "ferrofolio".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        auth: AuthMethods {
+            password: c.auth_password,
+            passkeys: c.auth_passkeys,
+            oidc: c.oidc.as_ref().map(|o| OidcInfo {
+                display_name: o.display_name.clone(),
+            }),
+        },
+        signup: c.signup,
+        admin_dashboard: c.admin_dashboard,
+        encryption: c.encryption,
+    })
+}
+
+async fn openapi() -> Json<utoipa::openapi::OpenApi> {
+    Json(ApiDoc::openapi())
+}
+
+#[cfg(test)]
+mod tests {
+    use axum::body::Body;
+    use axum::http::Request;
+    use http_body_util::BodyExt;
+    use tower::ServiceExt;
+
+    use crate::{Config, app, db};
+
+    async fn test_app(vars: &[(&str, &str)]) -> axum::Router {
+        let mut map: std::collections::HashMap<String, String> = vars
+            .iter()
+            .map(|(k, v)| (format!("FERROFOLIO_{k}"), (*v).to_owned()))
+            .collect();
+        map.insert("FERROFOLIO_DATABASE_URL".into(), "sqlite::memory:".into());
+        let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+        let pool = db::connect(&config).await.unwrap();
+        app::router(config, pool)
+    }
+
+    async fn get_json(app: axum::Router, uri: &str) -> (u16, serde_json::Value) {
+        let res = app
+            .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = res.status().as_u16();
+        let body = res.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn healthz_reports_ok() {
+        let (status, body) = get_json(test_app(&[]).await, "/healthz").await;
+        assert_eq!(status, 200);
+        assert_eq!(body["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn system_reflects_compose_settings() {
+        let app = test_app(&[
+            ("OIDC_ISSUER", "https://id.example.org"),
+            ("OIDC_CLIENT_ID", "ferrofolio"),
+            ("OIDC_DISPLAY_NAME", "Pocket-ID"),
+            ("AUTH_PASSWORD", "false"),
+            ("ADMIN_DASHBOARD", "true"),
+        ])
+        .await;
+        let (status, body) = get_json(app, "/api/v1/system").await;
+        assert_eq!(status, 200);
+        assert_eq!(body["auth"]["password"], false);
+        assert_eq!(body["auth"]["oidc"]["display_name"], "Pocket-ID");
+        assert_eq!(body["admin_dashboard"], true);
+        assert_eq!(body["encryption"], "off");
+    }
+
+    #[tokio::test]
+    async fn serves_openapi_document() {
+        let (status, body) = get_json(test_app(&[]).await, "/api/v1/openapi.json").await;
+        assert_eq!(status, 200);
+        assert!(body["paths"]["/api/v1/system"].is_object());
+        assert!(body["components"]["schemas"]["SystemInfo"].is_object());
+    }
+}

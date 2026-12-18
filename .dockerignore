@@ -1,0 +1,8 @@
+target
+web/dist
+data
+.git
+# Deployment secrets must never be committed or sent to a Docker build
+secrets/
+master_key.txt
+*.secret

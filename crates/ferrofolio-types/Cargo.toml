@@ -1,0 +1,16 @@
+[package]
+name = "ferrofolio-types"
+description = "API types shared by the ferrofolio server and its clients."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+# Derives OpenAPI schemas; the server enables it, the web UI does not need it.
+openapi = ["dep:utoipa"]
+
+[dependencies]
+serde.workspace = true
+utoipa = { workspace = true, optional = true }

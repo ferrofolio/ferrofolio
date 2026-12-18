@@ -1,0 +1,17 @@
+[package]
+name = "ferrofolio-web"
+description = "ferrofolio web UI (Leptos, client-side rendered)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+ferrofolio-types.workspace = true
+leptos = { version = "0.8", features = ["csr"] }
+gloo-net = { version = "0.6", features = ["http", "json"] }
+serde.workspace = true
+console_error_panic_hook = "0.1"
+web-sys = { version = "0.3", features = ["Storage", "DomTokenList", "Element"] }
