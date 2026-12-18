@@ -40,6 +40,25 @@ pub struct Config {
     #[serde(with = "duration_secs")]
     pub encryption_idle_lock: Duration,
     pub master_key: Option<Secret>,
+
+    pub quotes: QuotesConfig,
+}
+
+/// Market data: which providers, how often, where.
+#[derive(Debug, Clone, Serialize)]
+pub struct QuotesConfig {
+    /// Provider ids in the order they are tried; empty turns market data off.
+    pub providers: Vec<String>,
+    /// Background refresh; `None` turns it off.
+    #[serde(with = "duration_secs_opt")]
+    pub interval: Option<Duration>,
+    /// Days of daily closes fetched once for each new instrument.
+    pub history_days: u32,
+    /// Convert foreign-currency prices with ECB reference rates.
+    pub fx_rates: bool,
+    pub boerse_frankfurt_url: String,
+    pub yahoo_url: String,
+    pub ecb_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -197,6 +216,7 @@ impl Config {
                 })?,
             },
             master_key: env.string("MASTER_KEY")?.map(Secret),
+            quotes: quotes_config(&env)?,
         };
         config.validate()?;
         Ok(config)
@@ -262,6 +282,62 @@ impl Config {
         // Secrets serialise as "<redacted>", so the config itself is safe.
         self
     }
+}
+
+fn quotes_config(env: &Env) -> Result<QuotesConfig, ConfigError> {
+    let providers = match env.string("QUOTES_PROVIDERS")? {
+        None => ferrofolio_quotes::providers::KNOWN
+            .iter()
+            .map(|s| (*s).to_owned())
+            .collect(),
+        Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "none") => Vec::new(),
+        Some(_) => env.list("QUOTES_PROVIDERS")?,
+    };
+    for p in &providers {
+        if !ferrofolio_quotes::providers::KNOWN.contains(&p.as_str()) {
+            return Err(invalid(
+                "QUOTES_PROVIDERS",
+                format!(
+                    "unknown provider {p:?}; known: {}",
+                    ferrofolio_quotes::providers::KNOWN.join(", ")
+                ),
+            ));
+        }
+    }
+    let interval = match env.string("QUOTES_INTERVAL")? {
+        None => Some(Duration::from_secs(4 * 3600)),
+        Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "0") => None,
+        Some(s) => {
+            let d = parse_duration(&s).ok_or_else(|| {
+                invalid(
+                    "QUOTES_INTERVAL",
+                    format!("expected e.g. 4h, 30m or off, got {s:?}"),
+                )
+            })?;
+            if d < Duration::from_secs(15 * 60) {
+                return Err(invalid("QUOTES_INTERVAL", "must be at least 15m"));
+            }
+            Some(d)
+        }
+    };
+    let history_days: u32 = env.parse("QUOTES_HISTORY_DAYS", 365)?;
+    if history_days > 3660 {
+        return Err(invalid("QUOTES_HISTORY_DAYS", "at most 3660 (ten years)"));
+    }
+    let urls = ferrofolio_quotes::providers::Urls::default();
+    Ok(QuotesConfig {
+        providers,
+        interval,
+        history_days,
+        fx_rates: env.choice("FX_RATES", true, &[("ecb", true), ("off", false)])?,
+        boerse_frankfurt_url: env
+            .string("QUOTES_BOERSE_FRANKFURT_URL")?
+            .unwrap_or(urls.boerse_frankfurt),
+        yahoo_url: env.string("QUOTES_YAHOO_URL")?.unwrap_or(urls.yahoo),
+        ecb_url: env
+            .string("FX_ECB_URL")?
+            .unwrap_or_else(|| ferrofolio_quotes::fx::DEFAULT_URL.into()),
+    })
 }
 
 struct Env<'a> {
@@ -357,6 +433,15 @@ mod duration_secs {
     }
 }
 
+mod duration_secs_opt {
+    pub fn serialize<S: serde::Serializer>(d: &Option<std::time::Duration>, s: S) -> Result<S::Ok, S::Error> {
+        match d {
+            Some(d) => s.serialize_some(&d.as_secs()),
+            None => s.serialize_none(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
@@ -369,6 +454,33 @@ mod tests {
             .map(|(k, v)| (format!("{PREFIX}{k}"), (*v).to_owned()))
             .collect();
         Config::from_lookup(|k| map.get(k).cloned())
+    }
+
+    #[test]
+    fn quotes_defaults_and_overrides() {
+        let c = config(&[]).unwrap().quotes;
+        assert_eq!(c.providers, ["boerse_frankfurt", "yahoo"]);
+        assert_eq!(c.interval, Some(Duration::from_secs(4 * 3600)));
+        assert!(c.fx_rates);
+        let c = config(&[
+            ("QUOTES_PROVIDERS", "yahoo"),
+            ("QUOTES_INTERVAL", "off"),
+            ("FX_RATES", "off"),
+        ])
+        .unwrap()
+        .quotes;
+        assert_eq!(c.providers, ["yahoo"]);
+        assert_eq!(c.interval, None);
+        assert!(!c.fx_rates);
+        assert!(
+            config(&[("QUOTES_PROVIDERS", "off")])
+                .unwrap()
+                .quotes
+                .providers
+                .is_empty()
+        );
+        assert!(config(&[("QUOTES_PROVIDERS", "bloomberg")]).is_err());
+        assert!(config(&[("QUOTES_INTERVAL", "1m")]).is_err());
     }
 
     #[test]

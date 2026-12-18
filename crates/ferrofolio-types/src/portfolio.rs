@@ -1,6 +1,6 @@
 //! Portfolios, sharing, accounts, balances and reserves.
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, Utc};
 use ferrofolio_core::{
     AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
 };
@@ -210,9 +210,19 @@ pub struct Holding {
     pub quantity: Decimal,
     /// Total purchase cost of the position (Einstandswert).
     pub cost_basis: Option<Money>,
-    /// Latest price per unit.
+    /// Latest price per unit, in the account's currency.
     pub price: Option<Money>,
     pub price_as_of: Option<NaiveDate>,
+    /// `auto`: prices come from market data when there are any.
+    pub price_mode: PriceMode,
+    /// `manual` or the market data provider the price came from, e.g. `boerse_frankfurt`.
+    pub price_source: Option<String>,
+    /// When the venue set the price (market data only).
+    pub price_time: Option<DateTime<Utc>>,
+    /// The price as quoted, when it was converted from another currency.
+    pub quoted_price: Option<Money>,
+    /// The price is older than five days.
+    pub price_stale: bool,
     /// quantity × price.
     pub value: Option<Money>,
     /// value − cost basis.
@@ -244,6 +254,21 @@ pub struct CreateHolding {
     /// Defaults to today when a price is given.
     #[serde(default)]
     pub price_as_of: Option<NaiveDate>,
+    /// Defaults to `auto`.
+    #[serde(default)]
+    pub price_mode: Option<PriceMode>,
+}
+
+/// Where a position's price comes from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PriceMode {
+    /// Market data when available, else the manual price.
+    #[default]
+    Auto,
+    /// Only the manual price.
+    Manual,
 }
 
 /// Change a position. Fields that are left out stay as they are.
@@ -266,6 +291,8 @@ pub struct UpdateHolding {
     pub price: Option<Decimal>,
     #[serde(default)]
     pub price_as_of: Option<NaiveDate>,
+    #[serde(default)]
+    pub price_mode: Option<PriceMode>,
 }
 
 /// A recurring purchase (Sparplan) in a securities account.

@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 ferrofolio-core.workspace = true
+ferrofolio-quotes.workspace = true
 ferrofolio-types = { workspace = true, features = ["openapi"] }
 anyhow.workspace = true
 argon2.workspace = true

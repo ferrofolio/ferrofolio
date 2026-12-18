@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub mod auth;
+pub mod market;
 pub mod portfolio;
 
 pub use chrono::NaiveDate;
