@@ -1302,6 +1302,7 @@ dependencies = [
  "console_error_panic_hook",
  "ferrofolio-types",
  "gloo-net",
+ "js-sys",
  "leptos",
  "rust_decimal",
  "serde",

@@ -1,8 +1,9 @@
 //! Depot side of the dashboard: allocation, positions and savings plans.
 
+use ferrofolio_types::market::{InstrumentHit, RefreshReport};
 use ferrofolio_types::portfolio::{
-    Account, AllocationGroup, AllocationSlice, CreateHolding, CreateSavingsPlan, Holding, SavingsPlan,
-    UpdateHolding, UpdateSavingsPlan,
+    Account, AllocationGroup, AllocationSlice, CreateHolding, CreateSavingsPlan, Holding, PriceMode,
+    SavingsPlan, UpdateHolding, UpdateSavingsPlan,
 };
 use ferrofolio_types::{AccountKind, AssetClass, Money, SavingsInterval};
 use leptos::prelude::*;
@@ -112,6 +113,57 @@ pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
     })
 }
 
+fn source_label(source: &str) -> &str {
+    match source {
+        "boerse_frankfurt" => "Börse Frankfurt",
+        "yahoo" => "Yahoo",
+        "manual" => "manuell",
+        other => other,
+    }
+}
+
+/// `18.12. 17:35` in the browser's time zone.
+fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t.timestamp_millis() as f64));
+    format!(
+        "{:02}.{:02}. {:02}:{:02}",
+        d.get_date(),
+        d.get_month() + 1,
+        d.get_hours(),
+        d.get_minutes()
+    )
+}
+
+fn refresh_error(e: &str) -> String {
+    if e.starts_with("no provider knows this instrument") {
+        "kein Anbieter kennt das Wertpapier".into()
+    } else if e.contains("no provider supports") {
+        "keine ISIN und kein Kürzel".into()
+    } else {
+        "Anbieter nicht erreichbar".into()
+    }
+}
+
+fn report_text(r: &RefreshReport) -> String {
+    let mut parts = Vec::new();
+    match r.updated {
+        0 => {}
+        1 => parts.push("1 Kurs aktualisiert".to_owned()),
+        n => parts.push(format!("{n} Kurse aktualisiert")),
+    }
+    if r.skipped > 0 {
+        parts.push(format!("{} gerade erst abgefragt", r.skipped));
+    }
+    for f in &r.failed {
+        parts.push(format!("{}: {}", f.name, refresh_error(&f.error)));
+    }
+    if parts.is_empty() {
+        "Keine Positionen mit automatischem Kurs.".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
 /// Accounts that can hold positions: depots first, others if none exist.
 fn depots(accounts: &[Account]) -> Vec<(String, String)> {
     let active = || accounts.iter().filter(|a| !a.archived);
@@ -189,8 +241,25 @@ pub fn Holdings(
     reload: Callback<()>,
 ) -> impl IntoView {
     let adding = RwSignal::new(false);
+    let refreshing = RwSignal::new(false);
+    let report = RwSignal::new(None::<String>);
     let empty = holdings.is_empty();
     let depot_options = depots(&accounts);
+    let refresh = move |_| {
+        refreshing.set(true);
+        spawn_local(async move {
+            let res =
+                api::post::<_, RefreshReport>(&format!("/api/v1/portfolios/{pid}/quotes/refresh"), &()).await;
+            refreshing.set(false);
+            match res {
+                Ok(r) => {
+                    report.set(Some(report_text(&r)));
+                    reload.run(());
+                }
+                Err(e) => report.set(Some(e.message)),
+            }
+        });
+    };
     let several_depots = accounts
         .iter()
         .filter(|a| !a.archived && a.kind == AccountKind::Brokerage)
@@ -209,16 +278,22 @@ pub fn Holdings(
                 <div class="flex items-start justify-between gap-3">
                 <div class="grid gap-1.5">
                     <CardTitle>"Positionen"</CardTitle>
-                    <CardDescription>"Aktien, ETFs und mehr. Kurse trägst du vorerst selbst ein."</CardDescription>
+                    <CardDescription>"Aktien, ETFs und mehr. Kurse kommen automatisch über die ISIN."</CardDescription>
                 </div>
                 <Show when=move || can_edit>
-                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
-                        {move || if adding.get() { "Abbrechen" } else { "Position hinzufügen" }}
-                    </Button>
+                    <div class="flex shrink-0 flex-wrap justify-end gap-2">
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=Signal::derive(move || refreshing.get()) on_click=Callback::new(refresh)>
+                            {move || if refreshing.get() { "Aktualisiere …" } else { "Kurse aktualisieren" }}
+                        </Button>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                            {move || if adding.get() { "Abbrechen" } else { "Position hinzufügen" }}
+                        </Button>
+                    </div>
                 </Show>
                 </div>
             </CardHeader>
             <CardContent class="grid gap-3">
+                {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{r}</p> })}
                 {
                     let depot_options = depot_options.clone();
                     move || adding.get().then(|| view! {
@@ -231,7 +306,7 @@ pub fn Holdings(
                     </p>
                 </Show>
                 <Show when=move || !empty>
-                    <div class="text-muted-foreground hidden grid-cols-[minmax(10rem,1fr)_5rem_7rem_8rem_8rem_9rem] gap-3 border-b pb-2 text-xs font-medium md:grid">
+                    <div class="text-muted-foreground hidden grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem] gap-3 border-b pb-2 text-xs font-medium md:grid">
                         <span>"Name"</span>
                         <span class="text-right">"Stück"</span>
                         <span class="text-right">"Kurs"</span>
@@ -269,10 +344,14 @@ fn HoldingRow(
     .collect::<Vec<_>>()
     .join(" · ");
     let price = holding.price.as_ref().map(money).unwrap_or_else(|| "–".into());
-    let price_date = holding
-        .price_as_of
-        .map(|d| d.format("%d.%m.%Y").to_string())
-        .unwrap_or_default();
+    let price_note = match (&holding.price_source, &holding.price_time, holding.price_as_of) {
+        (Some(src), Some(t), _) => format!("{}, {}", source_label(src), local_time(t)),
+        (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format("%d.%m.%Y")),
+        _ => String::new(),
+    };
+    let quoted = holding.quoted_price.as_ref().map(money);
+    let stale = holding.price_stale;
+    let manual_mode = holding.price_mode == PriceMode::Manual;
     let value = holding
         .value
         .or(holding.cost_basis)
@@ -302,12 +381,18 @@ fn HoldingRow(
     };
     view! {
         <div class="grid gap-2 border-b pb-3 last:border-b-0 last:pb-0">
-            <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(10rem,1fr)_5rem_7rem_8rem_8rem_9rem]">
+            <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem]">
                 <div class="col-span-2 min-w-0 md:col-span-1">
                     <div class="flex items-center gap-2 font-medium">
                         <span class="truncate">{holding.name.clone()}</span>
                         <Show when=move || no_price>
                             <Badge variant=BadgeVariant::Outline>"Kurs fehlt"</Badge>
+                        </Show>
+                        <Show when=move || stale>
+                            <Badge variant=BadgeVariant::Outline>"veraltet"</Badge>
+                        </Show>
+                        <Show when=move || manual_mode>
+                            <Badge variant=BadgeVariant::Secondary>"manuell"</Badge>
                         </Show>
                     </div>
                     <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
@@ -317,7 +402,8 @@ fn HoldingRow(
                 </div>
                 <div class="text-right text-sm tabular-nums">
                     <div>{price}</div>
-                    <div class="text-muted-foreground text-xs">{price_date}</div>
+                    {quoted.map(|q| view! { <div class="text-muted-foreground text-xs">{q}</div> })}
+                    <div class="text-muted-foreground text-xs leading-tight">{price_note}</div>
                 </div>
                 <div class="font-medium tabular-nums md:text-right">{value}</div>
                 <div class=format!("text-right text-sm tabular-nums {gain_class}")>
@@ -352,6 +438,12 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
     let quantity = RwSignal::new(holding.quantity.normalize().to_string().replace('.', ","));
     let cost = RwSignal::new(holding.cost_basis.map(|c| amount(c.amount)).unwrap_or_default());
     let date = RwSignal::new(String::new());
+    let mode = RwSignal::new(key(&holding.price_mode));
+    let can_auto = holding.isin.is_some() || holding.symbol.is_some();
+    let mode_options = vec![
+        ("auto".to_owned(), "Automatisch (Börse, sonst manuell)".to_owned()),
+        ("manual".to_owned(), "Nur manuell".to_owned()),
+    ];
     let error = RwSignal::new(None::<String>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -375,6 +467,7 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
             quantity,
             cost_basis,
             price_as_of: chrono_date(&date.get_untracked()),
+            price_mode: from_key(&mode.get_untracked()),
             ..Default::default()
         };
         spawn_local(async move {
@@ -386,8 +479,21 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-[1fr_1fr_1fr_1fr_auto] sm:items-end" on:submit=submit>
-            <Field label="Kurs je Stück" r#for=format!("price-{hid}")>
-                <Input id=format!("price-{hid}") value=price placeholder="98,45" required=true />
+            <div class="sm:col-span-5">
+                {if can_auto {
+                    view! {
+                        <Field label="Kursquelle" r#for=format!("mode-{hid}")>
+                            <Select id=format!("mode-{hid}") value=mode options=mode_options />
+                        </Field>
+                    }.into_any()
+                } else {
+                    view! {
+                        <p class="text-muted-foreground text-xs">"Ohne ISIN gibt es keine automatischen Kurse; der Kurs bleibt manuell."</p>
+                    }.into_any()
+                }}
+            </div>
+            <Field label="Kurs je Stück (manuell)" r#for=format!("price-{hid}")>
+                <Input id=format!("price-{hid}") value=price placeholder="98,45" />
             </Field>
             <Field label="Kursdatum (leer = heute)" r#for=format!("pdate-{hid}")>
                 <Input id=format!("pdate-{hid}") kind="date" value=date />
@@ -414,7 +520,54 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
     let cost = RwSignal::new(String::new());
     let price = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
+    let hits = RwSignal::new(Vec::<InstrumentHit>::new());
+    let searching = RwSignal::new(false);
     let no_depot = depots.is_empty();
+    let search = move |_| {
+        let q = Some(isin.get_untracked())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| name.get_untracked());
+        if q.trim().chars().count() < 2 {
+            error.set(Some("Gib eine ISIN oder einen Namen ein.".into()));
+            return;
+        }
+        searching.set(true);
+        spawn_local(async move {
+            let path = format!(
+                "/api/v1/instruments/search?q={}",
+                js_sys::encode_uri_component(q.trim())
+            );
+            let res = api::get::<Vec<InstrumentHit>>(&path).await;
+            searching.set(false);
+            match res {
+                Ok(found) if found.is_empty() => {
+                    hits.set(Vec::new());
+                    error.set(Some(
+                        "Nichts gefunden. Du kannst die Position trotzdem anlegen.".into(),
+                    ));
+                }
+                Ok(found) => {
+                    error.set(None);
+                    hits.set(found);
+                }
+                Err(e) => error.set(Some(e.message)),
+            }
+        });
+    };
+    let choose = move |h: InstrumentHit| {
+        name.set(h.name.clone());
+        if let Some(i) = h.isin.clone() {
+            isin.set(i);
+        }
+        if let Some(c) = h
+            .asset_class
+            .clone()
+            .filter(|c| from_key::<AssetClass>(c).is_some())
+        {
+            class.set(c);
+        }
+        hits.set(Vec::new());
+    };
     let class_options: Vec<(String, String)> = ASSET_CLASSES
         .iter()
         .map(|c| (key(c), asset_class_label(*c).to_owned()))
@@ -445,6 +598,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
             cost_basis: cost_basis.flatten(),
             price: price_value.flatten(),
             price_as_of: None,
+            price_mode: None,
         };
         spawn_local(async move {
             match api::post::<_, Holding>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/holdings"), &req)
@@ -462,11 +616,38 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
             </Show>
             <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots /></Field>
             <Field label="Name" r#for="h_name"><Input id="h_name" value=name required=true placeholder="z. B. MSCI World" /></Field>
-            <Field label="ISIN (optional)" r#for="h_isin"><Input id="h_isin" value=isin placeholder="IE00B4L5Y983" /></Field>
+            <Field label="ISIN" r#for="h_isin">
+                <div class="flex gap-2">
+                    <Input id="h_isin" value=isin placeholder="IE00B4L5Y983" />
+                    <Button variant=ButtonVariant::Outline disabled=Signal::derive(move || searching.get()) on_click=Callback::new(search)>
+                        "Suchen"
+                    </Button>
+                </div>
+            </Field>
+            <Show when=move || !hits.get().is_empty()>
+                <ul class="bg-background divide-y rounded-md border text-sm sm:col-span-2 lg:col-span-3">
+                    <For each=move || hits.get().into_iter().enumerate() key=|(i, h)| (*i, h.name.clone()) let:item>
+                        {
+                            let (_, hit) = item;
+                            let label = [hit.isin.clone(), hit.symbol.clone(), hit.exchange.clone(), hit.asset_class.as_deref().and_then(from_key::<AssetClass>).map(|c| asset_class_label(c).to_owned())]
+                                .into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                            let h = hit.clone();
+                            view! {
+                                <li>
+                                    <button type="button" class="hover:bg-muted w-full px-3 py-2 text-left" on:click=move |_| choose(h.clone())>
+                                        <div class="font-medium">{hit.name.clone()}</div>
+                                        <div class="text-muted-foreground text-xs">{label}</div>
+                                    </button>
+                                </li>
+                            }
+                        }
+                    </For>
+                </ul>
+            </Show>
             <Field label="Anlageklasse" r#for="h_class"><Select id="h_class" value=class options=class_options /></Field>
             <Field label="Stück" r#for="h_qty"><Input id="h_qty" value=quantity required=true placeholder="12,5" /></Field>
             <Field label="Einstand gesamt (optional)" r#for="h_cost"><Input id="h_cost" value=cost placeholder="5.000,00" /></Field>
-            <Field label="Aktueller Kurs (optional)" r#for="h_price"><Input id="h_price" value=price placeholder="98,45" /></Field>
+            <Field label="Kurs (leer = automatisch)" r#for="h_price"><Input id="h_price" value=price placeholder="98,45" /></Field>
             <div class="sm:col-span-2 lg:col-span-3"><ErrorAlert message=error.into() /></div>
             <div class="sm:col-span-2 lg:col-span-3"><Button submit=true>"Position anlegen"</Button></div>
         </form>

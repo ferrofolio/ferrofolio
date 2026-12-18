@@ -49,6 +49,22 @@ docker compose exec backend ferrofolio invite          # prints a token
 docker compose exec backend ferrofolio invite --admin --days 3
 ```
 
+## Prices
+
+Positions with an ISIN (or a crypto code) get prices automatically. The
+backend asks Börse Frankfurt/Xetra first and Yahoo Finance second, keeps the
+first plausible answer, converts foreign currencies with ECB reference rates
+and refreshes every four hours. A provider that keeps failing is paused for a
+while. Positions set to *manual* keep the price you enter. Providers, order,
+interval and history are set in `docker-compose.yml`
+(`FERROFOLIO_QUOTES_*`, `FERROFOLIO_FX_RATES`). The backend must be able to
+reach `api.live.deutsche-boerse.com`, `query1.finance.yahoo.com` and
+`www.ecb.europa.eu`.
+
+The design (provider trait, registry with fallback, circuit breaker, quotes
+per day and source) follows [Wealthfolio](https://github.com/afadil/wealthfolio)'s
+market-data crate; the code is our own.
+
 ## API
 
 Everything lives under `/api/v1` and is described in
