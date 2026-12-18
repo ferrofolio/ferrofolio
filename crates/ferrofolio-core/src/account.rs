@@ -1,0 +1,30 @@
+use serde::{Deserialize, Serialize};
+
+/// What kind of account an account is. Drives defaults (e.g. which reserve
+/// it belongs to) and which fields the UI asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountKind {
+    /// Current account (Girokonto).
+    Checking,
+    /// Instant-access savings (Tagesgeld).
+    Savings,
+    /// Fixed-term deposit (Festgeld).
+    FixedTerm,
+    /// Securities account (Depot).
+    Brokerage,
+    CreditCard,
+    /// Physical cash.
+    Cash,
+    Other,
+}
+
+impl AccountKind {
+    /// Whether the balance of this account counts as cash.
+    pub fn is_cash(self) -> bool {
+        matches!(
+            self,
+            Self::Checking | Self::Savings | Self::FixedTerm | Self::Cash
+        )
+    }
+}

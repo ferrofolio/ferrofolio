@@ -1,0 +1,80 @@
+//! Request and response types of the ferrofolio HTTP API (`/api/v1`).
+//!
+//! The web UI uses this crate directly; native apps get the same shapes from
+//! the generated OpenAPI document.
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(feature = "openapi")]
+use utoipa::ToSchema;
+
+/// Response of `GET /healthz`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Health {
+    pub status: HealthStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HealthStatus {
+    Ok,
+    Degraded,
+}
+
+/// Response of `GET /api/v1/system`: what this server offers, so a client
+/// can show the right login options before anyone has signed in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct SystemInfo {
+    pub name: String,
+    pub version: String,
+    pub auth: AuthMethods,
+    pub signup: SignupMode,
+    pub admin_dashboard: bool,
+    pub encryption: EncryptionMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AuthMethods {
+    pub password: bool,
+    pub passkeys: bool,
+    /// Present when an OIDC provider (e.g. Pocket-ID) is configured.
+    pub oidc: Option<OidcInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct OidcInfo {
+    /// Label for the login button, e.g. "Pocket-ID".
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum SignupMode {
+    Open,
+    Invite,
+    OidcOnly,
+    Closed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum EncryptionMode {
+    Off,
+    AtRest,
+    UserKeys,
+}
+
+/// Error body for every non-2xx API response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ApiError {
+    pub code: String,
+    pub message: String,
+}

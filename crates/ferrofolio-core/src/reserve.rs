@@ -1,0 +1,122 @@
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::AccountKind;
+
+/// The purpose of a reserve group (Rücklage).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReserveKind {
+    /// Instant-access reserve (Tagesgeldrücklage).
+    InstantAccess,
+    /// Fixed-term reserve (Festgeldrücklage).
+    FixedTerm,
+    /// Money for running costs on the current account.
+    Cashflow,
+    /// Emergency fund (Notgroschen).
+    Emergency,
+    /// Any other purpose the user names.
+    Custom,
+}
+
+impl ReserveKind {
+    /// The reserve an account of this kind falls into when the user has not
+    /// assigned it explicitly.
+    pub fn default_for(kind: AccountKind) -> Option<ReserveKind> {
+        match kind {
+            AccountKind::Checking | AccountKind::Cash => Some(Self::Cashflow),
+            AccountKind::Savings => Some(Self::InstantAccess),
+            AccountKind::FixedTerm => Some(Self::FixedTerm),
+            AccountKind::Brokerage | AccountKind::CreditCard | AccountKind::Other => None,
+        }
+    }
+}
+
+/// How much of an account's balance is allocated to one reserve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "value", rename_all = "snake_case")]
+pub enum Allocation {
+    /// A fixed amount in the account's currency.
+    Fixed(#[serde(with = "rust_decimal::serde::str")] Decimal),
+    /// A share of the balance, 0 to 100.
+    Percent(#[serde(with = "rust_decimal::serde::str")] Decimal),
+    /// Whatever is left after the fixed and percentage allocations.
+    Remainder,
+}
+
+/// Splits `balance` across allocations. Fixed amounts first, then
+/// percentages of the original balance, then the remainder (shared equally
+/// if several allocations take it). Results are never negative; if the
+/// balance is too small, later allocations get less.
+pub fn split_balance(balance: Decimal, allocations: &[Allocation]) -> Vec<Decimal> {
+    let mut left = balance.max(Decimal::ZERO);
+    let mut out = vec![Decimal::ZERO; allocations.len()];
+
+    for (slot, alloc) in out.iter_mut().zip(allocations) {
+        if let Allocation::Fixed(amount) = alloc {
+            let take = (*amount).max(Decimal::ZERO).min(left);
+            *slot = take;
+            left -= take;
+        }
+    }
+    for (slot, alloc) in out.iter_mut().zip(allocations) {
+        if let Allocation::Percent(pct) = alloc {
+            let want = balance.max(Decimal::ZERO) * (*pct).clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
+                / Decimal::ONE_HUNDRED;
+            let take = want.min(left);
+            *slot = take;
+            left -= take;
+        }
+    }
+    let remainder_slots = allocations
+        .iter()
+        .filter(|a| matches!(a, Allocation::Remainder))
+        .count();
+    if remainder_slots > 0 {
+        let share = left / Decimal::from(remainder_slots);
+        for (slot, alloc) in out.iter_mut().zip(allocations) {
+            if matches!(alloc, Allocation::Remainder) {
+                *slot = share;
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rust_decimal::dec;
+
+    #[test]
+    fn splits_fixed_percent_and_remainder() {
+        // 10,000 on Tagesgeld: 6,000 emergency fund, 10 % holiday, rest free.
+        let parts = split_balance(
+            dec!(10000),
+            &[
+                Allocation::Fixed(dec!(6000)),
+                Allocation::Percent(dec!(10)),
+                Allocation::Remainder,
+            ],
+        );
+        assert_eq!(parts, vec![dec!(6000), dec!(1000), dec!(3000)]);
+    }
+
+    #[test]
+    fn never_allocates_more_than_the_balance() {
+        let parts = split_balance(
+            dec!(500),
+            &[Allocation::Fixed(dec!(400)), Allocation::Fixed(dec!(400))],
+        );
+        assert_eq!(parts, vec![dec!(400), dec!(100)]);
+    }
+
+    #[test]
+    fn default_reserves_follow_account_kind() {
+        assert_eq!(
+            ReserveKind::default_for(AccountKind::Savings),
+            Some(ReserveKind::InstantAccess)
+        );
+        assert_eq!(ReserveKind::default_for(AccountKind::Brokerage), None);
+    }
+}

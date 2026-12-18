@@ -1,0 +1,86 @@
+use std::net::SocketAddr;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, bail};
+use axum::Router;
+use axum::http::{HeaderValue, Method, header};
+use sqlx::SqlitePool;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tower_http::cors::CorsLayer;
+use tower_http::trace::TraceLayer;
+
+use crate::{Config, api};
+
+/// Shared state handed to every handler.
+#[derive(Clone)]
+pub struct AppState {
+    pub config: Arc<Config>,
+    pub db: SqlitePool,
+}
+
+pub fn router(config: Config, db: SqlitePool) -> Router {
+    let cors = cors_layer(&config.cors_origins);
+    let state = AppState {
+        config: Arc::new(config),
+        db,
+    };
+    api::routes(state).layer(TraceLayer::new_for_http()).layer(cors)
+}
+
+fn cors_layer(origins: &[String]) -> CorsLayer {
+    let origins: Vec<HeaderValue> = origins
+        .iter()
+        .filter_map(|o| HeaderValue::from_str(o).ok())
+        .collect();
+    CorsLayer::new()
+        .allow_origin(origins)
+        .allow_methods([
+            Method::GET,
+            Method::POST,
+            Method::PUT,
+            Method::PATCH,
+            Method::DELETE,
+        ])
+        .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE])
+        .allow_credentials(true)
+}
+
+/// Minimal HTTP/1.1 probe so the container needs no curl.
+pub async fn healthcheck(listen: SocketAddr) -> anyhow::Result<()> {
+    let target = if listen.ip().is_unspecified() {
+        SocketAddr::new(
+            if listen.is_ipv4() {
+                [127, 0, 0, 1].into()
+            } else {
+                std::net::Ipv6Addr::LOCALHOST.into()
+            },
+            listen.port(),
+        )
+    } else {
+        listen
+    };
+    let probe = async {
+        let mut stream = tokio::net::TcpStream::connect(target).await.context("connect")?;
+        stream
+            .write_all(b"GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+            .await?;
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await?;
+        anyhow::Ok(response)
+    };
+    let response = tokio::time::timeout(Duration::from_secs(3), probe)
+        .await
+        .context("timed out")??;
+    if response.starts_with(b"HTTP/1.1 200") {
+        Ok(())
+    } else {
+        bail!(
+            "unhealthy: {}",
+            String::from_utf8_lossy(&response)
+                .lines()
+                .next()
+                .unwrap_or_default()
+        )
+    }
+}

@@ -1,0 +1,51 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/ferrofolio-core",
+    "crates/ferrofolio-types",
+    "crates/ferrofolio-plugin-sdk",
+    "crates/ferrofolio-server",
+    "web",
+]
+# The web UI targets wasm32 and is built with Trunk; keep it out of plain `cargo build`.
+default-members = [
+    "crates/ferrofolio-core",
+    "crates/ferrofolio-types",
+    "crates/ferrofolio-plugin-sdk",
+    "crates/ferrofolio-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/ferrofolio/ferrofolio"
+homepage = "https://github.com/ferrofolio/ferrofolio"
+
+[workspace.dependencies]
+ferrofolio-core = { path = "crates/ferrofolio-core" }
+ferrofolio-types = { path = "crates/ferrofolio-types" }
+ferrofolio-plugin-sdk = { path = "crates/ferrofolio-plugin-sdk" }
+
+anyhow = "1"
+axum = "0.8"
+clap = { version = "4.6", features = ["derive", "env"] }
+rust_decimal = { version = "1.43", features = ["serde-with-str"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "signal", "time", "io-util"] }
+toml = "0.9"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.7", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+utoipa = "6"
+uuid = { version = "1", features = ["v7", "serde"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
