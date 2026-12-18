@@ -1,10 +1,22 @@
 # Headless ferrofolio backend: one static binary on a distroless base.
-FROM rust:1-alpine AS build
-RUN apk add --no-cache musl-dev
+# The binary is cross-compiled on the build machine (cargo-zigbuild), so
+# arm64 images build as fast as amd64 ones, without emulation.
+FROM --platform=$BUILDPLATFORM rust:1-bookworm AS build
+ARG TARGETARCH
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3-pip \
+ && rm -rf /var/lib/apt/lists/* \
+ && pip3 install --no-cache-dir --break-system-packages ziglang==0.17.1 cargo-zigbuild==0.25.0
 WORKDIR /src
 COPY . .
-RUN cargo build --release --locked -p ferrofolio-server \
- && cp target/release/ferrofolio /ferrofolio \
+RUN case "${TARGETARCH}" in \
+      amd64) target=x86_64-unknown-linux-musl ;; \
+      arm64) target=aarch64-unknown-linux-musl ;; \
+      *) echo "unsupported architecture ${TARGETARCH}" >&2; exit 1 ;; \
+    esac \
+ && rustup target add "${target}" \
+ && cargo zigbuild --release --locked -p ferrofolio-server --target "${target}" \
+ && cp "target/${target}/release/ferrofolio" /ferrofolio \
  && mkdir -p /out/data
 
 FROM gcr.io/distroless/static-debian12:nonroot

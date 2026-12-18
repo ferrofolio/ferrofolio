@@ -40,6 +40,12 @@ The backend listens on port 8080 (`/healthz`, `/api/v1/system`,
 `/api/v1/openapi.json`); the web UI on port 3000. Remove the `web` service for a
 headless install.
 
+Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
+Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
+`ghcr.io/ferrofolio/ferrofolio-web`. Tags: `latest` and `<version>` for
+releases, `main` for the current main branch, and `pr-<number>` for every pull
+request, so a change can be tried before it is merged.
+
 All configuration is done with `FERROFOLIO_*` environment variables; every
 variable can also be read from a file via `<NAME>_FILE` (Docker secrets). See
 `docker-compose.example.yml` for the full list, or run `ferrofolio config` to
