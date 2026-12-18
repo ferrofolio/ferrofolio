@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
+pub mod auth;
+pub mod portfolio;
+
+pub use ferrofolio_core::{AccountKind, Allocation, Currency, Money, PortfolioRole, ReserveKind};
+
 /// Response of `GET /healthz`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]

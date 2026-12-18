@@ -9,8 +9,12 @@ repository.workspace = true
 
 [features]
 # Derives OpenAPI schemas; the server enables it, the web UI does not need it.
-openapi = ["dep:utoipa"]
+openapi = ["dep:utoipa", "ferrofolio-core/openapi"]
 
 [dependencies]
+ferrofolio-core.workspace = true
+chrono.workspace = true
+rust_decimal.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 serde.workspace = true
 utoipa = { workspace = true, optional = true }

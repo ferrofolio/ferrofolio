@@ -7,7 +7,12 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+# Derives OpenAPI schemas for the domain types used in the API.
+openapi = ["dep:utoipa"]
+
 [dependencies]
+utoipa = { workspace = true, optional = true }
 rust_decimal.workspace = true
 serde.workspace = true
 thiserror.workspace = true

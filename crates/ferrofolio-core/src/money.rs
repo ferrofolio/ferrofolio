@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// ISO 4217 currency code, stored upper-case (`EUR`, `USD`, ...).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema), schema(value_type = String, example = "EUR"))]
 #[serde(try_from = "String", into = "String")]
 pub struct Currency([u8; 3]);
 
@@ -60,8 +61,10 @@ impl fmt::Display for Currency {
 
 /// An exact amount of money in one currency. Never a float.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 pub struct Money {
     #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "1234.56"))]
     pub amount: Decimal,
     pub currency: Currency,
 }

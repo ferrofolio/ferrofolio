@@ -29,7 +29,12 @@ ferrofolio-types = { path = "crates/ferrofolio-types" }
 ferrofolio-plugin-sdk = { path = "crates/ferrofolio-plugin-sdk" }
 
 anyhow = "1"
-axum = "0.8"
+argon2 = "0.6"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["serde", "std"] }
+getrandom = "0.3"
+sha2 = "0.10"
+axum = { version = "0.8", features = ["macros"] }
 clap = { version = "4.6", features = ["derive", "env"] }
 rust_decimal = { version = "1.43", features = ["serde-with-str"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,8 +47,9 @@ tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["cors", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-utoipa = "6"
-uuid = { version = "1", features = ["v7", "serde"] }
+utoipa = { version = "6", features = ["chrono", "uuid"] }
+utoipa-axum = "0.3"
+uuid = { version = "1", features = ["serde"] }
 
 [profile.release]
 lto = "thin"

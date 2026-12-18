@@ -32,6 +32,9 @@ pub struct Config {
     /// Usernames that always get the admin role.
     pub admin_users: Vec<String>,
     pub admin_dashboard: bool,
+    /// Sessions end after this long without use.
+    #[serde(with = "duration_secs")]
+    pub session_ttl: Duration,
 
     pub encryption: EncryptionMode,
     #[serde(with = "duration_secs")]
@@ -160,6 +163,12 @@ impl Config {
             oidc,
             admin_users: env.list("ADMIN_USERS")?,
             admin_dashboard: env.bool("ADMIN_DASHBOARD", false)?,
+            session_ttl: match env.string("SESSION_TTL")? {
+                None => Duration::from_secs(30 * 86_400),
+                Some(s) => parse_duration(&s).ok_or_else(|| {
+                    invalid("SESSION_TTL", format!("expected e.g. 30d, 12h or 90m, got {s:?}"))
+                })?,
+            },
             encryption: env.choice(
                 "ENCRYPTION_MODE",
                 EncryptionMode::Off,
@@ -214,6 +223,18 @@ impl Config {
             );
         }
         Ok(())
+    }
+
+    /// Whether `FERROFOLIO_ADMIN_USERS` names this user.
+    pub fn is_admin_user(&self, username: &str) -> bool {
+        self.admin_users.iter().any(|u| u.eq_ignore_ascii_case(username))
+    }
+
+    /// Cookies get the `Secure` flag when the public URL is https.
+    pub fn secure_cookies(&self) -> bool {
+        self.public_url
+            .as_deref()
+            .is_some_and(|u| u.starts_with("https://"))
     }
 
     /// The config as it is safe to print.
@@ -293,7 +314,7 @@ impl Env<'_> {
     }
 }
 
-/// Parses `90s`, `30m`, `2h` or a plain number of seconds.
+/// Parses `90s`, `30m`, `2h`, `30d` or a plain number of seconds.
 fn parse_duration(s: &str) -> Option<Duration> {
     let s = s.trim();
     let (num, unit) = s
@@ -304,6 +325,7 @@ fn parse_duration(s: &str) -> Option<Duration> {
         "" | "s" => n,
         "m" => n.checked_mul(60)?,
         "h" => n.checked_mul(3600)?,
+        "d" => n.checked_mul(86_400)?,
         _ => return None,
     };
     (secs > 0).then(|| Duration::from_secs(secs))
@@ -401,6 +423,7 @@ mod tests {
         assert_eq!(parse_duration("90"), Some(Duration::from_secs(90)));
         assert_eq!(parse_duration("2h"), Some(Duration::from_secs(7200)));
         assert_eq!(parse_duration("0m"), None);
-        assert_eq!(parse_duration("5d"), None);
+        assert_eq!(parse_duration("30d"), Some(Duration::from_secs(2_592_000)));
+        assert_eq!(parse_duration("5w"), None);
     }
 }

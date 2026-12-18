@@ -1,8 +1,13 @@
 //! ferrofolio backend library; the `ferrofolio` binary is a thin wrapper.
 
+pub mod accounts;
 pub mod api;
 pub mod app;
+pub mod auth;
 pub mod config;
 pub mod db;
+pub mod error;
+pub mod portfolios;
+pub mod util;
 
 pub use config::Config;

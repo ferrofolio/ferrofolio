@@ -36,9 +36,38 @@ mkdir -p secrets && openssl rand -base64 48 > secrets/master_key.txt
 docker compose up -d
 ```
 
-The backend listens on port 8080 (`/healthz`, `/api/v1/system`,
-`/api/v1/openapi.json`); the web UI on port 3000. Remove the `web` service for a
-headless install.
+The backend listens on port 8080; the web UI on port 3000. Remove the `web`
+service for a headless install.
+
+The first account created on an empty server becomes admin. If
+`FERROFOLIO_ADMIN_USERS` is set, only one of those usernames can claim it.
+After that, `FERROFOLIO_SIGNUP` decides who may sign up. With the default
+`invite`, an admin creates invitations in the API or on the command line:
+
+```sh
+docker compose exec backend ferrofolio invite          # prints a token
+docker compose exec backend ferrofolio invite --admin --days 3
+```
+
+## API
+
+Everything lives under `/api/v1` and is described in
+`/api/v1/openapi.json`. Sign up or log in with `POST /api/v1/auth/signup` or
+`/api/v1/auth/login`. The response holds a session token: apps send it as
+`Authorization: Bearer <token>`, browsers get it as an HttpOnly cookie and add
+the header `X-Ferrofolio-Csrf: 1` to requests that change data.
+
+| Area | Routes |
+| --- | --- |
+| Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password` |
+| Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
+| Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
+| Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
+| Admin | `admin/invitations` |
+
+Portfolios that are not shared with a user answer 404, admins included.
+Amounts are decimal strings and are summed per currency; there is no currency
+conversion yet.
 
 All configuration is done with `FERROFOLIO_*` environment variables; every
 variable can also be read from a file via `<NAME>_FILE` (Docker secrets). See

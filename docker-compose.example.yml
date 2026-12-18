@@ -25,10 +25,15 @@ services:
       FERROFOLIO_CORS_ORIGINS: https://finanzen.example.org
 
       # Sign-up: open | invite | oidc_only | closed
+      # The first account on an empty server becomes admin (restricted to
+      # FERROFOLIO_ADMIN_USERS if set). Invite others in the API or with
+      #   docker compose exec backend ferrofolio invite [--admin]
       FERROFOLIO_SIGNUP: invite
       FERROFOLIO_AUTH_PASSKEYS: "true"
       FERROFOLIO_AUTH_PASSWORD: "true"
       FERROFOLIO_ADMIN_USERS: admin
+      # Sessions end after this long without use (e.g. 12h, 30d).
+      FERROFOLIO_SESSION_TTL: 30d
 
       # Single sign-on via OIDC, e.g. Pocket-ID
       # FERROFOLIO_OIDC_ISSUER: https://id.example.org

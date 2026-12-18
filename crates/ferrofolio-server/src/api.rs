@@ -1,13 +1,19 @@
 //! HTTP routes. Everything clients use lives under `/api/v1`.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use ferrofolio_types::{ApiError, AuthMethods, Health, HealthStatus, OidcInfo, SystemInfo};
-use utoipa::OpenApi;
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::app::AppState;
+use crate::{accounts, auth, portfolios};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -15,16 +21,52 @@ use crate::app::AppState;
         title = "ferrofolio API",
         description = "API of the ferrofolio portfolio tracker."
     ),
-    paths(health, system),
-    components(schemas(ApiError))
+    components(schemas(ApiError)),
+    modifiers(&SessionAuth)
 )]
 pub struct ApiDoc;
 
+/// Documents the two ways to send the session token.
+struct SessionAuth;
+
+impl Modify for SessionAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "session",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some("Session token from sign-up or login."))
+                    .build(),
+            ),
+        );
+        components.add_security_scheme(
+            "session_cookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                auth::COOKIE_NAME,
+                "Set by sign-up and login. Requests that change data must also send the X-Ferrofolio-Csrf header.",
+            ))),
+        );
+    }
+}
+
+/// All routes with their OpenAPI description.
+pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health))
+        .routes(routes!(system))
+        .merge(auth::routes())
+        .merge(portfolios::routes())
+        .merge(accounts::routes())
+        .split_for_parts()
+}
+
 pub fn routes(state: AppState) -> Router {
-    Router::new()
-        .route("/healthz", get(health))
-        .route("/api/v1/system", get(system))
-        .route("/api/v1/openapi.json", get(openapi))
+    let (router, doc) = api();
+    let doc = Arc::new(doc);
+    router
+        .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
         .with_state(state)
 }
 
@@ -84,8 +126,8 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
     })
 }
 
-async fn openapi() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
+async fn openapi(doc: Arc<utoipa::openapi::OpenApi>) -> Json<utoipa::openapi::OpenApi> {
+    Json((*doc).clone())
 }
 
 #[cfg(test)]
