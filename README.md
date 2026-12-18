@@ -58,5 +58,6 @@ cd web && trunk serve        # http://localhost:3000, talks to the backend from 
 
 ## License
 
-ferrofolio is free software under the [GNU General Public License v3.0 or later](LICENSE).
+ferrofolio is free software under the [GNU Affero General Public License v3.0 or later](LICENSE).
+If you run a modified version as a network service, you must offer its source code to its users.
 The name "ferrofolio" and its logo are not covered by the license.
