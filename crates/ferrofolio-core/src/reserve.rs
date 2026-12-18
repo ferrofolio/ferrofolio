@@ -46,8 +46,9 @@ pub enum Allocation {
 
 /// Splits `balance` across allocations. Fixed amounts first, then
 /// percentages of the original balance, then the remainder (shared equally
-/// if several allocations take it). Results are never negative; if the
-/// balance is too small, later allocations get less.
+/// if several allocations take it; the last one gets any rounding residual,
+/// so the parts never sum to more than the balance). Results are never
+/// negative; if the balance is too small, later allocations get less.
 pub fn split_balance(balance: Decimal, allocations: &[Allocation]) -> Vec<Decimal> {
     let mut left = balance.max(Decimal::ZERO);
     let mut out = vec![Decimal::ZERO; allocations.len()];
@@ -61,8 +62,13 @@ pub fn split_balance(balance: Decimal, allocations: &[Allocation]) -> Vec<Decima
     }
     for (slot, alloc) in out.iter_mut().zip(allocations) {
         if let Allocation::Percent(pct) = alloc {
-            let want = balance.max(Decimal::ZERO) * (*pct).clamp(Decimal::ZERO, Decimal::ONE_HUNDRED)
-                / Decimal::ONE_HUNDRED;
+            let base = balance.max(Decimal::ZERO);
+            let pct = (*pct).clamp(Decimal::ZERO, Decimal::ONE_HUNDRED);
+            // Multiply first for precision; divide first if that would overflow.
+            let want = base
+                .checked_mul(pct)
+                .map(|v| v / Decimal::ONE_HUNDRED)
+                .unwrap_or_else(|| base / Decimal::ONE_HUNDRED * pct);
             let take = want.min(left);
             *slot = take;
             left -= take;
@@ -73,10 +79,17 @@ pub fn split_balance(balance: Decimal, allocations: &[Allocation]) -> Vec<Decima
         .filter(|a| matches!(a, Allocation::Remainder))
         .count();
     if remainder_slots > 0 {
-        let share = left / Decimal::from(remainder_slots);
+        let share = (left / Decimal::from(remainder_slots))
+            .round_dp_with_strategy(left.scale().max(2) + 2, rust_decimal::RoundingStrategy::ToZero);
+        let mut seen = 0;
         for (slot, alloc) in out.iter_mut().zip(allocations) {
             if matches!(alloc, Allocation::Remainder) {
-                *slot = share;
+                seen += 1;
+                *slot = if seen == remainder_slots {
+                    left - share * Decimal::from(seen - 1)
+                } else {
+                    share
+                };
             }
         }
     }
@@ -109,6 +122,26 @@ mod tests {
             &[Allocation::Fixed(dec!(400)), Allocation::Fixed(dec!(400))],
         );
         assert_eq!(parts, vec![dec!(400), dec!(100)]);
+    }
+
+    #[test]
+    fn remainder_shares_sum_exactly_to_the_balance() {
+        let parts = split_balance(
+            dec!(2),
+            &[
+                Allocation::Remainder,
+                Allocation::Remainder,
+                Allocation::Remainder,
+            ],
+        );
+        assert_eq!(parts.iter().copied().sum::<Decimal>(), dec!(2));
+        assert!(parts.iter().all(|p| *p > dec!(0.66)));
+    }
+
+    #[test]
+    fn full_percentage_of_a_huge_balance_does_not_overflow() {
+        let parts = split_balance(Decimal::MAX, &[Allocation::Percent(dec!(100))]);
+        assert_eq!(parts, vec![Decimal::MAX]);
     }
 
     #[test]

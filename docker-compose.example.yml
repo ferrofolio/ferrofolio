@@ -11,7 +11,10 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - ./data:/data
+      # Named volume: keeps the image's ownership (the backend runs as UID 65532).
+      # For a bind mount instead, create the directory first and
+      # `chown 65532:65532` it.
+      - ferrofolio-data:/data
     secrets:
       - master_key
       # - oidc_client_secret
@@ -37,7 +40,8 @@ services:
       # Admin area in the web UI (only with the web service)
       FERROFOLIO_ADMIN_DASHBOARD: "false"
 
-      # Encryption: off | at_rest | user_keys (optional, see docs)
+      # Encryption: off | at_rest | user_keys (optional, see docs).
+      # Only `off` is accepted until encryption is implemented.
       FERROFOLIO_ENCRYPTION_MODE: "off"
       FERROFOLIO_ENCRYPTION_IDLE_LOCK: 30m
       FERROFOLIO_MASTER_KEY_FILE: /run/secrets/master_key
@@ -54,9 +58,14 @@ services:
       # Backend URL as seen from the user's browser.
       FERROFOLIO_API_URL: https://finanzen.example.org
 
+volumes:
+  ferrofolio-data:
+
+# Keep secret files outside any source checkout, or in ./secrets/, which is
+# ignored by Git and excluded from Docker builds.
 secrets:
   master_key:
-    # Generate with: openssl rand -base64 48 > master_key.txt
-    file: ./master_key.txt
+    # Generate with: mkdir -p secrets && openssl rand -base64 48 > secrets/master_key.txt
+    file: ./secrets/master_key.txt
   # oidc_client_secret:
-  #   file: ./oidc_client_secret.txt
+  #   file: ./secrets/oidc_client_secret.txt

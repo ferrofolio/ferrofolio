@@ -75,9 +75,14 @@ impl Money {
         Self::new(Decimal::ZERO, currency)
     }
 
-    /// Adds two amounts; `None` if the currencies differ.
+    /// Adds two amounts; `None` if the currencies differ or the sum overflows.
     pub fn checked_add(self, other: Money) -> Option<Money> {
-        (self.currency == other.currency).then(|| Money::new(self.amount + other.amount, self.currency))
+        if self.currency != other.currency {
+            return None;
+        }
+        self.amount
+            .checked_add(other.amount)
+            .map(|amount| Money::new(amount, self.currency))
     }
 }
 
@@ -105,6 +110,8 @@ mod tests {
         let b = Money::new(dec!(0.20), Currency::EUR);
         assert_eq!(a.checked_add(b), Some(Money::new(dec!(10.30), Currency::EUR)));
         assert_eq!(a.checked_add(Money::zero(Currency::USD)), None);
+        let max = Money::new(Decimal::MAX, Currency::EUR);
+        assert_eq!(max.checked_add(Money::new(Decimal::ONE, Currency::EUR)), None);
     }
 
     #[test]

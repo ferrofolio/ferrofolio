@@ -17,7 +17,9 @@ const PREFIX: &str = "FERROFOLIO_";
 pub struct Config {
     pub listen: SocketAddr,
     pub data_dir: PathBuf,
-    pub database_url: String,
+    /// Explicit `FERROFOLIO_DATABASE_URL`; without it the database is
+    /// `ferrofolio.db` inside `data_dir`.
+    pub database_url: Option<String>,
     pub public_url: Option<String>,
     pub cors_origins: Vec<String>,
     pub log: String,
@@ -98,10 +100,11 @@ impl Config {
         let env = Env { lookup: &lookup };
 
         let data_dir = PathBuf::from(env.string("DATA_DIR")?.unwrap_or_else(|| "/data".into()));
-        let database_url = env
-            .string("DATABASE_URL")?
-            .unwrap_or_else(|| format!("sqlite://{}", data_dir.join("ferrofolio.db").display()));
-        if !database_url.starts_with("sqlite:") {
+        let database_url = env.string("DATABASE_URL")?;
+        if database_url
+            .as_deref()
+            .is_some_and(|url| !url.starts_with("sqlite:"))
+        {
             return Err(invalid(
                 "DATABASE_URL",
                 "only sqlite:// is supported so far (Postgres follows)",
@@ -199,6 +202,11 @@ impl Config {
                 }
                 Some(_) => {}
             }
+            // Refuse instead of reporting protection that is not there yet.
+            return Err(invalid(
+                "ENCRYPTION_MODE",
+                "at_rest and user_keys are not implemented yet; use off for now",
+            ));
         }
         if self.auth_passkeys && self.public_url.is_none() {
             tracing::warn!(
@@ -325,7 +333,8 @@ mod tests {
     fn defaults_are_headless_friendly() {
         let c = config(&[]).unwrap();
         assert_eq!(c.listen.to_string(), "0.0.0.0:8080");
-        assert_eq!(c.database_url, "sqlite:///data/ferrofolio.db");
+        assert_eq!(c.database_url, None);
+        assert_eq!(c.data_dir, PathBuf::from("/data"));
         assert_eq!(c.signup, SignupMode::Invite);
         assert!(c.auth_password && c.auth_passkeys);
         assert!(!c.admin_dashboard);
@@ -351,12 +360,15 @@ mod tests {
     fn encryption_needs_a_strong_master_key() {
         assert!(config(&[("ENCRYPTION_MODE", "user_keys")]).is_err());
         assert!(config(&[("ENCRYPTION_MODE", "user_keys"), ("MASTER_KEY", "short")]).is_err());
-        let c = config(&[
+        // A valid key still fails until encryption is implemented, so the
+        // server never claims protection it does not provide.
+        let err = config(&[
             ("ENCRYPTION_MODE", "user_keys"),
             ("MASTER_KEY", "0123456789abcdef0123456789abcdef"),
-            ("ENCRYPTION_IDLE_LOCK", "45m"),
         ])
-        .unwrap();
+        .unwrap_err();
+        assert!(err.to_string().contains("not implemented"));
+        let c = config(&[("ENCRYPTION_IDLE_LOCK", "45m")]).unwrap();
         assert_eq!(c.encryption_idle_lock, Duration::from_secs(2700));
     }
 
@@ -366,11 +378,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("master_key");
         std::fs::write(&path, "0123456789abcdef0123456789abcdef\n").unwrap();
-        let c = config(&[
-            ("ENCRYPTION_MODE", "at_rest"),
-            ("MASTER_KEY_FILE", path.to_str().unwrap()),
-        ])
-        .unwrap();
+        let c = config(&[("MASTER_KEY_FILE", path.to_str().unwrap())]).unwrap();
         assert_eq!(
             c.master_key.as_ref().unwrap().expose(),
             "0123456789abcdef0123456789abcdef"

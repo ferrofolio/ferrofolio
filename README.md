@@ -32,7 +32,7 @@ A self-hosted portfolio and net-worth tracker, written entirely in Rust.
 
 ```sh
 cp docker-compose.example.yml docker-compose.yml
-openssl rand -base64 48 > master_key.txt
+mkdir -p secrets && openssl rand -base64 48 > secrets/master_key.txt
 docker compose up -d
 ```
 
@@ -43,7 +43,8 @@ headless install.
 All configuration is done with `FERROFOLIO_*` environment variables; every
 variable can also be read from a file via `<NAME>_FILE` (Docker secrets). See
 `docker-compose.example.yml` for the full list, or run `ferrofolio config` to
-print the effective configuration with secrets hidden.
+print the effective configuration with secrets hidden. `secrets/` is ignored
+by Git and excluded from Docker builds, so keys stored there stay local.
 
 ## Development
 

@@ -27,7 +27,7 @@ jobs:
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}.git"
-          git fetch --quiet --depth=1 --no-tags origin "${{ github.ref }}"
+          git fetch --quiet --depth=1 --no-tags origin "${{ github.sha }}"
           git checkout --quiet --detach FETCH_HEAD
           git log -1 --format='Checked out %H'
       - uses: docker/setup-qemu-action@v3

@@ -97,12 +97,14 @@ impl Manifest {
     }
 
     fn validate(&self) -> Result<(), ManifestError> {
-        let id_ok = !self.id.is_empty()
-            && self.id.split('.').count() >= 2
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+        let parts: Vec<&str> = self.id.split('.').collect();
+        let id_ok = parts.len() >= 2
+            && parts.iter().all(|part| {
+                !part.is_empty()
+                    && part
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            });
         if !id_ok {
             return Err(ManifestError::Invalid(format!(
                 "id {:?} must be reverse-DNS style, e.g. io.github.user.plugin",
@@ -167,6 +169,10 @@ type = "text"
             Manifest::from_toml(&bad_id),
             Err(ManifestError::Invalid(_))
         ));
+        for id in [".", "..", "io..scalable", "io.github."] {
+            let m = SCALABLE.replace("io.github.ferrofolio.scalable", id);
+            assert!(Manifest::from_toml(&m).is_err(), "{id} must be rejected");
+        }
         let unknown = format!("{SCALABLE}\nfoo = 1\n");
         assert!(Manifest::from_toml(&unknown).is_err());
     }
