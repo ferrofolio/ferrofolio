@@ -13,6 +13,7 @@ path = "src/main.rs"
 
 [dependencies]
 ferrofolio-core.workspace = true
+ferrofolio-quotes.workspace = true
 ferrofolio-types = { workspace = true, features = ["openapi"] }
 anyhow.workspace = true
 argon2.workspace = true
@@ -22,7 +23,10 @@ getrandom.workspace = true
 rust_decimal.workspace = true
 sha2.workspace = true
 utoipa-axum.workspace = true
-uuid = { workspace = true, features = ["v7"] }
+webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
+openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+url = "2"
+uuid = { workspace = true, features = ["v4", "v7"] }
 axum.workspace = true
 clap.workspace = true
 serde.workspace = true
@@ -39,3 +43,6 @@ utoipa.workspace = true
 tower.workspace = true
 http-body-util = "0.1"
 rust_decimal = { workspace = true, features = ["macros"] }
+# Mock OIDC provider in tests.
+rsa = { version = "0.9", features = ["sha2"] }
+url = "2"

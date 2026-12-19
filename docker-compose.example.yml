@@ -29,18 +29,36 @@ services:
       # FERROFOLIO_ADMIN_USERS if set). Invite others in the API or with
       #   docker compose exec backend ferrofolio invite [--admin]
       FERROFOLIO_SIGNUP: invite
+      # Passkeys need FERROFOLIO_PUBLIC_URL (relying party).
       FERROFOLIO_AUTH_PASSKEYS: "true"
       FERROFOLIO_AUTH_PASSWORD: "true"
       FERROFOLIO_ADMIN_USERS: admin
       # Sessions end after this long without use (e.g. 12h, 30d).
       FERROFOLIO_SESSION_TTL: 30d
 
-      # Single sign-on via OIDC, e.g. Pocket-ID
+      # Single sign-on via OIDC, e.g. Pocket-ID. Register this redirect URI
+      # at the provider: <FERROFOLIO_PUBLIC_URL>/api/v1/auth/oidc/callback
+      # The client secret is optional (public client with PKCE).
       # FERROFOLIO_OIDC_ISSUER: https://id.example.org
       # FERROFOLIO_OIDC_CLIENT_ID: ferrofolio
       # FERROFOLIO_OIDC_CLIENT_SECRET_FILE: /run/secrets/oidc_client_secret
       # FERROFOLIO_OIDC_DISPLAY_NAME: Pocket-ID
       # FERROFOLIO_OIDC_ADMIN_GROUP: ferrofolio-admins
+      # FERROFOLIO_OIDC_SCOPES: openid,profile,email,groups
+
+      # Market data for positions in "auto" price mode. Providers are tried in
+      # this order; on failure the next one answers. off disables prices.
+      # boerse_frankfurt: Xetra/Frankfurt by ISIN, no key. yahoo: worldwide
+      # shares, ETFs and crypto, no key. Both are the websites' own APIs,
+      # not contracted ones, hence the fallback and the manual price mode.
+      FERROFOLIO_QUOTES_PROVIDERS: boerse_frankfurt,yahoo
+      # Background refresh (min. 15m, or off); "Kurse aktualisieren" in the UI
+      # refreshes at any time.
+      FERROFOLIO_QUOTES_INTERVAL: 4h
+      # Daily closes loaded once for each new instrument (0 = none).
+      FERROFOLIO_QUOTES_HISTORY_DAYS: "365"
+      # Foreign-currency prices are converted with ECB reference rates: ecb | off
+      FERROFOLIO_FX_RATES: ecb
 
       # Admin area in the web UI (only with the web service)
       FERROFOLIO_ADMIN_DASHBOARD: "false"

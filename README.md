@@ -49,6 +49,22 @@ docker compose exec backend ferrofolio invite          # prints a token
 docker compose exec backend ferrofolio invite --admin --days 3
 ```
 
+## Prices
+
+Positions with an ISIN (or a crypto code) get prices automatically. The
+backend asks Börse Frankfurt/Xetra first and Yahoo Finance second, keeps the
+first plausible answer, converts foreign currencies with ECB reference rates
+and refreshes every four hours. A provider that keeps failing is paused for a
+while. Positions set to *manual* keep the price you enter. Providers, order,
+interval and history are set in `docker-compose.yml`
+(`FERROFOLIO_QUOTES_*`, `FERROFOLIO_FX_RATES`). The backend must be able to
+reach `api.live.deutsche-boerse.com`, `query1.finance.yahoo.com` and
+`www.ecb.europa.eu`.
+
+The design (provider trait, registry with fallback, circuit breaker, quotes
+per day and source) follows [Wealthfolio](https://github.com/afadil/wealthfolio)'s
+market-data crate; the code is our own.
+
 ## API
 
 Everything lives under `/api/v1` and is described in
@@ -59,11 +75,29 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 
 | Area | Routes |
 | --- | --- |
-| Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password` |
+| Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |
+| Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…`, `auth/passkeys/login/…` (each `start` and `finish`) |
+| Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
 | Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
 | Admin | `admin/invitations` |
+
+Login methods:
+
+- **Passkeys** are the preferred way in. An account can be created with a
+  passkey alone, and more passkeys can be added later. They need
+  `FERROFOLIO_PUBLIC_URL`; web UIs on `FERROFOLIO_CORS_ORIGINS` may use them too.
+- **Single sign-on** with any OpenID Connect provider, tested against the
+  flow Pocket-ID uses (authorization code with PKCE). Register
+  `<FERROFOLIO_PUBLIC_URL>/api/v1/auth/oidc/callback` as redirect URI. The first
+  login creates the account if sign-up allows it (`oidc_only` allows it only
+  this way); signed-in users can link an identity with `?link=true`. Members of
+  `FERROFOLIO_OIDC_ADMIN_GROUP` become admins.
+- **Username and password**, with Argon2id. After 10 failed attempts a
+  username is locked for 15 minutes.
+
+The last login method of an account cannot be removed.
 
 Portfolios that are not shared with a user answer 404, admins included.
 Amounts are decimal strings and are summed per currency; there is no currency

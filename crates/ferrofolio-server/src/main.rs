@@ -82,7 +82,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
     tracing::info!(address = %config.listen, admin_dashboard = config.admin_dashboard, "ferrofolio listening");
-    axum::serve(listener, app::router(config, pool))
+    let state = app::state(config, pool)?;
+    ferrofolio_server::market::spawn_scheduler(state.clone());
+    axum::serve(listener, app::router_with(state))
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())

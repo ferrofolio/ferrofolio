@@ -1,0 +1,296 @@
+//! Market data against mocked Börse Frankfurt, Yahoo and ECB endpoints.
+
+use std::collections::HashMap;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, Query};
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use ferrofolio_server::{Config, app, db};
+
+const WORLD: &str = "IE00BK5BQT80";
+const APPLE: &str = "US0378331005";
+const UNKNOWN: &str = "DE000BASF111";
+
+type Params = Query<HashMap<String, String>>;
+
+fn now() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+async fn bf_price(Query(q): Params) -> impl IntoResponse {
+    if q.get("isin").map(String::as_str) == Some(WORLD) && q.get("mic").map(String::as_str) == Some("XETR") {
+        let ts = chrono::Utc::now().to_rfc3339();
+        Json(
+            json!({"isin": WORLD, "lastPrice": 125.4, "timestampLastPrice": ts, "dayHigh": 126.0,
+                    "dayLow": 124.0, "tradedInPercent": false, "currency": {"originalValue": "EUR"}}),
+        )
+        .into_response()
+    } else {
+        StatusCode::NOT_FOUND.into_response()
+    }
+}
+
+async fn bf_symbols() -> impl IntoResponse {
+    Json(
+        json!({"name": WORLD, "exchange": "XETR", "description": "Vanguard FTSE All-World", "currency_code": "EUR"}),
+    )
+}
+
+async fn bf_history(Query(q): Params) -> impl IntoResponse {
+    if q.get("symbol").map(String::as_str) == Some(&format!("XETR:{WORLD}")) {
+        let t = now();
+        Json(
+            json!({"s": "ok", "t": [t - 2 * 86_400, t - 86_400], "o": [120.0, 121.0], "h": [121.0, 122.0],
+                    "l": [119.0, 120.0], "c": [120.5, 121.5], "v": [1000.0, null]}),
+        )
+    } else {
+        Json(json!({"s": "no_data"}))
+    }
+}
+
+async fn bf_search(Query(q): Params) -> impl IntoResponse {
+    let all = json!([{"symbol": "XETR:DE0007164600", "description": "SAP SE", "exchange": "Xetra", "type": "Aktie"},
+                     {"symbol": "XETR:DAX", "description": "DAX", "exchange": "Xetra", "type": "Index"}]);
+    Json(if q.get("query").is_some_and(|s| s.contains("SAP")) {
+        all
+    } else {
+        json!([])
+    })
+}
+
+async fn yahoo_search(Query(q): Params) -> impl IntoResponse {
+    let quotes = match q.get("q").map(String::as_str) {
+        Some(APPLE) => {
+            json!([{"symbol": "AAPL", "quoteType": "EQUITY", "longname": "Apple Inc.", "exchDisp": "NASDAQ"}])
+        }
+        Some("SAP") => {
+            json!([{"symbol": "SAP.DE", "quoteType": "EQUITY", "longname": "SAP SE", "exchDisp": "XETRA"}])
+        }
+        _ => json!([]),
+    };
+    Json(json!({"quotes": quotes}))
+}
+
+async fn yahoo_chart(Path(symbol): Path<String>) -> impl IntoResponse {
+    if symbol != "AAPL" {
+        return (StatusCode::NOT_FOUND, Json(json!({"chart": {"result": null}}))).into_response();
+    }
+    let t = now();
+    Json(json!({"chart": {"result": [{
+        "meta": {"currency": "USD", "symbol": "AAPL", "regularMarketPrice": 250.0, "regularMarketTime": t},
+        "timestamp": [t - 86_400, t],
+        "indicators": {"quote": [{"open": [245.0, 248.0], "high": [251.0, 252.0], "low": [244.0, 247.0],
+                                  "close": [248.0, 250.0], "volume": [100.0, 200.0]}]}
+    }], "error": null}}))
+    .into_response()
+}
+
+async fn ecb() -> impl IntoResponse {
+    let day = chrono::Utc::now().date_naive();
+    (
+        [(header::CONTENT_TYPE, "text/xml")],
+        format!(
+            "<Envelope><Cube><Cube time='{day}'><Cube currency='USD' rate='1.25'/></Cube></Cube></Envelope>"
+        ),
+    )
+}
+
+use axum::Json;
+
+/// Starts the mock and returns its base URL.
+async fn mock() -> String {
+    let app = Router::new()
+        .route("/bf/data/price_information/single", get(bf_price))
+        .route("/bf/tradingview/symbols", get(bf_symbols))
+        .route("/bf/tradingview/history", get(bf_history))
+        .route("/bf/tradingview/search", get(bf_search))
+        .route("/y/v1/finance/search", get(yahoo_search))
+        .route("/y/v8/finance/chart/{symbol}", get(yahoo_chart))
+        .route("/ecb/eurofxref-daily.xml", get(ecb))
+        .route("/ecb/eurofxref-hist-90d.xml", get(ecb));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+struct Server {
+    app: Router,
+    dir: std::path::PathBuf,
+    token: String,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Server {
+    async fn new() -> Self {
+        let base = mock().await;
+        let dir = std::env::temp_dir().join(format!("ferrofolio-market-{}", uuid::Uuid::now_v7()));
+        let vars: HashMap<String, String> = [
+            ("DATA_DIR", dir.to_string_lossy().into_owned()),
+            ("QUOTES_BOERSE_FRANKFURT_URL", format!("{base}/bf")),
+            ("QUOTES_YAHOO_URL", format!("{base}/y")),
+            ("FX_ECB_URL", format!("{base}/ecb")),
+            ("QUOTES_HISTORY_DAYS", "30".into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("FERROFOLIO_{k}"), v))
+        .collect();
+        let config = Config::from_lookup(|k| vars.get(k).cloned()).unwrap();
+        let pool = db::connect(&config).await.unwrap();
+        let mut s = Server {
+            app: app::router(config, pool).unwrap(),
+            dir,
+            token: String::new(),
+        };
+        let res = s
+            .call(
+                Method::POST,
+                "/api/v1/auth/signup",
+                Some(json!({"username": "alice", "password": "a long password"})),
+            )
+            .await;
+        s.token = res.1["token"].as_str().unwrap().to_owned();
+        s
+    }
+
+    async fn call(&self, method: Method, uri: &str, body: Option<Value>) -> (u16, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        if !self.token.is_empty() {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {}", self.token));
+        }
+        let body = match body {
+            Some(v) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = self.app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let status = res.status().as_u16();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let value = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        (status, value)
+    }
+}
+
+#[tokio::test]
+async fn prices_come_from_providers_with_fallback_fx_and_manual_mode() {
+    let s = Server::new().await;
+    let (_, p) = s
+        .call(Method::POST, "/api/v1/portfolios", Some(json!({"name": "Mine"})))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap());
+    let (_, depot) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            Some(json!({"name": "Depot", "kind": "brokerage"})),
+        )
+        .await;
+    let holdings = format!("{base}/accounts/{}/holdings", depot["id"].as_str().unwrap());
+
+    // Börse Frankfurt knows the ETF.
+    let (status, world) = s
+        .call(
+            Method::POST,
+            &holdings,
+            Some(json!({"name": "All-World", "isin": WORLD, "asset_class": "etf", "quantity": "10", "cost_basis": "1000"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{world}");
+    assert_eq!(world["price"]["amount"], "125.4");
+    assert_eq!(world["price_source"], "boerse_frankfurt");
+    assert_eq!(world["price_mode"], "auto");
+    assert_eq!(world["value"]["amount"], "1254");
+    assert_eq!(world["price_stale"], false);
+    assert!(world["price_time"].is_string());
+
+    // Not at Börse Frankfurt: Yahoo answers in USD, converted with the ECB rate.
+    let (status, apple) = s
+        .call(
+            Method::POST,
+            &holdings,
+            Some(json!({"name": "Apple", "isin": APPLE, "asset_class": "stock", "quantity": "2"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{apple}");
+    assert_eq!(apple["price_source"], "yahoo");
+    assert_eq!(apple["price"]["amount"], "200");
+    assert_eq!(apple["price"]["currency"], "EUR");
+    assert_eq!(apple["quoted_price"]["amount"], "250");
+    assert_eq!(apple["quoted_price"]["currency"], "USD");
+
+    // Nobody knows this one: no price, and the refresh says why.
+    let (status, unknown) = s
+        .call(
+            Method::POST,
+            &holdings,
+            Some(json!({"name": "BASF", "isin": UNKNOWN, "asset_class": "stock", "quantity": "1"})),
+        )
+        .await;
+    assert_eq!(status, 201);
+    assert!(unknown["price"].is_null());
+    let (status, report) = s
+        .call(Method::POST, &format!("{base}/quotes/refresh"), None)
+        .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["skipped"], 2, "{report}");
+    assert_eq!(report["updated"], 0);
+    assert_eq!(report["failed"][0]["isin"], UNKNOWN);
+    assert_eq!(report["failed"][0]["error"], "no provider knows this instrument");
+
+    // Manual mode ignores market data; back to auto, the quote wins again.
+    let world_url = format!("{base}/holdings/{}", world["id"].as_str().unwrap());
+    let (_, manual) = s
+        .call(
+            Method::PATCH,
+            &world_url,
+            Some(json!({"price_mode": "manual", "price": "130"})),
+        )
+        .await;
+    assert_eq!(manual["price"]["amount"], "130");
+    assert_eq!(manual["price_source"], "manual");
+    let (_, auto) = s
+        .call(Method::PATCH, &world_url, Some(json!({"price_mode": "auto"})))
+        .await;
+    assert_eq!(auto["price"]["amount"], "125.4");
+
+    // The summary uses the market prices: 1254 + 400.
+    let (_, summary) = s.call(Method::GET, &format!("{base}/summary"), None).await;
+    assert_eq!(summary["investments"][0]["amount"], "1654");
+
+    // Search merges providers and drops what cannot be held.
+    let (status, hits) = s
+        .call(Method::GET, "/api/v1/instruments/search?q=SAP", None)
+        .await;
+    assert_eq!(status, 200, "{hits}");
+    let hits = hits.as_array().unwrap();
+    assert_eq!(hits.len(), 2);
+    assert_eq!(hits[0]["isin"], "DE0007164600");
+    assert_eq!(hits[0]["asset_class"], "stock");
+    assert_eq!(hits[1]["symbol"], "SAP.DE");
+    let (status, _) = s.call(Method::GET, "/api/v1/instruments/search?q=S", None).await;
+    assert_eq!(status, 422);
+
+    let (_, info) = s.call(Method::GET, "/api/v1/market-data", None).await;
+    assert_eq!(info["providers"][0]["id"], "boerse_frankfurt");
+    assert_eq!(info["providers"][1]["name"], "Yahoo Finance");
+    assert_eq!(info["interval_minutes"], 240);
+    assert_eq!(info["fx_rates"], true);
+}
