@@ -868,6 +868,10 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
     assert_eq!(ledger["realized_gain"]["amount"], "199");
     // Net of taxes and fees.
     assert_eq!(ledger["dividends"]["amount"], "3.18");
+    // The position comes along, from the same snapshot as the ledger.
+    assert_eq!(ledger["holding"]["id"], hid.as_str());
+    assert_eq!(ledger["holding"]["quantity"], "6");
+    assert_eq!(ledger["holding"]["cost_basis"]["amount"], "600");
     let h = s.get(&format!("{base}/holdings"), &t).await.body;
     assert_eq!(h[0]["quantity"], "6");
     assert_eq!(h[0]["cost_basis"]["amount"], "600");

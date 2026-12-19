@@ -267,16 +267,20 @@ struct HoldingData {
 
 async fn load_holding(pid: Uuid, id: Uuid) -> Result<Option<HoldingData>, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
-    let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
-    let Some(holding) = holdings.into_iter().find(|h| h.id == id) else {
-        return Ok(None);
+    // The position comes with its ledger, from one database snapshot: read
+    // separately, a sale in between would show the old units next to the
+    // new realized gain and count that gain twice.
+    let ledger: TransactionLedger = match api::get(&format!("{base}/holdings/{id}/transactions")).await {
+        Ok(l) => l,
+        Err(e) if e.status == 404 => return Ok(None),
+        Err(e) => return Err(e),
     };
     Ok(Some(HoldingData {
+        holding: ledger.holding.clone(),
         history: api::get(&format!("{base}/holdings/{id}/history")).await?,
-        ledger: api::get(&format!("{base}/holdings/{id}/transactions")).await?,
+        ledger,
         accounts: api::get(&format!("{base}/accounts")).await?,
         plans: api::get(&format!("{base}/savings-plans")).await?,
-        holding,
     }))
 }
 

@@ -86,7 +86,7 @@ async fn load_accounts(
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
 ) -> ApiResult<Vec<Account>> {
-    let holdings = crate::investments::load_holdings(db, portfolio_id, None).await?;
+    let holdings = crate::investments::load_holdings(&mut *db.acquire().await?, portfolio_id, None).await?;
     load_accounts_with(db, portfolio_id, account_id, &holdings).await
 }
 
@@ -787,7 +787,7 @@ pub async fn summary(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Summary>> {
     authorize(&state.db, id, &user, Action::Read).await?;
-    let holdings = crate::investments::load_holdings(&state.db, id, None).await?;
+    let holdings = crate::investments::load_holdings(&mut *state.db.acquire().await?, id, None).await?;
     let accounts = load_accounts_with(&state.db, id, None, &holdings).await?;
     let reserves = load_reserves(&state.db, id).await?;
     let plans = crate::investments::load_plans(&state.db, id, None).await?;

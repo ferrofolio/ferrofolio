@@ -105,14 +105,16 @@ type HoldingRow = (
 /// Days after which a price counts as stale.
 const STALE_DAYS: i64 = 5;
 
-/// Positions of a portfolio, or of one holding when `only` is set.
+/// Positions of a portfolio, or of one holding when `only` is set. Takes a
+/// connection, so a caller can read the positions in the same database
+/// transaction as related data.
 ///
 /// In `auto` mode the newest market quote is used when it is at least as
 /// recent as the manual price, converted into the account's currency with
 /// ECB rates; otherwise the manual price. Each value is also given in the
 /// portfolio's base currency.
 pub async fn load_holdings(
-    db: &SqlitePool,
+    db: &mut sqlx::SqliteConnection,
     portfolio_id: Uuid,
     only: Option<Uuid>,
 ) -> ApiResult<Vec<Holding>> {
@@ -126,7 +128,7 @@ pub async fn load_holdings(
     .bind(portfolio_id.to_string())
     .bind(only.map(|u| u.to_string()))
     .bind(only.map(|u| u.to_string()))
-    .fetch_all(db)
+    .fetch_all(&mut *db)
     .await?;
     let instruments: Vec<String> = rows.iter().filter_map(|r| r.12.clone()).collect();
     let quotes = crate::market::latest_quotes(db, &instruments).await?;
@@ -252,7 +254,9 @@ pub async fn list_holdings(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<Holding>>> {
     authorize(&state.db, id, &user, Action::Read).await?;
-    Ok(Json(load_holdings(&state.db, id, None).await?))
+    Ok(Json(
+        load_holdings(&mut *state.db.acquire().await?, id, None).await?,
+    ))
 }
 
 async fn ensure_account(db: &SqlitePool, portfolio_id: Uuid, account_id: Uuid) -> ApiResult<()> {
@@ -332,7 +336,7 @@ pub async fn create_holding(
     if let (Some(i), PriceMode::Auto) = (instrument, mode) {
         crate::market::refresh_instrument(&state.db, &state.market, i).await;
     }
-    let holding = load_holdings(&state.db, id, Some(holding_id))
+    let holding = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
         .await?
         .pop()
         .ok_or(AppError::NotFound("holding"))?;
@@ -359,7 +363,7 @@ pub async fn update_holding(
     JsonBody(req): JsonBody<UpdateHolding>,
 ) -> ApiResult<Json<Holding>> {
     authorize(&state.db, id, &user, Action::EditData).await?;
-    let current = load_holdings(&state.db, id, Some(holding_id))
+    let current = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
         .await?
         .pop()
         .ok_or(AppError::NotFound("holding"))?;
@@ -433,7 +437,7 @@ pub async fn update_holding(
     {
         crate::market::refresh_instrument(&state.db, &state.market, i).await;
     }
-    load_holdings(&state.db, id, Some(holding_id))
+    load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
         .await?
         .pop()
         .map(Json)
@@ -629,7 +633,7 @@ pub async fn create_plan(
     let day = check_day(req.day_of_month)?.unwrap_or(1);
     let holding = match req.holding_id {
         Some(hid) => Some(
-            load_holdings(&state.db, id, Some(hid))
+            load_holdings(&mut *state.db.acquire().await?, id, Some(hid))
                 .await?
                 .pop()
                 .filter(|h| h.account_id == req.account_id)

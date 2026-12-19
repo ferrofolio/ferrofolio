@@ -575,6 +575,10 @@ pub struct CreateTransaction {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct TransactionLedger {
+    /// The position itself, read from the same database snapshot as the
+    /// transactions, so its quantity and unrealized gain match them even
+    /// while someone else books a sale.
+    pub holding: Holding,
     /// Newest first.
     pub transactions: Vec<Transaction>,
     /// Gains of sells over their average cost, after fees and taxes.

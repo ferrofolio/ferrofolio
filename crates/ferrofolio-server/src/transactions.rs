@@ -217,7 +217,7 @@ async fn sync_position(db: &mut sqlx::SqliteConnection, holding: Uuid, currency:
     Ok(())
 }
 
-/// Transactions of a position with realized gains and dividends.
+/// A position with its transactions, realized gains and dividends.
 #[utoipa::path(
     get,
     path = "/api/v1/portfolios/{id}/holdings/{holding_id}/transactions",
@@ -226,7 +226,7 @@ async fn sync_position(db: &mut sqlx::SqliteConnection, holding: Uuid, currency:
         ("id" = Uuid, Path, description = "Portfolio id"),
         ("holding_id" = Uuid, Path, description = "Position id")
     ),
-    responses((status = 200, description = "Transactions, newest first", body = TransactionLedger)),
+    responses((status = 200, description = "The position and its transactions, newest first, from one snapshot", body = TransactionLedger)),
     security(("session" = []))
 )]
 pub async fn list_transactions(
@@ -235,12 +235,22 @@ pub async fn list_transactions(
     Path((id, holding_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<TransactionLedger>> {
     authorize(&state.db, id, &user, Action::Read).await?;
-    let (_, _, _, currency) = position(&state.db, id, holding_id).await?;
-    let mut list = load(&state.db, holding_id, currency).await?;
+    // One read transaction: SQLite (WAL) serves every read in it from the
+    // same snapshot, so a sale committed in between cannot pair the old
+    // position with the new ledger and count its gain twice.
+    let mut tx = state.db.begin().await?;
+    let (_, _, _, currency) = position(&mut *tx, id, holding_id).await?;
+    let holding = crate::investments::load_holdings(&mut tx, id, Some(holding_id))
+        .await?
+        .pop()
+        .ok_or(AppError::NotFound("position"))?;
+    let mut list = load(&mut *tx, holding_id, currency).await?;
+    tx.commit().await?;
     let t = totals(&list).unwrap_or_default();
     list.reverse();
     let m = |v: Decimal| Money::new(v.normalize(), currency);
     Ok(Json(TransactionLedger {
+        holding,
         transactions: list,
         realized_gain: m(t.realized),
         dividends: m(t.dividends),

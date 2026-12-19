@@ -491,7 +491,10 @@ pub struct LatestQuote {
 }
 
 /// Newest quote per instrument for the given ids.
-pub async fn latest_quotes(db: &SqlitePool, ids: &[String]) -> ApiResult<HashMap<String, LatestQuote>> {
+pub async fn latest_quotes(
+    db: &mut sqlx::SqliteConnection,
+    ids: &[String],
+) -> ApiResult<HashMap<String, LatestQuote>> {
     let mut out = HashMap::new();
     for id in ids {
         let row: Option<(String, String, String, String, String)> = sqlx::query_as(
@@ -499,7 +502,7 @@ pub async fn latest_quotes(db: &SqlitePool, ids: &[String]) -> ApiResult<HashMap
              ORDER BY day DESC, time DESC LIMIT 1",
         )
         .bind(id)
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?;
         if let Some((day, close, currency, source, time)) = row {
             let (Ok(day), Ok(close), Ok(time)) = (
@@ -525,7 +528,7 @@ pub async fn latest_quotes(db: &SqlitePool, ids: &[String]) -> ApiResult<HashMap
 }
 
 /// Latest ECB rate per currency (units per euro).
-pub async fn latest_rates(db: &SqlitePool) -> ApiResult<HashMap<String, Decimal>> {
+pub async fn latest_rates(db: &mut sqlx::SqliteConnection) -> ApiResult<HashMap<String, Decimal>> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT currency, rate FROM fx_rates f
          WHERE day = (SELECT MAX(day) FROM fx_rates g WHERE g.currency = f.currency)",
