@@ -83,7 +83,20 @@ pub fn Shell() -> impl IntoView {
         }
     };
 
+    let demo = session
+        .system
+        .get_untracked()
+        .and_then(|(_, info)| info.demo)
+        .map(|d| match d.reset_minutes {
+            _ if d.read_only => "Schreibgeschützte Demo mit Beispieldaten.".to_owned(),
+            Some(m) => format!("Demo mit Beispieldaten. Änderungen werden alle {m} Minuten zurückgesetzt."),
+            None => "Demo mit Beispieldaten. Bitte keine echten Daten eingeben.".to_owned(),
+        });
+
     view! {
+        {demo.map(|text| view! {
+            <div class="bg-primary text-primary-foreground px-4 py-1.5 text-center text-xs">{text}</div>
+        })}
         <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
             <div class="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4">
                 <span class="text-lg font-semibold tracking-tight">"ferrofolio"</span>

@@ -574,6 +574,9 @@ pub async fn change_password(
     user: CurrentUser,
     JsonBody(req): JsonBody<ChangePasswordRequest>,
 ) -> ApiResult<StatusCode> {
+    if state.config.demo {
+        return Err(AppError::forbidden("the demo password cannot be changed"));
+    }
     password::validate(&req.new_password)?;
     let stored: Option<(String,)> =
         sqlx::query_as("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")

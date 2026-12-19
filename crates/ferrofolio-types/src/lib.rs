@@ -43,6 +43,25 @@ pub struct SystemInfo {
     pub signup: SignupMode,
     pub admin_dashboard: bool,
     pub encryption: EncryptionMode,
+    /// Present on a public demo server: the shared login to show on the
+    /// login screen. Demo data is reset from time to time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub demo: Option<DemoInfo>,
+}
+
+/// Login of a public demo server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct DemoInfo {
+    pub username: String,
+    pub password: String,
+    /// Minutes between resets of the demo data; `None` when it is kept
+    /// until the server restarts.
+    pub reset_minutes: Option<u64>,
+    /// A static snapshot of the demo (e.g. the Cloudflare demo): nothing
+    /// can be changed.
+    #[serde(default)]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

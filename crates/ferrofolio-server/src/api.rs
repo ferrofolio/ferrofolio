@@ -6,7 +6,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
-use ferrofolio_types::{ApiError, AuthMethods, Health, HealthStatus, OidcInfo, SystemInfo};
+use ferrofolio_types::{ApiError, AuthMethods, DemoInfo, Health, HealthStatus, OidcInfo, SystemInfo};
 use utoipa::openapi::security::{
     ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
 };
@@ -23,7 +23,7 @@ use crate::{accounts, auth, investments, market, portfolios};
         title = "ferrofolio API",
         description = "API of the ferrofolio portfolio tracker."
     ),
-    components(schemas(ApiError)),
+    components(schemas(ApiError, DemoInfo)),
     modifiers(&SessionAuth)
 )]
 pub struct ApiDoc;
@@ -196,6 +196,12 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
         signup: c.signup,
         admin_dashboard: c.admin_dashboard,
         encryption: c.encryption,
+        demo: c.demo.then(|| DemoInfo {
+            username: crate::demo::USERNAME.into(),
+            password: crate::demo::PASSWORD.into(),
+            reset_minutes: c.demo_reset.map(|d| d.as_secs() / 60),
+            read_only: false,
+        }),
     })
 }
 

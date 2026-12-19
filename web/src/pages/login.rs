@@ -37,8 +37,10 @@ pub fn LoginPage() -> impl IntoView {
     }));
     let busy = RwSignal::new(false);
 
-    let username = RwSignal::new(String::new());
-    let password = RwSignal::new(String::new());
+    // A demo server tells its shared login, so it is filled in already.
+    let demo = info.demo.clone();
+    let username = RwSignal::new(demo.as_ref().map(|d| d.username.clone()).unwrap_or_default());
+    let password = RwSignal::new(demo.as_ref().map(|d| d.password.clone()).unwrap_or_default());
     let display_name = RwSignal::new(String::new());
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
@@ -158,6 +160,27 @@ pub fn LoginPage() -> impl IntoView {
                 </CardHeader>
                 <CardContent class="grid gap-4">
                     <ErrorAlert message=error.into() />
+                    {demo.map(|d| view! {
+                        <div class="bg-muted/50 rounded-md border p-3 text-sm">
+                            <p class="font-medium">"Öffentliche Demo"</p>
+                            <p class="text-muted-foreground mt-1">
+                                "Anmelden mit "
+                                <code class="font-mono">{d.username}</code>
+                                " / "
+                                <code class="font-mono">{d.password}</code>
+                                ". "
+                                {if d.read_only {
+                                    "Die Beispieldaten sind schreibgeschützt.".to_owned()
+                                } else {
+                                    let reset = d
+                                        .reset_minutes
+                                        .map(|m| format!(", die alle {m} Minuten zurückgesetzt werden"))
+                                        .unwrap_or_default();
+                                    format!("Alle sehen dieselben Beispieldaten{reset}. Bitte keine echten Daten eingeben.")
+                                }}
+                            </p>
+                        </div>
+                    })}
                     <Field label="Benutzername" r#for="username">
                         <Input
                             id="username"

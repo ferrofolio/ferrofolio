@@ -1,6 +1,8 @@
 target
 web/dist
 data
+deploy/cloudflare/node_modules
+deploy/cloudflare/.wrangler
 .git
 # Deployment secrets must never be committed or sent to a Docker build
 secrets/

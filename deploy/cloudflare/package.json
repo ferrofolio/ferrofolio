@@ -1,0 +1,19 @@
+{
+  "name": "ferrofolio-cloudflare-demo",
+  "private": true,
+  "description": "Public, read-only ferrofolio demo on Cloudflare Workers (free plan): web UI plus an API snapshot recorded with the real backend.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "scripts": {
+    "build": "bash build.sh",
+    "snapshot": "cargo run --quiet --locked -p ferrofolio-server -- demo-snapshot --out snapshot.json",
+    "check": "tsc --noEmit",
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^5.9.0",
+    "wrangler": "^4.176.0"
+  }
+}
