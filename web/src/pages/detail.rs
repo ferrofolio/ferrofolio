@@ -192,6 +192,28 @@ pub fn percent_headline(points: &[Point]) -> String {
     }
 }
 
+/// The completion callback for one opened inline form. It belongs to the
+/// page, not the form, so a save that lands after the form was closed still
+/// refreshes; it closes the form only if no newer one was opened since, so
+/// a late save never discards a fresh draft.
+pub fn instance_done(
+    owner: &Owner,
+    open: RwSignal<bool>,
+    opened: RwSignal<u32>,
+    reload: Callback<()>,
+) -> Callback<()> {
+    opened.update_untracked(|g| *g = g.wrapping_add(1));
+    let generation = opened.get_untracked();
+    owner.with(|| {
+        Callback::new(move |_: ()| {
+            if opened.try_get_untracked() == Some(generation) {
+                let _ = open.try_set(false);
+            }
+            let _ = reload.try_run(());
+        })
+    })
+}
+
 /// Label/value rows.
 fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
     view! {
@@ -582,14 +604,11 @@ fn Transactions(
 ) -> impl IntoView {
     let adding = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    // Both outlive the form: closing and reopening it while a save is under
-    // way must not allow sending the same trade twice, and the list still
-    // refreshes when the save lands.
+    // Outlives the form: closing and reopening it while a save is under
+    // way must not allow sending the same trade twice.
     let pending = RwSignal::new(false);
-    let done = Callback::new(move |_: ()| {
-        let _ = adding.try_set(false);
-        let _ = reload.try_run(());
-    });
+    let owner = Owner::current().expect("component owner");
+    let opened = RwSignal::new(0u32);
     let empty = ledger.is_empty();
     view! {
         <Card>
@@ -608,7 +627,7 @@ fn Transactions(
             </CardHeader>
             <CardContent class="grid gap-1">
                 {move || adding.get().then(|| view! {
-                    <AddTransaction pid hid currency pending done />
+                    <AddTransaction pid hid currency pending done=instance_done(&owner, adding, opened, reload) />
                 })}
                 <ErrorAlert message=error.into() />
                 <Show when=move || empty>
@@ -907,12 +926,8 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
         ),
     ];
     let adding = RwSignal::new(false);
-    // At page scope: a save that finishes after the form was closed still
-    // refreshes the list.
-    let balance_done = Callback::new(move |_: ()| {
-        let _ = adding.try_set(false);
-        let _ = reload.try_run(());
-    });
+    let owner = Owner::current().expect("component owner");
+    let opened = RwSignal::new(0u32);
     let account_for_form = a.clone();
     let error = RwSignal::new(None::<String>);
     let aid = a.id;
@@ -1032,7 +1047,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     </CardHeader>
                     <CardContent class="grid gap-1">
                         {move || adding.get().then(|| view! {
-                            <BalanceForm pid account=account_for_form.clone() done=balance_done />
+                            <BalanceForm pid account=account_for_form.clone() done=instance_done(&owner, adding, opened, reload) />
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>

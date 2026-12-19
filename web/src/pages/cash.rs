@@ -7,6 +7,7 @@ use leptos::prelude::*;
 
 use super::dashboard::{Accounts, AddAccount, AddReserve, Reserves, load};
 use super::depot::error_view;
+use super::detail::instance_done;
 use super::shell::{Nav, Page, Section, SectionHeader};
 use crate::format::totals;
 use crate::ui::{Button, ButtonSize, ButtonVariant};
@@ -44,15 +45,9 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
         (false, _) => "Konto hinzufügen",
     };
 
-    // Outlive tab switches, so a pending save still refreshes the lists.
-    let account_done = Callback::new(move |_: ()| {
-        let _ = adding_account.try_set(false);
-        let _ = reload.try_run(());
-    });
-    let reserve_done = Callback::new(move |_: ()| {
-        let _ = adding_reserve.try_set(false);
-        let _ = reload.try_run(());
-    });
+    // Each opened form gets its own callback; see `instance_done`.
+    let owner = Owner::current().expect("component owner");
+    let opened = RwSignal::new(0u32);
     view! {
         <SectionHeader
             section=Section::Cash
@@ -74,10 +69,10 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
         {move || match nav.0.get() {
             Page::Reserves => adding_reserve
                 .get()
-                .then(|| view! { <AddReserve pid base_currency reload=reserve_done /> }.into_any()),
+                .then(|| view! { <AddReserve pid base_currency reload=instance_done(&owner, adding_reserve, opened, reload) /> }.into_any()),
             _ => adding_account
                 .get()
-                .then(|| view! { <AddAccount pid reload=account_done /> }.into_any()),
+                .then(|| view! { <AddAccount pid reload=instance_done(&owner, adding_account, opened, reload) /> }.into_any()),
         }}
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
