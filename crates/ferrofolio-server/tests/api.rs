@@ -37,7 +37,7 @@ impl TestServer {
         let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
         TestServer {
-            app: app::router(config, pool),
+            app: app::router(config, pool).unwrap(),
             dir,
         }
     }

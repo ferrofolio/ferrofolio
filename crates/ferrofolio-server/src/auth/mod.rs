@@ -6,7 +6,10 @@
 //! `X-Ferrofolio-Csrf` header, which a cross-site form cannot set.
 
 pub mod invitations;
+pub mod oidc;
+pub mod passkeys;
 pub mod password;
+pub mod pending;
 
 use axum::Json;
 use axum::extract::{FromRequestParts, State};
@@ -40,6 +43,25 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(me))
         .routes(routes!(change_password))
         .merge(invitations::routes())
+        .merge(passkeys::routes())
+        .merge(oidc::routes())
+}
+
+/// In-memory state of the login methods.
+pub struct AuthState {
+    pub passkeys: passkeys::Passkeys,
+    pub oidc: oidc::Oidc,
+    pub limiter: pending::LoginLimiter,
+}
+
+impl AuthState {
+    pub fn new(config: &crate::Config) -> anyhow::Result<Self> {
+        Ok(Self {
+            passkeys: passkeys::Passkeys::new(config)?,
+            oidc: oidc::Oidc::new()?,
+            limiter: pending::LoginLimiter::new(),
+        })
+    }
 }
 
 /// The signed-in user of a request.
@@ -157,13 +179,17 @@ fn bearer_token(headers: &HeaderMap) -> Option<String> {
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
+    cookie_value(headers, COOKIE_NAME)
+}
+
+pub fn cookie_value(headers: &HeaderMap, cookie: &str) -> Option<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
         .filter_map(|v| v.to_str().ok())
         .flat_map(|v| v.split(';'))
         .filter_map(|pair| pair.trim().split_once('='))
-        .find(|(name, _)| *name == COOKIE_NAME)
+        .find(|(name, _)| *name == cookie)
         .map(|(_, value)| value.to_owned())
         .filter(|t| !t.is_empty())
 }
@@ -438,7 +464,8 @@ pub async fn signup(
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Signed in", body = Session),
-        (status = 401, description = "Wrong username or password", body = ferrofolio_types::ApiError)
+        (status = 401, description = "Wrong username or password", body = ferrofolio_types::ApiError),
+        (status = 429, description = "Too many failed attempts", body = ferrofolio_types::ApiError)
     )
 )]
 pub async fn login(
@@ -449,6 +476,10 @@ pub async fn login(
     if !state.config.auth_password {
         return Err(AppError::forbidden("password sign-in is disabled"));
     }
+    let username = req.username.trim();
+    if state.auth.limiter.is_blocked(username) {
+        return Err(AppError::TooManyAttempts);
+    }
     if req.password.len() > password::MAX_LENGTH {
         return Err(AppError::BadCredentials);
     }
@@ -457,7 +488,7 @@ pub async fn login(
          JOIN credentials c ON c.user_id = u.id AND c.kind = 'password'
          WHERE u.username = ? AND u.status = 'active'",
     )
-    .bind(req.username.trim())
+    .bind(username)
     .fetch_optional(&state.db)
     .await?;
     let (stored, ids) = match row {
@@ -465,9 +496,11 @@ pub async fn login(
         None => (None, None),
     };
     if !password::verify(stored, req.password).await? {
+        state.auth.limiter.failed(username);
         return Err(AppError::BadCredentials);
     }
     let (user_id, cred_id, hash) = ids.ok_or(AppError::BadCredentials)?;
+    state.auth.limiter.succeeded(username);
     sqlx::query("UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
         .bind(&cred_id)
         .execute(&state.db)

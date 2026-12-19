@@ -50,6 +50,8 @@ pub struct OidcConfig {
     pub display_name: String,
     /// Members of this group (from the `groups` claim) become admins.
     pub admin_group: Option<String>,
+    /// Scopes requested in addition to `openid`.
+    pub scopes: Vec<String>,
 }
 
 /// A value that must never appear in logs or API responses.
@@ -117,6 +119,13 @@ impl Config {
         let oidc = match env.string("OIDC_ISSUER")? {
             None => None,
             Some(issuer) => Some(OidcConfig {
+                scopes: match env.list("OIDC_SCOPES")? {
+                    scopes if !scopes.is_empty() => scopes,
+                    _ if env.string("OIDC_ADMIN_GROUP")?.is_some() => {
+                        vec!["openid".into(), "profile".into(), "email".into(), "groups".into()]
+                    }
+                    _ => vec!["openid".into(), "profile".into(), "email".into()],
+                },
                 issuer,
                 client_id: env.string("OIDC_CLIENT_ID")?.ok_or_else(|| {
                     invalid("OIDC_CLIENT_ID", "required when FERROFOLIO_OIDC_ISSUER is set")
@@ -206,6 +215,17 @@ impl Config {
                 "all login methods are disabled; enable passwords, passkeys or OIDC",
             ));
         }
+        if self.oidc.is_some() && self.public_url.is_none() {
+            return Err(invalid(
+                "PUBLIC_URL",
+                "required for single sign-on (the OIDC redirect URI is built from it)",
+            ));
+        }
+        if let Some(url) = &self.public_url
+            && !(url.starts_with("https://") || url.starts_with("http://"))
+        {
+            return Err(invalid("PUBLIC_URL", "must start with https:// or http://"));
+        }
         if self.signup == SignupMode::OidcOnly && self.oidc.is_none() {
             return Err(invalid("SIGNUP", "oidc_only needs FERROFOLIO_OIDC_ISSUER"));
         }
@@ -225,7 +245,7 @@ impl Config {
         }
         if self.auth_passkeys && self.public_url.is_none() {
             tracing::warn!(
-                "FERROFOLIO_PUBLIC_URL is not set; passkeys need it as relying-party origin once they are enabled"
+                "FERROFOLIO_PUBLIC_URL is not set, so passkeys are disabled (it is the relying party origin)"
             );
         }
         Ok(())
@@ -384,7 +404,14 @@ mod tests {
     fn oidc_needs_client_id() {
         let err = config(&[("OIDC_ISSUER", "https://id.example.org")]).unwrap_err();
         assert!(err.to_string().contains("FERROFOLIO_OIDC_CLIENT_ID"));
+        let err = config(&[
+            ("OIDC_ISSUER", "https://id.example.org"),
+            ("OIDC_CLIENT_ID", "ferrofolio"),
+        ])
+        .unwrap_err();
+        assert!(err.to_string().contains("FERROFOLIO_PUBLIC_URL"));
         let c = config(&[
+            ("PUBLIC_URL", "https://finanzen.example.org"),
             ("OIDC_ISSUER", "https://id.example.org"),
             ("OIDC_CLIENT_ID", "ferrofolio"),
             ("OIDC_DISPLAY_NAME", "Pocket-ID"),

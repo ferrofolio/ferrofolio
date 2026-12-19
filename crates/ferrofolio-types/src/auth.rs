@@ -89,3 +89,66 @@ pub struct Invitation {
     pub expires_at: DateTime<Utc>,
     pub used_by: Option<UserRef>,
 }
+
+/// Start creating a new account that signs in with a passkey only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PasskeySignupRequest {
+    pub username: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub invitation: Option<String>,
+}
+
+/// Start a passkey login. Without a username the browser offers every
+/// passkey it has for this site (discoverable login).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PasskeyLoginRequest {
+    #[serde(default)]
+    pub username: Option<String>,
+}
+
+/// A WebAuthn challenge. Pass `options` to `navigator.credentials.create()`
+/// or `.get()` (after decoding the base64url fields), then send the result
+/// back with `challenge_id` within five minutes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PasskeyChallenge {
+    pub challenge_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    pub options: serde_json::Value,
+}
+
+/// The browser's answer to a [`PasskeyChallenge`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PasskeyResponse {
+    pub challenge_id: Uuid,
+    #[cfg_attr(feature = "openapi", schema(value_type = Object))]
+    pub credential: serde_json::Value,
+    /// Name for a new passkey, e.g. "iPhone".
+    #[serde(default)]
+    pub label: Option<String>,
+}
+
+/// A way the signed-in user can log in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Credential {
+    pub id: Uuid,
+    pub kind: CredentialKind,
+    pub label: Option<String>,
+    pub created_at: String,
+    pub last_used_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum CredentialKind {
+    Password,
+    Passkey,
+    Oidc,
+}

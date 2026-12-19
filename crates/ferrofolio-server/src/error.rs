@@ -17,6 +17,8 @@ pub enum AppError {
     /// Wrong username or password, deliberately vague.
     #[error("wrong username or password")]
     BadCredentials,
+    #[error("too many failed attempts; try again in 15 minutes")]
+    TooManyAttempts,
     #[error("{0}")]
     Forbidden(String),
     /// Also used for things the caller may not see, so their existence
@@ -44,6 +46,7 @@ impl AppError {
         match self {
             Self::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized"),
             Self::BadCredentials => (StatusCode::UNAUTHORIZED, "bad_credentials"),
+            Self::TooManyAttempts => (StatusCode::TOO_MANY_REQUESTS, "too_many_attempts"),
             Self::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
