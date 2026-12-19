@@ -13,7 +13,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
-use super::chart::Point;
+use super::chart::{Point, Range};
 use super::depot::error_view;
 use super::detail::ValueCard;
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
@@ -125,28 +125,7 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
                 <Kpis summary=d.summary.clone() plans=d.plans.clone() />
-                {
-                    let headline = totals(&d.summary.net_worth);
-                    move || history.get().and_then(Result::ok).map(|h| {
-                        let points: Vec<Point> = h
-                            .points
-                            .iter()
-                            .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
-                            .collect();
-                        let unit = money(&Money::new(Decimal::ZERO, h.currency)).trim_start_matches("0,00 ").to_owned();
-                        view! {
-                            <ValueCard
-                                title="Vermögensverlauf"
-                                headline=headline.clone()
-                                series=Signal::derive(move || points.clone())
-                                unit
-                                note="Alle Konten und Depots zusammen. Grün liegt über, rot unter dem eingesetzten Geld (Cash plus Einstand der Positionen).".to_owned()
-                                change_label=" Gewinn im Zeitraum (ohne Einzahlungen)"
-                                gain_change=true
-                            />
-                        }
-                    })
-                }
+                <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
                     <div class="grid content-start gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
@@ -158,6 +137,105 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                 </div>
             }.into_any(),
         }}
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum NetWorthView {
+    Sum,
+    Return,
+}
+
+/// Net worth over time, or the return of the positions in percent.
+#[component]
+fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Error>>) -> impl IntoView {
+    let view_mode = RwSignal::new(NetWorthView::Sum);
+    let range = RwSignal::new(Range::Year);
+    move || {
+        let h = history.get()?.ok()?;
+        let mode = view_mode.get();
+        let toggle = view! {
+            <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Ansicht">
+                {[(NetWorthView::Sum, "Vermögen"), (NetWorthView::Return, "Rendite %")].into_iter().map(|(m, label)| view! {
+                    <button
+                        type="button"
+                        aria-pressed=move || (view_mode.get() == m).to_string()
+                        class=move || format!(
+                            "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
+                            if view_mode.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
+                        )
+                        on:click=move |_| view_mode.set(m)
+                    >{label}</button>
+                }).collect_view()}
+            </div>
+        }
+        .into_any();
+        Some(match mode {
+            NetWorthView::Sum => {
+                let points: Vec<Point> = h
+                    .points
+                    .iter()
+                    .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
+                    .collect();
+                let unit = money(&Money::new(Decimal::ZERO, h.currency))
+                    .trim_start_matches("0,00 ")
+                    .to_owned();
+                view! {
+                    <ValueCard
+                        title="Vermögensverlauf"
+                        headline=headline.clone()
+                        series=Signal::derive(move || points.clone())
+                        unit
+                        note="Alle Konten und Depots zusammen. Grün liegt über, rot unter dem eingesetzten Geld (Cash plus Einstand der Positionen).".to_owned()
+                        change_label=" Gewinn im Zeitraum (ohne Einzahlungen)"
+                        gain_change=true
+                        toggle
+                        range
+                    />
+                }
+                .into_any()
+            }
+            NetWorthView::Return => {
+                // Unrealized gain over the purchase cost of the positions.
+                let points: Vec<Point> = h
+                    .points
+                    .iter()
+                    .filter_map(|p| {
+                        let cost = p.cost.filter(|c| !c.is_zero())?;
+                        let gain = p.value - p.invested.unwrap_or(p.value);
+                        Some((
+                            p.day,
+                            (gain / cost * Decimal::ONE_HUNDRED).round_dp(2),
+                            Decimal::ZERO,
+                        ))
+                    })
+                    .collect();
+                let current = points
+                    .last()
+                    .map(|p| {
+                        format!(
+                            "{}{} %",
+                            if p.1.is_sign_negative() { "" } else { "+" },
+                            crate::format::amount(p.1)
+                        )
+                    })
+                    .unwrap_or_else(|| "–".into());
+                view! {
+                    <ValueCard
+                        title="Rendite der Positionen"
+                        headline=current
+                        series=Signal::derive(move || points.clone())
+                        unit="%"
+                        note="Kursgewinn aller Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                        change_label=" Prozentpunkte im Zeitraum"
+                        gain_change=true
+                        toggle
+                        range
+                    />
+                }
+                .into_any()
+            }
+        })
     }
 }
 

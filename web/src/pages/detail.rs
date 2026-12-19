@@ -73,8 +73,11 @@ pub fn ValueCard(
     /// paid in does not count.
     #[prop(optional)]
     gain_change: bool,
+    /// Shared with other cards, e.g. when a toggle swaps the card.
+    #[prop(optional)]
+    range: Option<RwSignal<Range>>,
 ) -> impl IntoView {
-    let range = RwSignal::new(Range::Year);
+    let range = range.unwrap_or_else(|| RwSignal::new(Range::Year));
     let unit_chart = unit.clone();
     let shown = Signal::derive(move || in_range(&series.get(), range.get()));
     let change_label = change_label.unwrap_or_else(|| " im Zeitraum".into());

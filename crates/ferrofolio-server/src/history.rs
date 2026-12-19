@@ -119,6 +119,7 @@ async fn price_series(
             day,
             value,
             invested: None,
+            cost: None,
         })
         .collect())
 }
@@ -173,6 +174,7 @@ pub async fn holding_history(
             day,
             value: p.amount,
             invested: None,
+            cost: None,
         }],
         _ => Vec::new(),
     };
@@ -258,6 +260,7 @@ async fn account_series(
                 day: day(d)?,
                 value: dec(a)?,
                 invested: None,
+                cost: None,
             })
         })
         .collect::<ApiResult<_>>()?;
@@ -306,7 +309,7 @@ pub async fn portfolio_history(
     let mut cursors = vec![None::<usize>; all.len()];
     let mut points = Vec::with_capacity(days.len());
     for d in days {
-        let (mut value, mut invested) = (Decimal::ZERO, Decimal::ZERO);
+        let (mut value, mut invested, mut cost) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
         for (i, h) in all.iter().enumerate() {
             while cursors[i].map_or(0, |c| c + 1) < h.points.len()
                 && h.points[cursors[i].map_or(0, |c| c + 1)].day <= d
@@ -320,11 +323,13 @@ pub async fn portfolio_history(
             let convert = |v: Decimal| rates.convert(v, from, base.as_str(), d).unwrap_or(v);
             value += convert(p.value);
             invested += convert(p.invested.unwrap_or(p.value));
+            cost += p.invested.map(convert).unwrap_or_default();
         }
         points.push(HistoryPoint {
             day: d,
             value: value.round_dp(2).normalize(),
             invested: Some(invested.round_dp(2).normalize()),
+            cost: Some(cost.round_dp(2).normalize()),
         });
     }
     Ok(Json(History {
@@ -419,6 +424,7 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
             day: d,
             value: total.round_dp(2).normalize(),
             invested: Some(invested.round_dp(2).normalize()),
+            cost: None,
         });
     }
     Ok(out)

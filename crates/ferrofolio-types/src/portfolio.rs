@@ -484,6 +484,15 @@ pub struct HistoryPoint {
     )]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "120.00"))]
     pub invested: Option<Decimal>,
+    /// Net worth only: the purchase cost of the positions alone, the base
+    /// of the return in percent.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "rust_decimal::serde::str_option"
+    )]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "40000.00"))]
+    pub cost: Option<Decimal>,
 }
 
 /// A daily series, oldest first: the price per unit of a position, or the

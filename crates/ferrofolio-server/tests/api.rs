@@ -879,6 +879,7 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
         .clone();
     assert_eq!(last["value"], "1500", "{last}");
     assert_eq!(last["invested"], "1000", "{last}");
+    assert_eq!(last["cost"], "1000", "{last}");
     assert_eq!(s.get(&format!("{base}/history"), &bob).await.status, 404);
 
     // Others see nothing.

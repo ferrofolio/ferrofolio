@@ -414,16 +414,32 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
     )
     .await?;
 
+    // Buys and sells use the market close of their day when there are
+    // quotes, so the charts tell the truth; the prices given are fallbacks.
     let trade = |holding: &str, months_back: u32, body: Value| {
         let uri = format!("{base}/holdings/{holding}/transactions");
-        let mut body = body;
-        body["day"] = json!(
-            today
-                .checked_sub_months(Months::new(months_back))
-                .unwrap_or(today)
-        );
+        let history = format!("{base}/holdings/{holding}/history");
+        let day = today
+            .checked_sub_months(Months::new(months_back))
+            .unwrap_or(today);
         let s = &s;
-        async move { s.post(&uri, body).await }
+        async move {
+            let mut body = body;
+            body["day"] = json!(day);
+            if body["kind"] != "dividend"
+                && let Some(price) = market_price(s, &history, day).await?
+            {
+                body["price"] = json!(format!("{price:.2}"));
+                match body["amount"].as_str().and_then(|a| a.parse::<f64>().ok()) {
+                    // A savings plan run: fixed amount, the units follow.
+                    Some(amount) => body["quantity"] = json!(format!("{:.4}", amount / price)),
+                    None => {
+                        body.as_object_mut().map(|o| o.remove("amount"));
+                    }
+                }
+            }
+            s.post(&uri, body).await
+        }
     };
     // A lump sum a year ago, then the monthly savings plans.
     trade(
@@ -531,6 +547,22 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
 
     tracing::info!(username = USERNAME, "demo data seeded");
     Ok(())
+}
+
+/// The last close on or before `day` from a position's price history, if
+/// it comes from market quotes.
+async fn market_price(s: &Seeder, history: &str, day: NaiveDate) -> anyhow::Result<Option<f64>> {
+    let (status, body) = s.get(history).await?;
+    if status != 200 || body["source"] != "quotes" {
+        return Ok(None);
+    }
+    let day = day.to_string();
+    Ok(body["points"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|p| p["day"].as_str().is_some_and(|d| d <= day.as_str()))
+        .and_then(|p| p["value"].as_str()?.parse().ok()))
 }
 
 /// Records month-end balances, the last one for today.
