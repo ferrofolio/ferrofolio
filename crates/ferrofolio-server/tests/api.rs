@@ -755,6 +755,128 @@ async fn holdings_savings_plans_and_the_investment_summary() {
 }
 
 #[tokio::test]
+async fn transactions_drive_quantity_and_cost_and_the_histories() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let code = s.invite(&t).await;
+    let bob = s.user("bob", Some(&code)).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "10", "cost_basis": "1000",
+                   "price": "150", "price_as_of": "2026-12-15", "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(holding.status, 201, "{}", holding.body);
+    let hid = holding.body["id"].as_str().unwrap().to_owned();
+    let txs = format!("{base}/holdings/{hid}/transactions");
+
+    // The first transaction takes over the 10 units as an opening buy.
+    let sell = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "sell", "day": "2026-12-16", "quantity": "4", "price": "150", "fees": "1"}),
+        )
+        .await;
+    assert_eq!(sell.status, 201, "{}", sell.body);
+    assert_eq!(sell.body["amount"]["amount"], "600");
+    let div = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "dividend", "day": "2026-12-17", "amount": "5", "taxes": "1.32"}),
+        )
+        .await;
+    assert_eq!(div.status, 201, "{}", div.body);
+    let ledger = s.get(&txs, &t).await.body;
+    assert_eq!(ledger["transactions"].as_array().unwrap().len(), 3, "{ledger}");
+    assert_eq!(ledger["transactions"][2]["source"], "opening");
+    // 600 − 1 fee − 400 average cost.
+    assert_eq!(ledger["realized_gain"]["amount"], "199");
+    assert_eq!(ledger["dividends"]["amount"], "3.68");
+    let h = s.get(&format!("{base}/holdings"), &t).await.body;
+    assert_eq!(h[0]["quantity"], "6");
+    assert_eq!(h[0]["cost_basis"]["amount"], "600");
+
+    // Selling more than held is refused and changes nothing.
+    let too_much = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "sell", "quantity": "7", "price": "150"}),
+        )
+        .await;
+    assert_eq!(too_much.status, 422, "{}", too_much.body);
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t).await.body[0]["quantity"],
+        "6"
+    );
+    // Quantity can no longer be set by hand.
+    let patch = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/holdings/{hid}"),
+            Some(&t),
+            Some(json!({"quantity": "1"})),
+        )
+        .await;
+    assert_eq!(patch.status, 422, "{}", patch.body);
+    // Deleting the opening buy would leave the sell uncovered.
+    let opening = ledger["transactions"][2]["id"].as_str().unwrap();
+    let res = s
+        .send(Method::DELETE, &format!("{txs}/{opening}"), Some(&t), None)
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    let sell_id = sell.body["id"].as_str().unwrap();
+    let res = s
+        .send(Method::DELETE, &format!("{txs}/{sell_id}"), Some(&t), None)
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t).await.body[0]["quantity"],
+        "10"
+    );
+
+    // Without quotes the history is the manual price.
+    let history = s.get(&format!("{base}/holdings/{hid}/history"), &t).await;
+    assert_eq!(history.status, 200, "{}", history.body);
+    assert_eq!(history.body["source"], "manual");
+    assert_eq!(history.body["points"][0]["value"], "150");
+    let account = s.get(&format!("{base}/accounts/{depot}/history"), &t).await;
+    assert_eq!(account.status, 200, "{}", account.body);
+
+    // Others see nothing.
+    assert_eq!(s.get(&txs, &bob).await.status, 404);
+    assert_eq!(
+        s.get(&format!("{base}/holdings/{hid}/history"), &bob)
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
 async fn openapi_lists_every_route_and_the_session_scheme() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
@@ -767,6 +889,9 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         "/api/v1/portfolios/{id}/summary",
         "/api/v1/portfolios/{id}/accounts/{account_id}/holdings",
         "/api/v1/portfolios/{id}/savings-plans/{plan_id}",
+        "/api/v1/portfolios/{id}/holdings/{holding_id}/transactions",
+        "/api/v1/portfolios/{id}/holdings/{holding_id}/history",
+        "/api/v1/portfolios/{id}/accounts/{account_id}/history",
         "/api/v1/admin/invitations",
     ] {
         assert!(doc["paths"][path].is_object(), "missing {path}");

@@ -350,6 +350,17 @@ pub async fn update_holding(
         .transpose()?;
     let quantity = non_negative("quantity", req.quantity)?;
     let cost = non_negative("cost_basis", req.cost_basis)?;
+    if quantity.is_some() || cost.is_some() {
+        let transactions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE holding_id = ?")
+            .bind(holding_id.to_string())
+            .fetch_one(&state.db)
+            .await?;
+        if transactions > 0 {
+            return Err(AppError::invalid(
+                "quantity and cost basis follow from the transactions of this position",
+            ));
+        }
+    }
     let price = non_negative("price", req.price)?;
     let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
     sqlx::query(

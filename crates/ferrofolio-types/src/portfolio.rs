@@ -448,3 +448,115 @@ mod double_option {
         Option::<T>::deserialize(d).map(Some)
     }
 }
+
+/// Where the points of a [`History`] come from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum HistorySource {
+    /// Daily market quotes of the instrument.
+    Quotes,
+    /// The manual price only; there are no quotes.
+    Manual,
+    /// Recorded account balances.
+    Balances,
+    /// The positions of a securities account, valued with their quotes at
+    /// today's quantities.
+    Positions,
+}
+
+/// One day of a value series.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct HistoryPoint {
+    pub day: NaiveDate,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "131.42"))]
+    pub value: Decimal,
+}
+
+/// A daily series, oldest first: the price per unit of a position, or the
+/// value of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct History {
+    pub currency: Currency,
+    pub source: HistorySource,
+    pub points: Vec<HistoryPoint>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TransactionKind {
+    Buy,
+    Sell,
+    Dividend,
+}
+
+/// A buy, sell or dividend of a position. Amounts are in the account's
+/// currency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Transaction {
+    pub id: Uuid,
+    pub holding_id: Uuid,
+    pub kind: TransactionKind,
+    pub day: NaiveDate,
+    /// Units bought or sold; none for dividends.
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "10"))]
+    pub quantity: Option<Decimal>,
+    /// Price per unit.
+    pub price: Option<Money>,
+    /// Gross total: quantity × price, or the dividend before taxes.
+    pub amount: Money,
+    pub fees: Option<Money>,
+    pub taxes: Option<Money>,
+    pub note: Option<String>,
+    /// `manual`, `opening` (taken over from the position) or a plugin.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CreateTransaction {
+    pub kind: TransactionKind,
+    /// Defaults to today.
+    #[serde(default)]
+    pub day: Option<NaiveDate>,
+    /// Required for buy and sell.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "10"))]
+    pub quantity: Option<Decimal>,
+    /// Per unit; for buy and sell either this or `amount`.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "131.40"))]
+    pub price: Option<Decimal>,
+    /// Gross total; required for dividends.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "1314.00"))]
+    pub amount: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "1.00"))]
+    pub fees: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "0"))]
+    pub taxes: Option<Decimal>,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// The transactions of a position with what follows from them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct TransactionLedger {
+    /// Newest first.
+    pub transactions: Vec<Transaction>,
+    /// Gains of sells over their average cost, after fees and taxes.
+    pub realized_gain: Money,
+    /// Dividends after taxes.
+    pub dividends: Money,
+    pub fees: Money,
+    pub taxes: Money,
+}
