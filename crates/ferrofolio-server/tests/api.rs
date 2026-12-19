@@ -867,6 +867,19 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
     assert_eq!(history.body["points"][0]["value"], "150");
     let account = s.get(&format!("{base}/accounts/{depot}/history"), &t).await;
     assert_eq!(account.status, 200, "{}", account.body);
+    let net_worth = s.get(&format!("{base}/history"), &t).await;
+    assert_eq!(net_worth.status, 200, "{}", net_worth.body);
+    assert_eq!(net_worth.body["source"], "net_worth");
+    // 10 units at the manual 150, bought for 1000.
+    let last = net_worth.body["points"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["value"], "1500", "{last}");
+    assert_eq!(last["invested"], "1000", "{last}");
+    assert_eq!(s.get(&format!("{base}/history"), &bob).await.status, 404);
 
     // Others see nothing.
     assert_eq!(s.get(&txs, &bob).await.status, 404);
@@ -894,6 +907,7 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         "/api/v1/portfolios/{id}/holdings/{holding_id}/transactions",
         "/api/v1/portfolios/{id}/holdings/{holding_id}/history",
         "/api/v1/portfolios/{id}/accounts/{account_id}/history",
+        "/api/v1/portfolios/{id}/history",
         "/api/v1/admin/invitations",
     ] {
         assert!(doc["paths"][path].is_object(), "missing {path}");

@@ -3,8 +3,8 @@
 //! and Konten pages, which the cards here link to.
 
 use ferrofolio_types::portfolio::{
-    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, Holding, Portfolio, RecordBalance,
-    Reserve, SavingsPlan, Summary,
+    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, History, Holding, Portfolio,
+    RecordBalance, Reserve, SavingsPlan, Summary,
 };
 use ferrofolio_types::{AccountKind, Allocation, Money, ReserveKind};
 use leptos::prelude::*;
@@ -13,7 +13,9 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
+use super::chart::Point;
 use super::depot::error_view;
+use super::detail::ValueCard;
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
@@ -104,6 +106,9 @@ pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
 pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
     let data = LocalResource::new(move || load(pid));
+    let history = LocalResource::new(move || async move {
+        api::get::<History>(&format!("/api/v1/portfolios/{pid}/history")).await
+    });
 
     view! {
         <div class="flex flex-wrap items-end justify-between gap-2">
@@ -120,6 +125,28 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
                 <Kpis summary=d.summary.clone() plans=d.plans.clone() />
+                {
+                    let headline = totals(&d.summary.net_worth);
+                    move || history.get().and_then(Result::ok).map(|h| {
+                        let points: Vec<Point> = h
+                            .points
+                            .iter()
+                            .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
+                            .collect();
+                        let unit = money(&Money::new(Decimal::ZERO, h.currency)).trim_start_matches("0,00 ").to_owned();
+                        view! {
+                            <ValueCard
+                                title="Vermögensverlauf"
+                                headline=headline.clone()
+                                series=Signal::derive(move || points.clone())
+                                unit
+                                note="Alle Konten und Depots zusammen. Grün liegt über, rot unter dem eingesetzten Geld (Cash plus Einstand der Positionen).".to_owned()
+                                change_label=" Gewinn im Zeitraum (ohne Einzahlungen)"
+                                gain_change=true
+                            />
+                        }
+                    })
+                }
                 <div class="grid gap-6 lg:grid-cols-5">
                     <div class="grid content-start gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />

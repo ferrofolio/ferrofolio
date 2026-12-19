@@ -460,9 +460,11 @@ pub enum HistorySource {
     Manual,
     /// Recorded account balances.
     Balances,
-    /// The positions of a securities account, valued with their quotes at
-    /// today's quantities.
+    /// The positions of a securities account, valued with their quotes and
+    /// the quantities held on each day.
     Positions,
+    /// All accounts of a portfolio together.
+    NetWorth,
 }
 
 /// One day of a value series.
@@ -473,6 +475,15 @@ pub struct HistoryPoint {
     #[serde(with = "rust_decimal::serde::str")]
     #[cfg_attr(feature = "openapi", schema(value_type = String, example = "131.42"))]
     pub value: Decimal,
+    /// Purchase cost of what was held that day, where known (securities
+    /// accounts); value above it is a gain.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "rust_decimal::serde::str_option"
+    )]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "120.00"))]
+    pub invested: Option<Decimal>,
 }
 
 /// A daily series, oldest first: the price per unit of a position, or the

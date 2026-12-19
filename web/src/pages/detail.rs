@@ -12,7 +12,7 @@ use leptos::task::spawn_local;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
-use super::chart::{LineChart, Range, RangePicker, in_range};
+use super::chart::{LineChart, Point, Range, RangePicker, in_range};
 use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, key};
 use super::depot::error_view;
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
@@ -55,20 +55,24 @@ fn DetailHeader(
 /// Big number with its change over the chosen range, the range picker and
 /// the chart.
 #[component]
-fn ValueCard(
+pub fn ValueCard(
     #[prop(into)] title: String,
     /// Current value, shown big.
     #[prop(into)]
     headline: String,
-    series: Signal<Vec<(ferrofolio_types::NaiveDate, Decimal)>>,
+    series: Signal<Vec<Point>>,
     #[prop(into)] unit: String,
     #[prop(optional)] note: Option<String>,
     #[prop(optional)] toggle: Option<AnyView>,
     /// The series the change over the range is computed from, if not the
     /// one shown (for a position: the price, so buys don't count as gains).
     #[prop(optional)]
-    change_of: Option<Signal<Vec<(ferrofolio_types::NaiveDate, Decimal)>>>,
+    change_of: Option<Signal<Vec<Point>>>,
     #[prop(optional, into)] change_label: Option<String>,
+    /// Show the change of the gain (value minus baseline) instead, so money
+    /// paid in does not count.
+    #[prop(optional)]
+    gain_change: bool,
 ) -> impl IntoView {
     let range = RwSignal::new(Range::Year);
     let unit_chart = unit.clone();
@@ -79,7 +83,12 @@ fn ValueCard(
             Some(c) => in_range(&c.get(), range.get()),
             None => shown.get(),
         };
-        let (first, last) = (pts.first()?.1, pts.last()?.1);
+        let (first, last) = if gain_change {
+            let (a, b) = (pts.first()?, pts.last()?);
+            (a.1 - a.2, b.1 - b.2)
+        } else {
+            (pts.first()?.1, pts.last()?.1)
+        };
         let diff = last - first;
         let pct = percent(diff, first).unwrap_or_default();
         let class = if diff.is_sign_negative() && !diff.is_zero() {
@@ -88,7 +97,9 @@ fn ValueCard(
             "text-emerald-600 dark:text-emerald-400"
         };
         let sign = if diff.is_sign_negative() { "" } else { "+" };
-        let text = if change_of.is_some() {
+        let text = if gain_change {
+            format!("{sign}{} {unit}", amount(diff))
+        } else if change_of.is_some() {
             pct
         } else {
             format!("{sign}{} {unit} ({pct})", amount(diff))
@@ -202,45 +213,59 @@ pub fn HoldingDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     }
 }
 
-/// Units held on each day of `prices`: from the transactions if there are
-/// any, else the current quantity.
-fn value_series(
+/// Value and price series of a position, each with what it is measured
+/// against: the purchase cost of what was held that day, and the average
+/// purchase price. Quantity and cost follow the transactions if there are
+/// any, else today's.
+fn position_series(
     prices: &[(ferrofolio_types::NaiveDate, Decimal)],
     transactions: &[Transaction],
-    current: Decimal,
-) -> Vec<(ferrofolio_types::NaiveDate, Decimal)> {
-    let mut moves: Vec<_> = transactions
+    quantity: Decimal,
+    cost: Decimal,
+) -> (Vec<Point>, Vec<Point>) {
+    let mut trades: Vec<&Transaction> = transactions
         .iter()
-        .filter_map(|t| {
-            let q = t.quantity?;
-            match t.kind {
-                TransactionKind::Buy => Some((t.day, q)),
-                TransactionKind::Sell => Some((t.day, -q)),
-                TransactionKind::Dividend => None,
-            }
-        })
+        .filter(|t| t.kind != TransactionKind::Dividend && t.quantity.is_some())
         .collect();
-    moves.sort_by_key(|m| m.0);
-    if moves.is_empty() {
+    trades.sort_by_key(|t| t.day);
+    let avg = |c: Decimal, q: Decimal| if q.is_zero() { None } else { Some(c / q) };
+    if trades.is_empty() {
+        let avg_price = avg(cost, quantity);
         return prices
             .iter()
-            .map(|(d, p)| (*d, (p * current).round_dp(2)))
-            .collect();
+            .map(|(d, p)| {
+                (
+                    (*d, (p * quantity).round_dp(2), cost),
+                    (*d, *p, avg_price.unwrap_or(*p)),
+                )
+            })
+            .unzip();
     }
-    let first = moves[0].0;
-    let mut held = Decimal::ZERO;
-    let mut i = 0;
+    let first = trades[0].day;
+    let (mut held, mut invested, mut i) = (Decimal::ZERO, Decimal::ZERO, 0);
     prices
         .iter()
         .filter(|(d, _)| *d >= first)
         .map(|(d, p)| {
-            while i < moves.len() && moves[i].0 <= *d {
-                held += moves[i].1;
+            while i < trades.len() && trades[i].day <= *d {
+                let t = trades[i];
+                let q = t.quantity.unwrap_or_default();
+                let fees = t.fees.map_or(Decimal::ZERO, |f| f.amount);
+                if t.kind == TransactionKind::Buy {
+                    held += q;
+                    invested += t.amount.amount + fees;
+                } else {
+                    invested -= avg(invested, held).unwrap_or_default() * q;
+                    held -= q;
+                }
                 i += 1;
             }
-            (*d, (p * held).round_dp(2))
+            (
+                (*d, (p * held).round_dp(2), invested.round_dp(2)),
+                (*d, *p, avg(invested, held).unwrap_or(*p)),
+            )
         })
-        .collect()
+        .unzip()
 }
 
 #[component]
@@ -256,8 +281,13 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
     let unit = crate::format::money(&Money::new(Decimal::ZERO, history.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
-    let prices: Vec<_> = history.points.iter().map(|p| (p.day, p.value)).collect();
-    let values = value_series(&prices, &ledger.transactions, h.quantity);
+    let raw: Vec<_> = history.points.iter().map(|p| (p.day, p.value)).collect();
+    let (values, prices) = position_series(
+        &raw,
+        &ledger.transactions,
+        h.quantity,
+        h.cost_basis.map_or(Decimal::ZERO, |c| c.amount),
+    );
     let measure = RwSignal::new(Measure::Value);
     let price_series = Signal::derive({
         let prices = prices.clone();
@@ -706,7 +736,11 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
-    let series: Vec<_> = history.points.iter().map(|p| (p.day, p.value)).collect();
+    let series: Vec<Point> = history
+        .points
+        .iter()
+        .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
+        .collect();
     let series = Signal::derive(move || series.clone());
     let note = match history.source {
         HistorySource::Positions => {

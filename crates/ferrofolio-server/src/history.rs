@@ -31,6 +31,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(holding_history))
         .routes(routes!(account_history))
+        .routes(routes!(portfolio_history))
 }
 
 fn bad_data(what: &str, e: impl std::fmt::Display) -> AppError {
@@ -114,7 +115,11 @@ async fn price_series(
     }
     Ok(by_day
         .into_iter()
-        .map(|(day, (_, value))| HistoryPoint { day, value })
+        .map(|(day, (_, value))| HistoryPoint {
+            day,
+            value,
+            invested: None,
+        })
         .collect())
 }
 
@@ -164,7 +169,11 @@ pub async fn holding_history(
         }));
     }
     let points = match (holding.price, holding.price_as_of) {
-        (Some(p), Some(day)) => vec![HistoryPoint { day, value: p.amount }],
+        (Some(p), Some(day)) => vec![HistoryPoint {
+            day,
+            value: p.amount,
+            invested: None,
+        }],
         _ => Vec::new(),
     };
     Ok(Json(History {
@@ -210,21 +219,29 @@ pub async fn account_history(
     let (kind, currency) = row.ok_or(AppError::NotFound("account"))?;
     let kind: AccountKind = from_db(&kind)?;
     let currency: Currency = currency.parse().map_err(|e| bad_data("currency", e))?;
+    Ok(Json(account_series(&state.db, account_id, kind, currency).await?))
+}
 
+/// The value history of one account; see [`account_history`].
+async fn account_series(
+    db: &SqlitePool,
+    account_id: Uuid,
+    kind: AccountKind,
+    currency: Currency,
+) -> ApiResult<History> {
     if kind == AccountKind::Brokerage {
-        let positions: Vec<(String, Option<String>)> =
-            sqlx::query_as("SELECT quantity, instrument_id FROM holdings WHERE account_id = ?")
-                .bind(account_id.to_string())
-                .fetch_all(&state.db)
-                .await?;
-        if !positions.is_empty() {
-            let points = positions_value(&state.db, account_id, currency).await?;
+        let positions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM holdings WHERE account_id = ?")
+            .bind(account_id.to_string())
+            .fetch_one(db)
+            .await?;
+        if positions > 0 {
+            let points = positions_value(db, account_id, currency).await?;
             if !points.is_empty() {
-                return Ok(Json(History {
+                return Ok(History {
                     currency,
                     source: HistorySource::Positions,
                     points,
-                }));
+                });
             }
         }
     }
@@ -232,7 +249,7 @@ pub async fn account_history(
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT as_of, amount FROM balances WHERE account_id = ? ORDER BY as_of")
             .bind(account_id.to_string())
-            .fetch_all(&state.db)
+            .fetch_all(db)
             .await?;
     let points = rows
         .iter()
@@ -240,51 +257,160 @@ pub async fn account_history(
             Ok(HistoryPoint {
                 day: day(d)?,
                 value: dec(a)?,
+                invested: None,
             })
         })
         .collect::<ApiResult<_>>()?;
-    Ok(Json(History {
+    Ok(History {
         currency,
         source: HistorySource::Balances,
+        points,
+    })
+}
+
+/// Net worth of a portfolio, day by day: every account that is not
+/// archived, in the portfolio's base currency. Each account counts with its
+/// last known value; before its first one with nothing. `invested` is the
+/// cash plus the purchase cost of the positions, so the net worth above it
+/// is a gain.
+#[utoipa::path(
+    get,
+    path = "/api/v1/portfolios/{id}/history",
+    tag = "accounts",
+    params(("id" = Uuid, Path, description = "Portfolio id")),
+    responses((status = 200, description = "Net worth history in the base currency", body = History)),
+    security(("session" = []))
+)]
+pub async fn portfolio_history(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<History>> {
+    authorize(&state.db, id, &user, Action::Read).await?;
+    let base = crate::portfolios::base_currency(&state.db, id).await?;
+    let accounts: Vec<(String, String, String)> =
+        sqlx::query_as("SELECT id, kind, currency FROM accounts WHERE portfolio_id = ? AND archived = 0")
+            .bind(id.to_string())
+            .fetch_all(&state.db)
+            .await?;
+    let rates = Rates::load(&state.db).await?;
+    let mut all = Vec::new();
+    for (account, kind, currency) in accounts {
+        let account = Uuid::parse_str(&account).map_err(|e| bad_data("id", e))?;
+        let currency: Currency = currency.parse().map_err(|e| bad_data("currency", e))?;
+        let history = account_series(&state.db, account, from_db(&kind)?, currency).await?;
+        all.push(history);
+    }
+    let days: std::collections::BTreeSet<NaiveDate> =
+        all.iter().flat_map(|h| h.points.iter().map(|p| p.day)).collect();
+    let mut cursors = vec![None::<usize>; all.len()];
+    let mut points = Vec::with_capacity(days.len());
+    for d in days {
+        let (mut value, mut invested) = (Decimal::ZERO, Decimal::ZERO);
+        for (i, h) in all.iter().enumerate() {
+            while cursors[i].map_or(0, |c| c + 1) < h.points.len()
+                && h.points[cursors[i].map_or(0, |c| c + 1)].day <= d
+            {
+                cursors[i] = Some(cursors[i].map_or(0, |c| c + 1));
+            }
+            let Some(p) = cursors[i].map(|c| &h.points[c]) else {
+                continue;
+            };
+            let from = h.currency.as_str();
+            let convert = |v: Decimal| rates.convert(v, from, base.as_str(), d).unwrap_or(v);
+            value += convert(p.value);
+            invested += convert(p.invested.unwrap_or(p.value));
+        }
+        points.push(HistoryPoint {
+            day: d,
+            value: value.round_dp(2).normalize(),
+            invested: Some(invested.round_dp(2).normalize()),
+        });
+    }
+    Ok(Json(History {
+        currency: base,
+        source: HistorySource::NetWorth,
         points,
     }))
 }
 
-/// Sum of quantity × price over the positions of a securities account.
+/// id, quantity, instrument, manual price, cost basis.
+type PositionRow = (String, String, Option<String>, Option<String>, Option<String>);
+
+/// Sum of quantity × price over the positions of a securities account,
+/// and what was invested in them.
 ///
 /// From the first day any position has a quote; a position without a
 /// quote on a day counts with its last known price, and before its first
-/// quote with its first one.
+/// quote with its first one. A position with transactions counts with the
+/// quantity and cost it had that day, one without with today's.
 async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> ApiResult<Vec<HistoryPoint>> {
-    let positions: Vec<(String, Option<String>, Option<String>)> =
-        sqlx::query_as("SELECT quantity, instrument_id, price FROM holdings WHERE account_id = ?")
-            .bind(account.to_string())
-            .fetch_all(db)
-            .await?;
+    let positions: Vec<PositionRow> = sqlx::query_as(
+        "SELECT id, quantity, instrument_id, price, cost_basis FROM holdings WHERE account_id = ?",
+    )
+    .bind(account.to_string())
+    .fetch_all(db)
+    .await?;
     let rates = Rates::load(db).await?;
+    struct Series {
+        quantity: Decimal,
+        cost: Decimal,
+        changes: Vec<(NaiveDate, Decimal)>,
+        costs: Vec<(NaiveDate, Decimal)>,
+        points: Vec<HistoryPoint>,
+        fallback: Option<Decimal>,
+    }
     let mut series = Vec::new();
-    for (quantity, instrument, manual) in positions {
-        let quantity = dec(&quantity)?;
-        let points = match &instrument {
-            Some(i) => price_series(db, &rates, i, currency).await?,
-            None => Vec::new(),
-        };
-        let fallback = manual.as_deref().map(dec).transpose()?;
-        series.push((quantity, points, fallback));
+    for (id, quantity, instrument, manual, cost) in positions {
+        series.push(Series {
+            quantity: dec(&quantity)?,
+            cost: cost.as_deref().map(dec).transpose()?.unwrap_or_default(),
+            changes: crate::transactions::quantity_changes(db, &id).await?,
+            costs: cost_steps(db, &id, currency).await?,
+            points: match &instrument {
+                Some(i) => price_series(db, &rates, i, currency).await?,
+                None => Vec::new(),
+            },
+            fallback: manual.as_deref().map(dec).transpose()?,
+        });
     }
     let days: std::collections::BTreeSet<NaiveDate> = series
         .iter()
-        .flat_map(|(_, p, _)| p.iter().map(|p| p.day))
+        .flat_map(|s| {
+            // Trade days too, so positions without quotes still show up.
+            s.points
+                .iter()
+                .map(|p| p.day)
+                .chain(s.changes.iter().map(|c| c.0))
+        })
         .collect();
     let mut cursors = vec![0usize; series.len()];
     let mut out = Vec::with_capacity(days.len());
     for d in days {
         let mut total = Decimal::ZERO;
-        for (i, (quantity, points, fallback)) in series.iter().enumerate() {
-            while cursors[i] + 1 < points.len() && points[cursors[i] + 1].day <= d {
+        let mut invested = Decimal::ZERO;
+        for (i, s) in series.iter().enumerate() {
+            while cursors[i] + 1 < s.points.len() && s.points[cursors[i] + 1].day <= d {
                 cursors[i] += 1;
             }
-            let price = points.get(cursors[i]).map(|p| p.value).or(*fallback);
+            let (quantity, cost) = if s.changes.is_empty() {
+                (s.quantity, s.cost)
+            } else {
+                (
+                    s.changes
+                        .iter()
+                        .filter(|(day, _)| *day <= d)
+                        .map(|(_, q)| *q)
+                        .sum(),
+                    s.costs
+                        .iter()
+                        .rev()
+                        .find(|(day, _)| *day <= d)
+                        .map_or(Decimal::ZERO, |(_, c)| *c),
+                )
+            };
+            invested += cost;
+            let price = s.points.get(cursors[i]).map(|p| p.value).or(s.fallback);
             if let Some(price) = price {
                 total += quantity * price;
             }
@@ -292,7 +418,26 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
         out.push(HistoryPoint {
             day: d,
             value: total.round_dp(2).normalize(),
+            invested: Some(invested.round_dp(2).normalize()),
         });
     }
     Ok(out)
+}
+
+/// Cost basis of a position after each of its transactions, by day.
+async fn cost_steps(
+    db: &SqlitePool,
+    holding: &str,
+    currency: Currency,
+) -> ApiResult<Vec<(NaiveDate, Decimal)>> {
+    let Ok(id) = Uuid::parse_str(holding) else {
+        return Ok(Vec::new());
+    };
+    let list = crate::transactions::load(db, id, currency).await?;
+    Ok((0..list.len())
+        .filter_map(|i| {
+            let t = crate::transactions::totals(&list[..=i]).ok()?;
+            Some((list[i].day, t.cost))
+        })
+        .collect())
 }

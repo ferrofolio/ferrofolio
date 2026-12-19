@@ -111,7 +111,14 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
     let portfolios = record("/api/v1/portfolios".into()).await?;
     for p in portfolios.as_array().into_iter().flatten() {
         let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap_or_default());
-        for sub in ["", "/members", "/summary", "/reserves", "/savings-plans"] {
+        for sub in [
+            "",
+            "/members",
+            "/summary",
+            "/reserves",
+            "/savings-plans",
+            "/history",
+        ] {
             record(format!("{base}{sub}")).await?;
         }
         let holdings = record(format!("{base}/holdings")).await?;
@@ -286,7 +293,10 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &base,
         &giro,
         today,
-        &["2840.12", "3120.55", "2655.80", "3410.27", "2980.64", "3245.18"],
+        &[
+            "2610.40", "2955.10", "3020.75", "2730.20", "3180.90", "2890.33", "3050.12", "2840.12",
+            "3120.55", "2655.80", "3410.27", "2980.64", "3245.18",
+        ],
     )
     .await?;
     let tagesgeld = s
@@ -300,7 +310,10 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &base,
         &tagesgeld,
         today,
-        &["16200", "16750", "17280", "17820", "18240", "18615.42"],
+        &[
+            "13100", "13550", "13980", "14420", "14900", "15350", "15780", "16200", "16750", "17280",
+            "17820", "18240", "18615.42",
+        ],
     )
     .await?;
     let festgeld = s
@@ -309,14 +322,7 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
             json!({ "name": "Festgeld 12 Monate", "kind": "fixed_term", "institution": "Demo Direktbank" }),
         )
         .await?;
-    balances(
-        &s,
-        &base,
-        &festgeld,
-        today,
-        &["10000", "10000", "10000", "10000", "10000", "10000"],
-    )
-    .await?;
+    balances(&s, &base, &festgeld, today, &["10000"; 13]).await?;
     let karte = s
         .id(
             &accounts,
@@ -328,13 +334,16 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &base,
         &karte,
         today,
-        &["-312.40", "-528.10", "-205.99", "-640.00", "-389.75", "-420.37"],
+        &[
+            "-280.15", "-455.60", "-198.30", "-512.45", "-366.20", "-301.80", "-430.55", "-312.40",
+            "-528.10", "-205.99", "-640.00", "-389.75", "-420.37",
+        ],
     )
     .await?;
     let bargeld = s
         .id(&accounts, json!({ "name": "Bargeld", "kind": "cash" }))
         .await?;
-    balances(&s, &base, &bargeld, today, &["180"]).await?;
+    balances(&s, &base, &bargeld, today, &["150", "210", "180"]).await?;
     let depot = s
         .id(
             &accounts,
@@ -612,9 +621,15 @@ mod tests {
         // 6 accounts, each with itself and its balances.
         let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();
         assert_eq!(balances, 6);
-        // And the detail pages: 6 account and 5 position histories.
+        // And the charts: net worth, 6 account and 5 position histories.
         let histories = responses.keys().filter(|k| k.ends_with("/history")).count();
-        assert_eq!(histories, 11);
+        assert_eq!(histories, 12);
+        let net_worth = &responses[&format!("GET /api/v1/portfolios/{pid}/history")]["body"];
+        // Balances and trades over a year; quotes add days when there are any.
+        let points = net_worth["points"].as_array().unwrap();
+        assert!(points.len() >= 12, "{net_worth}");
+        let last = points.last().unwrap();
+        assert_ne!(last["value"], last["invested"], "the depot has gains");
         let apple = holdings
             .as_array()
             .unwrap()

@@ -39,15 +39,19 @@ impl Range {
     }
 }
 
+/// Day, value and the value it is measured against (e.g. the purchase
+/// cost): above it the line is green, below it red.
+pub type Point = (NaiveDate, Decimal, Decimal);
+
 /// The points of `points` inside `range`, counted back from the last one.
-pub fn in_range(points: &[(NaiveDate, Decimal)], range: Range) -> Vec<(NaiveDate, Decimal)> {
+pub fn in_range(points: &[Point], range: Range) -> Vec<Point> {
     let Some(last) = points.last().map(|p| p.0) else {
         return Vec::new();
     };
     let start = range.start(last);
     points
         .iter()
-        .filter(|(d, _)| start.is_none_or(|s| *d >= s))
+        .filter(|(d, _, _)| start.is_none_or(|s| *d >= s))
         .copied()
         .collect()
 }
@@ -78,18 +82,50 @@ pub fn RangePicker(range: RwSignal<Range>) -> impl IntoView {
 
 const W: f64 = 800.0;
 const H: f64 = 220.0;
+const GAIN: &str = "oklch(0.596 0.145 163.225)";
+const LOSS: &str = "oklch(0.577 0.245 27.325)";
+
+/// Consecutive stretches of the line on one side of the baseline, split
+/// where the line crosses it: (gain?, points).
+fn runs(xy: &[(f64, f64)], diffs: &[f64]) -> Vec<(bool, Vec<(f64, f64)>)> {
+    let mut out: Vec<(bool, Vec<(f64, f64)>)> = Vec::new();
+    for (i, (p, d)) in xy.iter().zip(diffs).enumerate() {
+        let gain = *d >= 0.0;
+        match out.last_mut() {
+            Some((g, run)) if *g == gain => run.push(*p),
+            Some((_, run)) => {
+                // Where the difference reaches zero between i-1 and i.
+                let (prev, dp) = (xy[i - 1], diffs[i - 1]);
+                let t = if dp == *d { 0.0 } else { dp / (dp - d) };
+                let cross = (prev.0 + t * (p.0 - prev.0), prev.1 + t * (p.1 - prev.1));
+                run.push(cross);
+                out.push((gain, vec![cross, *p]));
+            }
+            None => out.push((gain, vec![*p])),
+        }
+    }
+    out
+}
+
+fn line_path(pts: &[(f64, f64)]) -> String {
+    pts.iter()
+        .enumerate()
+        .map(|(i, (x, y))| format!("{}{x:.1},{y:.1}", if i == 0 { "M" } else { "L" }))
+        .collect()
+}
 
 /// Line chart of `points` (oldest first). `unit` follows each value in the
 /// tooltip, e.g. "€".
 #[component]
-pub fn LineChart(
-    #[prop(into)] points: Signal<Vec<(NaiveDate, Decimal)>>,
-    #[prop(into)] unit: String,
-) -> impl IntoView {
+pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: String) -> impl IntoView {
     let hover = RwSignal::new(None::<usize>);
     let geometry = Memo::new(move |_| {
         let pts = points.get();
-        let values: Vec<f64> = pts.iter().map(|(_, v)| v.to_f64().unwrap_or(0.0)).collect();
+        let values: Vec<f64> = pts.iter().map(|(_, v, _)| v.to_f64().unwrap_or(0.0)).collect();
+        let diffs: Vec<f64> = pts
+            .iter()
+            .map(|(_, v, b)| (v - b).to_f64().unwrap_or(0.0))
+            .collect();
         let (min, max) = values
             .iter()
             .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
@@ -109,20 +145,25 @@ pub fn LineChart(
                 (x, y)
             })
             .collect();
-        (xy, min, max)
+        let runs = runs(&xy, &diffs);
+        (xy, min, max, runs)
     });
-    let line = move || {
-        geometry.with(|(xy, _, _)| {
-            xy.iter()
-                .enumerate()
-                .map(|(i, (x, y))| format!("{}{x:.1},{y:.1}", if i == 0 { "M" } else { "L" }))
-                .collect::<String>()
-        })
-    };
-    let area = move || {
-        geometry.with(|(xy, _, _)| match (xy.first(), xy.last()) {
-            (Some(first), Some(last)) => format!("{} L{:.1},{H} L{:.1},{H} Z", line(), last.0, first.0),
-            _ => String::new(),
+    let segments = move || {
+        geometry.with(|(_, _, _, runs)| {
+            runs.iter()
+                .map(|(gain, pts)| {
+                    let line = line_path(pts);
+                    let area = match (pts.first(), pts.last()) {
+                        (Some(a), Some(b)) => format!("{line} L{:.1},{H} L{:.1},{H} Z", b.0, a.0),
+                        _ => String::new(),
+                    };
+                    let (color, fill) = if *gain { (GAIN, "url(#ff-gain)") } else { (LOSS, "url(#ff-loss)") };
+                    view! {
+                        <path d=area fill=fill />
+                        <path d=line fill="none" stroke=color stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
+                    }
+                })
+                .collect_view()
         })
     };
     let on_move = move |ev: leptos::ev::PointerEvent| {
@@ -146,8 +187,17 @@ pub fn LineChart(
     let fmt2 = fmt;
     let tooltip = move || {
         let i = hover.get()?;
-        let (d, v) = points.with(|p| p.get(i).copied())?;
-        let (x, y) = geometry.with(|(xy, _, _)| xy.get(i).copied())?;
+        let (d, v, base) = points.with(|p| p.get(i).copied())?;
+        let gain = (!base.is_zero()).then(|| {
+            let g = v - base;
+            let (sign, class) = if g.is_sign_negative() && !g.is_zero() {
+                ("", "text-red-600 dark:text-red-400")
+            } else {
+                ("+", "text-emerald-600 dark:text-emerald-400")
+            };
+            view! { <div class=format!("tabular-nums {class}")>{format!("{sign}{}", fmt(g))}</div> }
+        });
+        let (x, y) = geometry.with(|(xy, _, _, _)| xy.get(i).copied())?;
         let left = x / W * 100.0;
         Some(view! {
             <div class="pointer-events-none absolute inset-y-0 w-px bg-foreground/30" style=format!("left: {left:.2}%")></div>
@@ -161,6 +211,7 @@ pub fn LineChart(
             >
                 <div class="text-muted-foreground">{d.format("%d.%m.%Y").to_string()}</div>
                 <div class="font-medium tabular-nums">{fmt(v)}</div>
+                {gain}
             </div>
         })
     };
@@ -175,7 +226,7 @@ pub fn LineChart(
         })
     };
     let extremes = move || {
-        geometry.with(|(_, min, max)| {
+        geometry.with(|(_, min, max, _)| {
             (
                 fmt2(Decimal::from_f64(*max).unwrap_or_default()),
                 fmt2(Decimal::from_f64(*min).unwrap_or_default()),
@@ -201,14 +252,17 @@ pub fn LineChart(
                 >
                     <svg viewBox=format!("0 0 {W} {H}") preserveAspectRatio="none" class="absolute inset-0 size-full overflow-visible" aria-hidden="true">
                         <defs>
-                            <linearGradient id="ff-area" x1="0" x2="0" y1="0" y2="1">
-                                <stop offset="0%" stop-color="var(--chart-1)" stop-opacity="0.22" />
-                                <stop offset="100%" stop-color="var(--chart-1)" stop-opacity="0" />
+                            <linearGradient id="ff-gain" x1="0" x2="0" y1="0" y2="1">
+                                <stop offset="0%" stop-color=GAIN stop-opacity="0.2" />
+                                <stop offset="100%" stop-color=GAIN stop-opacity="0" />
+                            </linearGradient>
+                            <linearGradient id="ff-loss" x1="0" x2="0" y1="0" y2="1">
+                                <stop offset="0%" stop-color=LOSS stop-opacity="0.2" />
+                                <stop offset="100%" stop-color=LOSS stop-opacity="0" />
                             </linearGradient>
                         </defs>
                         <line x1="0" x2=W y1=H y2=H stroke="var(--border)" stroke-width="1" vector-effect="non-scaling-stroke" />
-                        <path d=area fill="url(#ff-area)" />
-                        <path d=line fill="none" stroke="var(--chart-1)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
+                        {segments}
                     </svg>
                     {tooltip}
                 </div>
