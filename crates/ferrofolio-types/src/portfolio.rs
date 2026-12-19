@@ -182,8 +182,8 @@ pub struct UpdateReserve {
     pub name: Option<String>,
     #[serde(default)]
     pub kind: Option<ReserveKind>,
-    /// `null` removes the target.
-    #[serde(default, with = "double_option")]
+    /// `null` removes the target; leaving it out keeps it.
+    #[serde(default, with = "double_option", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "openapi", schema(value_type = Option<Money>))]
     pub target: Option<Option<Money>>,
 }
