@@ -559,9 +559,16 @@ enum Panel {
 }
 
 #[component]
-pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView {
-    let amount = RwSignal::new(String::new());
-    let date = RwSignal::new(String::new());
+pub fn BalanceForm(
+    pid: Uuid,
+    account: Account,
+    done: Callback<()>,
+    /// Amount and date kept by the caller, e.g. across a page reload.
+    #[prop(optional)]
+    draft: Option<(RwSignal<String>, RwSignal<String>)>,
+) -> impl IntoView {
+    let (amount, date) =
+        draft.unwrap_or_else(|| (RwSignal::new(String::new()), RwSignal::new(String::new())));
     let error = RwSignal::new(None::<String>);
     let aid = account.id;
     let submit = move |ev: leptos::ev::SubmitEvent| {
