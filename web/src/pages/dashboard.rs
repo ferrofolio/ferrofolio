@@ -561,18 +561,37 @@ enum Panel {
 }
 
 #[component]
-pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView {
-    let amount = RwSignal::new(String::new());
-    let date = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+pub fn BalanceForm(
+    pid: Uuid,
+    account: Account,
+    done: Callback<()>,
+    /// Amount and date kept by the caller, e.g. across a page reload.
+    #[prop(optional)]
+    draft: Option<(RwSignal<String>, RwSignal<String>)>,
+    /// A save under way, kept by the caller so a reopened form cannot send
+    /// a second one before the first has landed.
+    #[prop(optional)]
+    pending: Option<RwSignal<bool>>,
+    /// The save error, kept by the caller so it survives a remount.
+    #[prop(optional)]
+    error: Option<RwSignal<Option<String>>>,
+) -> impl IntoView {
+    let (amount, date) =
+        draft.unwrap_or_else(|| (RwSignal::new(String::new()), RwSignal::new(String::new())));
+    let pending = pending.unwrap_or_else(|| RwSignal::new(false));
+    let error = error.unwrap_or_else(|| RwSignal::new(None::<String>));
     let aid = account.id;
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Some(value) = parse_amount(&amount.get_untracked()) else {
             error.set(Some("Bitte einen Betrag eingeben, z. B. 1.234,56".into()));
             return;
         };
         let as_of = chrono_date(&date.get_untracked());
+        pending.set(true);
         spawn_local(async move {
             let res = api::post::<_, Balance>(
                 &format!("/api/v1/portfolios/{pid}/accounts/{aid}/balances"),
@@ -581,9 +600,13 @@ pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl Into
             .await;
             match res {
                 Ok(_) => {
+                    let _ = pending.try_set(false);
                     let _ = done.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                    let _ = pending.try_set(false);
+                }
             }
         });
     };
@@ -595,7 +618,7 @@ pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl Into
             <Field label="Datum (leer = heute)" r#for=format!("date-{aid}")>
                 <Input id=format!("date-{aid}") kind="date" value=date />
             </Field>
-            <Button submit=true>"Speichern"</Button>
+            <Button submit=true disabled=pending>"Speichern"</Button>
             <div class="sm:col-span-3"><ErrorAlert message=error.into() /></div>
         </form>
     }

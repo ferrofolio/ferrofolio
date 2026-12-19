@@ -229,6 +229,71 @@ pub fn instance_done(
     })
 }
 
+/// An inline form on a detail page, kept at page level. Saving reloads the
+/// page data, which rebuilds the views below the page; state kept there
+/// would be lost, so whether the form is open, which opening it is, a save
+/// under way and the draft itself live here instead.
+#[derive(Clone, Copy)]
+pub struct InlineForm {
+    pub open: RwSignal<bool>,
+    opened: RwSignal<u32>,
+    pub pending: RwSignal<bool>,
+    pub error: RwSignal<Option<String>>,
+    fields: [RwSignal<String>; 8],
+    owner: StoredValue<Option<Owner>, LocalStorage>,
+}
+
+impl InlineForm {
+    pub fn new() -> Self {
+        Self {
+            open: RwSignal::new(false),
+            opened: RwSignal::new(0),
+            pending: RwSignal::new(false),
+            error: RwSignal::new(None),
+            fields: std::array::from_fn(|_| RwSignal::new(String::new())),
+            owner: StoredValue::new_local(Owner::current()),
+        }
+    }
+
+    /// Opens a fresh form, or closes the open one.
+    pub fn toggle(self) {
+        if !self.open.get_untracked() {
+            self.opened.update(|g| *g = g.wrapping_add(1));
+            for f in self.fields {
+                f.set(String::new());
+            }
+            self.error.set(None);
+        }
+        self.open.update(|o| *o = !*o);
+    }
+
+    /// A draft field; empty whenever the form is opened.
+    pub fn field(self, i: usize) -> RwSignal<String> {
+        self.fields[i]
+    }
+
+    /// The completion callback for the current opening, owned by the page:
+    /// it always refreshes, and closes the form only if it was not closed
+    /// and reopened since, so a late save never discards a newer draft.
+    pub fn done(self, reload: Callback<()>) -> Callback<()> {
+        let generation = self.opened.get_untracked();
+        let opened = self.opened;
+        let open = self.open;
+        let make = move || {
+            Callback::new(move |_: ()| {
+                if opened.try_get_untracked() == Some(generation) {
+                    let _ = open.try_set(false);
+                }
+                let _ = reload.try_run(());
+            })
+        };
+        match self.owner.get_value() {
+            Some(owner) => owner.with(make),
+            None => make(),
+        }
+    }
+}
+
 /// Label/value rows.
 fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
     view! {
@@ -301,6 +366,7 @@ pub fn HoldingDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
         load_holding(pid, id)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    provide_context(InlineForm::new());
     view! {
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
@@ -623,13 +689,10 @@ fn Transactions(
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let adding = RwSignal::new(false);
+    // Page-level, so a reload keeps an open draft and a save under way.
+    let form = expect_context::<InlineForm>();
+    let adding = form.open;
     let error = RwSignal::new(None::<String>);
-    // Outlives the form: closing and reopening it while a save is under
-    // way must not allow sending the same trade twice.
-    let pending = RwSignal::new(false);
-    let owner = Owner::current().expect("component owner");
-    let opened = RwSignal::new(0u32);
     let empty = ledger.is_empty();
     view! {
         <Card>
@@ -640,7 +703,7 @@ fn Transactions(
                         <CardDescription>"Käufe, Verkäufe und Dividenden. Stück und Einstand ergeben sich daraus."</CardDescription>
                     </div>
                     <Show when=move || can_edit>
-                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
                             {move || if adding.get() { "Abbrechen" } else { "Transaktion hinzufügen" }}
                         </Button>
                     </Show>
@@ -648,7 +711,7 @@ fn Transactions(
             </CardHeader>
             <CardContent class="grid gap-1">
                 {move || adding.get().then(|| view! {
-                    <AddTransaction pid hid currency pending done=instance_done(&owner, adding, opened, reload) />
+                    <AddTransaction pid hid currency form done=form.done(reload) />
                 })}
                 <ErrorAlert message=error.into() />
                 <Show when=move || empty>
@@ -722,18 +785,17 @@ fn AddTransaction(
     pid: Uuid,
     hid: Uuid,
     currency: ferrofolio_types::Currency,
-    pending: RwSignal<bool>,
+    form: InlineForm,
     done: Callback<()>,
 ) -> impl IntoView {
-    let kind = RwSignal::new("buy".to_owned());
-    let date = RwSignal::new(String::new());
-    let quantity = RwSignal::new(String::new());
-    let price = RwSignal::new(String::new());
-    let total = RwSignal::new(String::new());
-    let fees = RwSignal::new(String::new());
-    let taxes = RwSignal::new(String::new());
-    let note = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    // The draft lives with the page, so a reload does not clear it.
+    let pending = form.pending;
+    let [kind, date, quantity, price, total, fees, taxes, note] = std::array::from_fn(|i| form.field(i));
+    if kind.get_untracked().is_empty() {
+        kind.set("buy".to_owned());
+    }
+    // Also page-level, so a failure after a remount still shows.
+    let error = form.error;
     let options = [
         TransactionKind::Buy,
         TransactionKind::Sell,
@@ -866,6 +928,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
         load_account(pid, id)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    provide_context(InlineForm::new());
     view! {
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
@@ -946,9 +1009,9 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
             },
         ),
     ];
-    let adding = RwSignal::new(false);
-    let owner = Owner::current().expect("component owner");
-    let opened = RwSignal::new(0u32);
+    // Page-level, so a reload keeps an open draft.
+    let form = expect_context::<InlineForm>();
+    let adding = form.open;
     let account_for_form = a.clone();
     let error = RwSignal::new(None::<String>);
     let aid = a.id;
@@ -1060,7 +1123,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                                 </CardDescription>
                             </div>
                             <Show when=move || can_edit>
-                                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|x| *x = !*x))>
+                                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
                                     {move || if adding.get() { "Abbrechen" } else { "Stand eintragen" }}
                                 </Button>
                             </Show>
@@ -1068,7 +1131,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     </CardHeader>
                     <CardContent class="grid gap-1">
                         {move || adding.get().then(|| view! {
-                            <BalanceForm pid account=account_for_form.clone() done=instance_done(&owner, adding, opened, reload) />
+                            <BalanceForm pid account=account_for_form.clone() done=form.done(reload) draft=(form.field(0), form.field(1)) pending=form.pending error=form.error />
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
