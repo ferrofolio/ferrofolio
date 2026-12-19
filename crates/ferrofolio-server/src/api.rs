@@ -7,7 +7,9 @@ use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use ferrofolio_types::{ApiError, AuthMethods, Health, HealthStatus, OidcInfo, SystemInfo};
-use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::openapi::security::{
+    ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
+};
 use utoipa::{Modify, OpenApi};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -61,6 +63,73 @@ pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .merge(accounts::routes())
         .merge(investments::routes())
         .split_for_parts()
+        .map_doc(add_cookie_auth)
+}
+
+trait MapDoc {
+    fn map_doc(self, f: fn(&mut utoipa::openapi::OpenApi)) -> Self;
+}
+
+impl MapDoc for (Router<AppState>, utoipa::openapi::OpenApi) {
+    fn map_doc(mut self, f: fn(&mut utoipa::openapi::OpenApi)) -> Self {
+        f(&mut self.1);
+        self
+    }
+}
+
+/// Every operation that takes the bearer session also takes the cookie.
+fn add_cookie_auth(doc: &mut utoipa::openapi::OpenApi) {
+    for item in doc.paths.paths.values_mut() {
+        for op in [
+            &mut item.get,
+            &mut item.post,
+            &mut item.put,
+            &mut item.patch,
+            &mut item.delete,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(security) = op.security.as_mut()
+                && !security.is_empty()
+            {
+                security.push(SecurityRequirement::new::<_, _, &str>("session_cookie", []));
+            }
+        }
+    }
+}
+
+/// Rejections from axum's own extractors (bad path or query) come as plain
+/// text; clients get the same JSON error shape as everywhere else.
+async fn json_errors(res: axum::response::Response) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let status = res.status();
+    let is_text = res
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/plain"));
+    if !status.is_client_error() || !is_text {
+        return res;
+    }
+    let bytes = axum::body::to_bytes(res.into_body(), 4096)
+        .await
+        .unwrap_or_default();
+    let message = String::from_utf8_lossy(&bytes).trim().to_owned();
+    let code = match status {
+        StatusCode::NOT_FOUND => "not_found",
+        StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+        StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+        _ => "invalid",
+    };
+    (
+        status,
+        Json(ApiError {
+            code: code.into(),
+            message,
+        }),
+    )
+        .into_response()
 }
 
 pub fn routes(state: AppState) -> Router {
@@ -68,6 +137,8 @@ pub fn routes(state: AppState) -> Router {
     let doc = Arc::new(doc);
     router
         .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
+        .layer(axum::middleware::from_fn(auth::renew_cookie))
+        .layer(axum::middleware::map_response(json_errors))
         .with_state(state)
 }
 

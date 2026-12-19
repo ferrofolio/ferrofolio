@@ -205,9 +205,13 @@ async fn login_logout_and_password_change() {
     assert_eq!(s.get("/api/v1/auth/me", &first).await.status, 401);
     assert_eq!(s.get("/api/v1/auth/me", &second).await.status, 200);
 
-    let res = s
-        .send(Method::POST, "/api/v1/auth/logout", Some(&second), None)
-        .await;
+    // Logging out through the session's own cookie clears that cookie.
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/logout")
+        .header(header::COOKIE, format!("ferrofolio_session={second}"))
+        .header("x-ferrofolio-csrf", "1");
+    let res = s.dispatch(req, None).await;
     assert_eq!(res.status, 204);
     assert!(res.set_cookie.unwrap().contains("Max-Age=0"));
     assert_eq!(s.get("/api/v1/auth/me", &second).await.status, 401);
@@ -763,5 +767,31 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         assert!(doc["paths"][path].is_object(), "missing {path}");
     }
     assert!(doc["components"]["securitySchemes"]["session"].is_object());
+    let me = &doc["paths"]["/api/v1/auth/me"]["get"]["security"];
+    assert_eq!(me[1]["session_cookie"], json!([]), "{me}");
+
+    // Extractor rejections use the JSON error shape too.
+    let bad = s.get("/api/v1/portfolios/not-a-uuid", &t).await;
+    assert_eq!(bad.status, 400);
+    assert_eq!(bad.body["code"], "invalid", "{}", bad.body);
+
+    // Logging out a bearer session leaves another session's cookie alone.
+    let other = s
+        .post(
+            "/api/v1/auth/login",
+            None,
+            json!({"username": "alice", "password": "a long password"}),
+        )
+        .await;
+    let other_token = other.body["token"].as_str().unwrap().to_owned();
+    let req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/v1/auth/logout")
+        .header(header::AUTHORIZATION, format!("Bearer {t}"))
+        .header(header::COOKIE, format!("ferrofolio_session={other_token}"));
+    let res = s.dispatch(req, None).await;
+    assert_eq!(res.status, 204);
+    assert!(res.set_cookie.is_none());
+    assert_eq!(s.get("/api/v1/auth/me", &other_token).await.status, 200);
     assert!(doc["components"]["schemas"]["Allocation"].is_object());
 }

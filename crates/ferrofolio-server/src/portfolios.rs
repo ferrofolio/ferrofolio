@@ -388,11 +388,12 @@ pub async fn transfer_ownership(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<TransferOwnership>,
 ) -> ApiResult<Json<Vec<Member>>> {
+    let mut tx = state.db.begin().await?;
+    // Authorize first: non-members get 404, not a hint that the portfolio exists.
+    authorize(&mut *tx, id, &user, Action::TransferOwnership).await?;
     if req.user_id == user.id {
         return Err(AppError::invalid("you already own this portfolio"));
     }
-    let mut tx = state.db.begin().await?;
-    authorize(&mut *tx, id, &user, Action::TransferOwnership).await?;
     transfer(&mut tx, id, user.id, req.user_id).await?;
     let list = members(&mut *tx, id).await?;
     tx.commit().await?;
