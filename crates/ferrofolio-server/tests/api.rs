@@ -857,7 +857,7 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
         .post(
             &txs,
             Some(&t),
-            json!({"kind": "dividend", "day": "2026-12-17", "amount": "5", "taxes": "1.32"}),
+            json!({"kind": "dividend", "day": "2026-12-17", "amount": "5", "taxes": "1.32", "fees": "0.5"}),
         )
         .await;
     assert_eq!(div.status, 201, "{}", div.body);
@@ -866,7 +866,8 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
     assert_eq!(ledger["transactions"][2]["source"], "opening");
     // 600 − 1 fee − 400 average cost.
     assert_eq!(ledger["realized_gain"]["amount"], "199");
-    assert_eq!(ledger["dividends"]["amount"], "3.68");
+    // Net of taxes and fees.
+    assert_eq!(ledger["dividends"]["amount"], "3.18");
     let h = s.get(&format!("{base}/holdings"), &t).await.body;
     assert_eq!(h[0]["quantity"], "6");
     assert_eq!(h[0]["cost_basis"]["amount"], "600");
@@ -904,6 +905,57 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
         )
         .await;
     assert_eq!(patch.status, 422, "{}", patch.body);
+    // The price still can.
+    let patch = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/holdings/{hid}"),
+            Some(&t),
+            Some(json!({"price": "150", "price_mode": "manual"})),
+        )
+        .await;
+    assert_eq!(patch.status, 200, "{}", patch.body);
+    // A position whose purchase cost is unknown needs it before its first
+    // transaction; it would otherwise count as bought for nothing.
+    let unknown = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Gift", "asset_class": "stock", "quantity": "3"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = s
+        .post(
+            &format!("{base}/holdings/{unknown}/transactions"),
+            Some(&t),
+            json!({"kind": "dividend", "amount": "1"}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    // Trades too large to represent are refused, not a crash.
+    let res = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "buy", "quantity": "100000000000000000000", "price": "1000000000"}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    assert_eq!(
+        s.send(
+            Method::DELETE,
+            &format!("{base}/holdings/{unknown}"),
+            Some(&t),
+            None
+        )
+        .await
+        .status,
+        204
+    );
     // Deleting the opening buy would leave the sell uncovered.
     let opening = ledger["transactions"][2]["id"].as_str().unwrap();
     let res = s
@@ -941,6 +993,31 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
     assert_eq!(last["invested"], "1000", "{last}");
     assert_eq!(last["cost"], "1000", "{last}");
     assert_eq!(s.get(&format!("{base}/history"), &bob).await.status, 404);
+
+    // A position with only a purchase cost still shows up in the history,
+    // at cost, from the day it was added; also outside a brokerage account.
+    let other = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Giro", "kind": "checking"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = s
+        .post(
+            &format!("{base}/accounts/{other}/holdings"),
+            Some(&t),
+            json!({"name": "Fonds", "asset_class": "fund", "quantity": "10", "cost_basis": "1500"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s.get(&format!("{base}/accounts/{other}/history"), &t).await;
+    assert_eq!(res.body["source"], "positions", "{}", res.body);
+    assert_eq!(res.body["points"][0]["value"], "1500", "{}", res.body);
 
     // Others see nothing.
     assert_eq!(s.get(&txs, &bob).await.status, 404);

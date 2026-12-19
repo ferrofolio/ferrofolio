@@ -133,17 +133,22 @@ pub struct Totals {
 /// Average cost: a buy adds its amount and fees to the cost; a sell takes
 /// out its share of the average cost and realizes the rest.
 pub fn totals(list: &[Transaction]) -> Result<Totals, String> {
+    // Checked throughout: amounts too large to represent are a validation
+    // error, never a panic.
+    let too_large = || "the amounts of these transactions are too large to add up".to_owned();
+    let add = |a: Decimal, b: Decimal| a.checked_add(b).ok_or_else(too_large);
+    let sub = |a: Decimal, b: Decimal| a.checked_sub(b).ok_or_else(too_large);
     let mut t = Totals::default();
     for tx in list {
         let fees = tx.fees.map_or(Decimal::ZERO, |m| m.amount);
         let taxes = tx.taxes.map_or(Decimal::ZERO, |m| m.amount);
-        t.fees += fees;
-        t.taxes += taxes;
+        t.fees = add(t.fees, fees)?;
+        t.taxes = add(t.taxes, taxes)?;
         let quantity = tx.quantity.unwrap_or_default();
         match tx.kind {
             TransactionKind::Buy => {
-                t.quantity += quantity;
-                t.cost += tx.amount.amount + fees;
+                t.quantity = add(t.quantity, quantity)?;
+                t.cost = add(t.cost, add(tx.amount.amount, fees)?)?;
             }
             TransactionKind::Sell => {
                 if quantity > t.quantity {
@@ -157,13 +162,21 @@ pub fn totals(list: &[Transaction]) -> Result<Totals, String> {
                 let cost_out = if t.quantity.is_zero() {
                     Decimal::ZERO
                 } else {
-                    t.cost / t.quantity * quantity
+                    t.cost
+                        .checked_div(t.quantity)
+                        .and_then(|avg| avg.checked_mul(quantity))
+                        .ok_or_else(too_large)?
                 };
-                t.realized += tx.amount.amount - fees - taxes - cost_out;
-                t.cost -= cost_out;
-                t.quantity -= quantity;
+                let proceeds = sub(sub(sub(tx.amount.amount, fees)?, taxes)?, cost_out)?;
+                t.realized = add(t.realized, proceeds)?;
+                t.cost = sub(t.cost, cost_out)?;
+                t.quantity = sub(t.quantity, quantity)?;
             }
-            TransactionKind::Dividend => t.dividends += tx.amount.amount - taxes,
+            // Net of fees and taxes; buy and sell fees are already in the
+            // cost basis and the realized gain.
+            TransactionKind::Dividend => {
+                t.dividends = add(t.dividends, sub(sub(tx.amount.amount, fees)?, taxes)?)?;
+            }
         }
     }
     t.cost = t.cost.round_dp(2);
@@ -287,14 +300,22 @@ pub async fn create_transaction(
     let (quantity, price, amount) = match req.kind {
         TransactionKind::Buy | TransactionKind::Sell => {
             let q = quantity.ok_or_else(|| AppError::invalid("quantity is required for buys and sells"))?;
+            let too_large = || AppError::invalid("quantity and price are too large");
+            let gross = |p: Decimal| q.checked_mul(p).map(|g| g.round_dp(2)).ok_or_else(too_large);
             match (price, amount) {
-                (Some(p), Some(a)) if ((q * p).round_dp(2) - a).abs() > CENT => {
+                (Some(p), Some(a)) if (gross(p)? - a).abs() > CENT => {
                     return Err(AppError::invalid(
                         "amount must equal quantity × price; give one of them",
                     ));
                 }
-                (_, Some(a)) => (Some(q), Some(price.unwrap_or((a / q).round_dp(6)).normalize()), a),
-                (Some(p), None) => (Some(q), Some(p), (q * p).round_dp(2).normalize()),
+                (_, Some(a)) => {
+                    let p = match price {
+                        Some(p) => p,
+                        None => a.checked_div(q).ok_or_else(too_large)?.round_dp(6),
+                    };
+                    (Some(q), Some(p.normalize()), a)
+                }
+                (Some(p), None) => (Some(q), Some(p), gross(p)?.normalize()),
                 (None, None) => return Err(AppError::invalid("price or amount is required")),
             }
         }
@@ -315,8 +336,16 @@ pub async fn create_transaction(
         .await?;
     if existing == 0 && held > Decimal::ZERO {
         // Take over what the position held before transactions, on the day
-        // it was created or before the new one, whichever is earlier.
-        let opening_cost = cost.unwrap_or_default();
+        // it was created or before the new one, whichever is earlier. An
+        // unknown purchase cost must not become a zero one: that would turn
+        // the whole value into gain, and the ledger then owns the cost.
+        let opening_cost = cost.ok_or_else(|| {
+            AppError::invalid("set the purchase cost of the position before recording transactions")
+        })?;
+        let opening_price = opening_cost
+            .checked_div(held)
+            .ok_or_else(|| AppError::invalid("the position's quantity and cost are too far apart"))?
+            .round_dp(6);
         sqlx::query(
             "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, source, note)
              VALUES (?, ?, 'buy', ?, ?, ?, ?, 'opening', 'Anfangsbestand')",
@@ -325,7 +354,7 @@ pub async fn create_transaction(
         .bind(holding_id.to_string())
         .bind(ymd(created.min(d)))
         .bind(held.normalize().to_string())
-        .bind((opening_cost / held).round_dp(6).normalize().to_string())
+        .bind(opening_price.normalize().to_string())
         .bind(opening_cost.normalize().to_string())
         .execute(&mut *tx)
         .await?;

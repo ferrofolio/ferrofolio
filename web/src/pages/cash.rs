@@ -7,6 +7,7 @@ use leptos::prelude::*;
 
 use super::dashboard::{Accounts, AddAccount, AddReserve, Reserves, load};
 use super::depot::error_view;
+use super::detail::instance_done;
 use super::shell::{Nav, Page, Section, SectionHeader};
 use crate::format::totals;
 use crate::ui::{Button, ButtonSize, ButtonVariant};
@@ -23,30 +24,36 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
         load(pid)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
-    let adding = RwSignal::new(false);
+    // One open state per form, so a save finishing late closes only the
+    // form that sent it, never a newer draft in the other tab.
+    let adding_account = RwSignal::new(false);
+    let adding_reserve = RwSignal::new(false);
+    let adding = move || match nav.0.get() {
+        Page::Reserves => adding_reserve,
+        _ => adding_account,
+    };
     // A new tab starts with its form folded.
     Effect::new(move |_| {
         nav.0.track();
-        adding.set(false);
+        adding_account.set(false);
+        adding_reserve.set(false);
     });
 
-    let add_label = move || match (adding.get(), nav.0.get()) {
+    let add_label = move || match (adding().get(), nav.0.get()) {
         (true, _) => "Abbrechen",
         (false, Page::Reserves) => "Rücklage hinzufügen",
         (false, _) => "Konto hinzufügen",
     };
 
-    // Outlives tab switches, so a pending save still closes the form.
-    let done = Callback::new(move |_: ()| {
-        adding.set(false);
-        let _ = reload.try_run(());
-    });
+    // Each opened form gets its own callback; see `instance_done`.
+    let owner = Owner::current().expect("component owner");
+    let opened = RwSignal::new(0u32);
     view! {
         <SectionHeader
             section=Section::Cash
             title="Konten und Rücklagen"
             actions=move || can_edit.then(|| view! {
-                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding().update(|a| *a = !*a))>
                     {add_label}
                 </Button>
             })
@@ -58,21 +65,24 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
                 </div>
             })}
         </SectionHeader>
+        // Outside the data branch, so refreshed lists keep an open draft.
+        {move || match nav.0.get() {
+            Page::Reserves => adding_reserve
+                .get()
+                .then(|| view! { <AddReserve pid base_currency reload=instance_done(&owner, adding_reserve, opened, reload) /> }.into_any()),
+            _ => adding_account
+                .get()
+                .then(|| view! { <AddAccount pid reload=instance_done(&owner, adding_account, opened, reload) /> }.into_any()),
+        }}
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
-            Some(Ok(d)) => {
-                match nav.0.get() {
-                    Page::Reserves => view! {
-                        {move || adding.get().then(|| view! { <AddReserve pid base_currency reload=done /> })}
-                        <Reserves summary=d.summary.clone() />
-                    }.into_any(),
-                    _ => view! {
-                        {move || adding.get().then(|| view! { <AddAccount pid reload=done /> })}
-                        <Accounts pid accounts=d.accounts.clone() reserves=d.reserves.clone() can_edit reload />
-                    }.into_any(),
-                }
-            }
+            Some(Ok(d)) => match nav.0.get() {
+                Page::Reserves => view! { <Reserves summary=d.summary.clone() /> }.into_any(),
+                _ => view! {
+                    <Accounts pid accounts=d.accounts.clone() reserves=d.reserves.clone() can_edit reload />
+                }.into_any(),
+            },
         }}
     }
 }
