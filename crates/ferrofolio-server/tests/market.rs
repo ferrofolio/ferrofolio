@@ -235,6 +235,34 @@ async fn prices_come_from_providers_with_fallback_fx_and_manual_mode() {
     assert_eq!(apple["price"]["currency"], "EUR");
     assert_eq!(apple["quoted_price"]["amount"], "250");
     assert_eq!(apple["quoted_price"]["currency"], "USD");
+    assert_eq!(apple["value_base"]["amount"], "400");
+    assert_eq!(apple["value_base"]["currency"], "EUR");
+
+    // A USD account: the value stays in USD, the base value is in EUR so
+    // positions can be ranked across currencies.
+    let (status, usd) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            Some(json!({"name": "US-Depot", "kind": "brokerage", "currency": "USD"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{usd}");
+    let (status, gold) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts/{}/holdings", usd["id"].as_str().unwrap()),
+            Some(
+                json!({"name": "Gold", "asset_class": "commodity", "quantity": "1", "price": "1000",
+                        "price_mode": "manual"}),
+            ),
+        )
+        .await;
+    assert_eq!(status, 201, "{gold}");
+    assert_eq!(gold["value"]["amount"], "1000");
+    assert_eq!(gold["value"]["currency"], "USD");
+    assert_eq!(gold["value_base"]["amount"], "800");
+    assert_eq!(gold["value_base"]["currency"], "EUR");
 
     // Nobody knows this one: no price, and the refresh says why.
     let (status, unknown) = s

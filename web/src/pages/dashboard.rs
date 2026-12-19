@@ -307,8 +307,10 @@ fn TopHoldings(holdings: Vec<Holding>) -> impl IntoView {
     let nav = Nav::get();
     let count = holdings.len();
     let mut top = holdings;
+    // Rank in the base currency so USD and EUR positions compare fairly;
+    // positions without a base value (unpriced, no FX rate) go last.
     top.sort_by(|a, b| {
-        let v = |h: &Holding| h.value.map(|m| m.amount).unwrap_or_default();
+        let v = |h: &Holding| h.value_base.map(|m| m.amount);
         v(b).cmp(&v(a))
     });
     top.truncate(TOP_HOLDINGS);
