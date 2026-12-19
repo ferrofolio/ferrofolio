@@ -13,7 +13,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::AppState;
-use crate::{accounts, auth, investments, portfolios};
+use crate::{accounts, auth, investments, market, portfolios};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -60,6 +60,7 @@ pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .merge(portfolios::routes())
         .merge(accounts::routes())
         .merge(investments::routes())
+        .merge(market::routes())
         .split_for_parts()
 }
 

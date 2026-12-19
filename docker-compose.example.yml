@@ -46,6 +46,20 @@ services:
       # FERROFOLIO_OIDC_ADMIN_GROUP: ferrofolio-admins
       # FERROFOLIO_OIDC_SCOPES: openid,profile,email,groups
 
+      # Market data for positions in "auto" price mode. Providers are tried in
+      # this order; on failure the next one answers. off disables prices.
+      # boerse_frankfurt: Xetra/Frankfurt by ISIN, no key. yahoo: worldwide
+      # shares, ETFs and crypto, no key. Both are the websites' own APIs,
+      # not contracted ones, hence the fallback and the manual price mode.
+      FERROFOLIO_QUOTES_PROVIDERS: boerse_frankfurt,yahoo
+      # Background refresh (min. 15m, or off); "Kurse aktualisieren" in the UI
+      # refreshes at any time.
+      FERROFOLIO_QUOTES_INTERVAL: 4h
+      # Daily closes loaded once for each new instrument (0 = none).
+      FERROFOLIO_QUOTES_HISTORY_DAYS: "365"
+      # Foreign-currency prices are converted with ECB reference rates: ecb | off
+      FERROFOLIO_FX_RATES: ecb
+
       # Admin area in the web UI (only with the web service)
       FERROFOLIO_ADMIN_DASHBOARD: "false"
 

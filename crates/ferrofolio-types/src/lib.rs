@@ -9,9 +9,10 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub mod auth;
+pub mod market;
 pub mod portfolio;
 
-pub use chrono::NaiveDate;
+pub use chrono::{DateTime, NaiveDate, Utc};
 pub use ferrofolio_core::{
     AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
 };
