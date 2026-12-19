@@ -11,10 +11,133 @@ use crate::ui::{
 };
 use crate::{Session, ThemeToggle, api};
 
-#[derive(Clone, Copy, PartialEq)]
+/// The pages of the signed-in area. Each has its own URL fragment, so the
+/// browser's back button and bookmarks work.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Page {
     Overview,
+    Holdings,
+    Plans,
+    Accounts,
+    Reserves,
     Settings,
+}
+
+/// A top-level section and the sub-pages in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Overview,
+    Depot,
+    Cash,
+    Settings,
+}
+
+impl Page {
+    const ALL: [Page; 6] = [
+        Page::Overview,
+        Page::Holdings,
+        Page::Plans,
+        Page::Accounts,
+        Page::Reserves,
+        Page::Settings,
+    ];
+
+    fn hash(self) -> &'static str {
+        match self {
+            Page::Overview => "#/",
+            Page::Holdings => "#/depot",
+            Page::Plans => "#/depot/sparplaene",
+            Page::Accounts => "#/konten",
+            Page::Reserves => "#/konten/ruecklagen",
+            Page::Settings => "#/einstellungen",
+        }
+    }
+
+    fn from_hash(hash: &str) -> Page {
+        Page::ALL
+            .into_iter()
+            .find(|p| p.hash() == hash)
+            .unwrap_or(Page::Overview)
+    }
+
+    pub fn section(self) -> Section {
+        match self {
+            Page::Overview => Section::Overview,
+            Page::Holdings | Page::Plans => Section::Depot,
+            Page::Accounts | Page::Reserves => Section::Cash,
+            Page::Settings => Section::Settings,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Page::Overview => "Übersicht",
+            Page::Holdings => "Positionen",
+            Page::Plans => "Sparpläne",
+            Page::Accounts => "Konten",
+            Page::Reserves => "Rücklagen",
+            Page::Settings => "Einstellungen",
+        }
+    }
+}
+
+impl Section {
+    const ALL: [Section; 4] = [
+        Section::Overview,
+        Section::Depot,
+        Section::Cash,
+        Section::Settings,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Section::Overview => "Übersicht",
+            Section::Depot => "Depot",
+            Section::Cash => "Konten",
+            Section::Settings => "Einstellungen",
+        }
+    }
+
+    /// The page a click on the section opens.
+    fn home(self) -> Page {
+        match self {
+            Section::Overview => Page::Overview,
+            Section::Depot => Page::Holdings,
+            Section::Cash => Page::Accounts,
+            Section::Settings => Page::Settings,
+        }
+    }
+
+    pub fn pages(self) -> &'static [Page] {
+        match self {
+            Section::Overview => &[Page::Overview],
+            Section::Depot => &[Page::Holdings, Page::Plans],
+            Section::Cash => &[Page::Accounts, Page::Reserves],
+            Section::Settings => &[Page::Settings],
+        }
+    }
+}
+
+/// The page shown; `go` changes it.
+#[derive(Clone, Copy)]
+pub struct Nav(pub RwSignal<Page>);
+
+impl Nav {
+    pub fn get() -> Self {
+        expect_context::<Nav>()
+    }
+
+    pub fn go(&self, page: Page) {
+        if self.0.get_untracked() != page {
+            let _ = window().location().set_hash(page.hash());
+            self.0.set(page);
+        }
+        window().scroll_to_with_x_and_y(0.0, 0.0);
+    }
+}
+
+fn current_hash() -> String {
+    window().location().hash().unwrap_or_default()
 }
 
 /// The caller's portfolios and the one shown.
@@ -42,7 +165,14 @@ fn stored_selection() -> Option<Uuid> {
 #[component]
 pub fn Shell() -> impl IntoView {
     let session = Session::get();
-    let page = RwSignal::new(Page::Overview);
+    let page = RwSignal::new(Page::from_hash(&current_hash()));
+    let nav_ctx = Nav(page);
+    provide_context(nav_ctx);
+    let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
+        page.set(Page::from_hash(&current_hash()));
+    });
+    on_cleanup(move || hash_listener.remove());
+    let section = Memo::new(move |_| page.get().section());
     let portfolios = Portfolios {
         list: RwSignal::new(Vec::new()),
         selected: RwSignal::new(None),
@@ -71,14 +201,14 @@ pub fn Shell() -> impl IntoView {
     };
 
     let user_name = move || session.user.get().map(|u| u.display_name).unwrap_or_default();
-    let nav = move |target: Page, label: &'static str| {
+    let nav = move |target: Section| {
         view! {
             <Button
-                variant=if page.get() == target { ButtonVariant::Secondary } else { ButtonVariant::Ghost }
+                variant=if page.get().section() == target { ButtonVariant::Secondary } else { ButtonVariant::Ghost }
                 size=ButtonSize::Sm
-                on_click=Callback::new(move |_| page.set(target))
+                on_click=Callback::new(move |_| nav_ctx.go(target.home()))
             >
-                {label}
+                {target.label()}
             </Button>
         }
     };
@@ -98,12 +228,11 @@ pub fn Shell() -> impl IntoView {
             <div class="bg-primary text-primary-foreground px-4 py-1.5 text-center text-xs">{text}</div>
         })}
         <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
-            <div class="mx-auto flex h-14 max-w-6xl items-center gap-4 px-4">
+            <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2">
                 <span class="text-lg font-semibold tracking-tight">"ferrofolio"</span>
                 <PortfolioSwitcher />
-                <nav class="flex gap-1">
-                    {move || nav(Page::Overview, "Übersicht")}
-                    {move || nav(Page::Settings, "Einstellungen")}
+                <nav class="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
+                    {move || Section::ALL.into_iter().map(nav).collect_view()}
                 </nav>
                 <div class="ml-auto flex items-center gap-2">
                     <span class="text-muted-foreground hidden text-sm sm:inline">{user_name}</span>
@@ -116,10 +245,13 @@ pub fn Shell() -> impl IntoView {
         </header>
         <main class="mx-auto grid max-w-6xl gap-6 px-4 py-8">
             <Show when=move || loaded.get()>
-                {move || match (page.get(), portfolios.current()) {
-                    (Page::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),
-                    (Page::Overview, Some(p)) => view! { <super::dashboard::Dashboard portfolio=p /> }.into_any(),
-                    (Page::Overview, None) => view! { <CreatePortfolioCard first=true /> }.into_any(),
+                // By section, so switching tabs inside one keeps its data.
+                {move || match (section.get(), portfolios.current()) {
+                    (Section::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),
+                    (_, None) => view! { <CreatePortfolioCard first=true /> }.into_any(),
+                    (Section::Overview, Some(p)) => view! { <super::dashboard::Dashboard portfolio=p /> }.into_any(),
+                    (Section::Depot, Some(p)) => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
+                    (Section::Cash, Some(p)) => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
                 }}
             </Show>
         </main>
@@ -215,4 +347,50 @@ pub fn role_badge(role: ferrofolio_types::PortfolioRole) -> impl IntoView {
         Viewer => ("Leser", BadgeVariant::Outline),
     };
     view! { <Badge variant=variant>{label}</Badge> }
+}
+
+/// Page title with the tabs of its section, e.g. Positionen | Sparpläne.
+#[component]
+pub fn SectionHeader(
+    section: Section,
+    #[prop(into)] title: String,
+    /// Shown right of the tabs, e.g. an "add" button.
+    #[prop(optional, into)]
+    actions: Option<ViewFn>,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    let nav = Nav::get();
+    let tabs = section.pages();
+    view! {
+        <div class="grid gap-4">
+            <div class="flex flex-wrap items-end justify-between gap-2">
+                <h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
+                {children.map(|c| c())}
+            </div>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <Show when=move || { tabs.len() > 1 }>
+                <div class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" role="tablist">
+                    {tabs.iter().copied().map(|p| {
+                        let active = move || nav.0.get() == p;
+                        view! {
+                            <button
+                                type="button"
+                                role="tab"
+                                aria-selected=move || active().to_string()
+                                class=move || format!(
+                                    "inline-flex h-8 items-center rounded-md px-3 text-sm font-medium transition-[color,box-shadow] {}",
+                                    if active() { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
+                                )
+                                on:click=move |_| nav.go(p)
+                            >
+                                {p.label()}
+                            </button>
+                        }
+                    }).collect_view()}
+                </div>
+                </Show>
+                {actions.map(|a| a.run())}
+            </div>
+        </div>
+    }
 }
