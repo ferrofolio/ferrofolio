@@ -118,11 +118,13 @@ impl TestServer {
 #[tokio::test]
 async fn first_account_is_admin_and_invitations_gate_sign_up() {
     let s = TestServer::new(&[]).await;
+    assert_eq!(s.get("/api/v1/system", "").await.body["setup"], true);
     let res = s.signup("alice", None).await;
     assert_eq!(res.status, 201);
     assert_eq!(res.body["user"]["is_admin"], true);
     let admin = res.body["token"].as_str().unwrap().to_owned();
     assert!(res.set_cookie.unwrap().contains("HttpOnly"));
+    assert_eq!(s.get("/api/v1/system", "").await.body["setup"], false);
 
     // Default sign-up mode is `invite`.
     let res = s.signup("bob", None).await;

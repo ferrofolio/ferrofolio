@@ -183,6 +183,11 @@ pub async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health>)
 )]
 pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
     let c = &state.config;
+    let setup = sqlx::query_scalar::<_, i64>("SELECT NOT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&state.db)
+        .await
+        .map(|v| v == 1)
+        .unwrap_or(false);
     Json(SystemInfo {
         name: "ferrofolio".into(),
         version: env!("CARGO_PKG_VERSION").into(),
@@ -194,6 +199,7 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
             }),
         },
         signup: c.signup,
+        setup,
         admin_dashboard: c.admin_dashboard,
         encryption: c.encryption,
         demo: c.demo.then(|| DemoInfo {

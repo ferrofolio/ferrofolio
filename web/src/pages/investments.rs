@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::dashboard::{chrono_date, from_key, key};
 use crate::api;
-use crate::format::{amount, money, parse_amount};
+use crate::format::{edit_amount, money, parse_amount};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Select,
@@ -434,9 +434,16 @@ fn HoldingRow(
 #[component]
 fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
     let hid = holding.id;
-    let price = RwSignal::new(holding.price.map(|p| amount(p.amount)).unwrap_or_default());
-    let quantity = RwSignal::new(holding.quantity.normalize().to_string().replace('.', ","));
-    let cost = RwSignal::new(holding.cost_basis.map(|c| amount(c.amount)).unwrap_or_default());
+    // Full precision, and only fields the user changed are sent, so opening
+    // and saving the form never rounds a stored value.
+    let initial_price = holding.price.map(|p| edit_amount(p.amount)).unwrap_or_default();
+    let initial_cost = holding
+        .cost_basis
+        .map(|c| edit_amount(c.amount))
+        .unwrap_or_default();
+    let price = RwSignal::new(initial_price.clone());
+    let quantity = RwSignal::new(edit_amount(holding.quantity));
+    let cost = RwSignal::new(initial_cost.clone());
     let date = RwSignal::new(String::new());
     let mode = RwSignal::new(key(&holding.price_mode));
     let can_auto = holding.isin.is_some() || holding.symbol.is_some();
@@ -454,14 +461,20 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
                 parse_amount(&s).map(Some).ok_or(())
             }
         };
+        let price_text = price.get_untracked();
+        let cost_text = cost.get_untracked();
+        let price_changed = price_text != initial_price;
+        let cost_changed = cost_text != initial_cost;
         let (Ok(price), Ok(quantity), Ok(cost_basis)) = (
-            optional(price.get_untracked()),
+            optional(price_text),
             optional(quantity.get_untracked()),
-            optional(cost.get_untracked()),
+            optional(cost_text),
         ) else {
             error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
             return;
         };
+        let price = price.filter(|_| price_changed);
+        let cost_basis = cost_basis.filter(|_| cost_changed);
         let req = UpdateHolding {
             price,
             quantity,
@@ -515,6 +528,8 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
     let account = RwSignal::new(depots.first().map(|d| d.0.clone()).unwrap_or_default());
     let name = RwSignal::new(String::new());
     let isin = RwSignal::new(String::new());
+    // The quote symbol of the chosen search hit (Yahoo name hits have no ISIN).
+    let symbol = RwSignal::new(None::<String>);
     let class = RwSignal::new("etf".to_owned());
     let quantity = RwSignal::new(String::new());
     let cost = RwSignal::new(String::new());
@@ -556,9 +571,8 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
     };
     let choose = move |h: InstrumentHit| {
         name.set(h.name.clone());
-        if let Some(i) = h.isin.clone() {
-            isin.set(i);
-        }
+        isin.set(h.isin.clone().unwrap_or_default());
+        symbol.set(h.symbol.clone());
         if let Some(c) = h
             .asset_class
             .clone()
@@ -592,7 +606,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
         let req = CreateHolding {
             name: name.get_untracked(),
             isin: Some(isin.get_untracked()).filter(|s| !s.trim().is_empty()),
-            symbol: None,
+            symbol: symbol.get_untracked(),
             asset_class: from_key(&class.get_untracked()).unwrap_or(AssetClass::Etf),
             quantity: qty,
             cost_basis: cost_basis.flatten(),

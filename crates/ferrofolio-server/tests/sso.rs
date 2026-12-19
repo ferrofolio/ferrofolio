@@ -169,6 +169,19 @@ impl Server {
         username: &str,
         query: &str,
     ) -> (String, Option<String>) {
+        self.sso_in(p, subject, username, query, &["ferrofolio-admins"])
+            .await
+    }
+
+    /// Like `sso`, with the given `groups` claim.
+    async fn sso_in(
+        &self,
+        p: &Provider,
+        subject: &str,
+        username: &str,
+        query: &str,
+        groups: &[&str],
+    ) -> (String, Option<String>) {
         let res = self
             .send(Request::get(format!("/api/v1/auth/oidc/start{query}")), None)
             .await;
@@ -187,7 +200,7 @@ impl Server {
             nonce: param("nonce"),
             subject: subject.into(),
             username: username.into(),
-            groups: vec!["ferrofolio-admins".into()],
+            groups: groups.iter().map(|g| (*g).to_owned()).collect(),
         };
         let flow_cookie = res.cookies[0].split(';').next().unwrap().to_owned();
         let callback = format!("/api/v1/auth/oidc/callback?code=abc&state={}", param("state"));
@@ -262,6 +275,23 @@ async fn oidc_login_creates_the_account_and_signs_in() {
         )
         .await;
     assert_eq!(me3.body["username"], "sven-2");
+    assert_eq!(me3.body["is_admin"], true);
+
+    // Leaving the admin group takes back the rights it gave, but not the
+    // bootstrap admin's.
+    let is_admin = |cookie: Option<String>| async {
+        s.send(
+            Request::get("/api/v1/auth/me").header(header::COOKIE, cookie.unwrap()),
+            None,
+        )
+        .await
+        .body["is_admin"]
+            .clone()
+    };
+    let (_, other) = s.sso_in(&p, "sub-2", "sven", "", &[]).await;
+    assert_eq!(is_admin(other).await, false);
+    let (_, first) = s.sso_in(&p, "sub-1", "sven", "", &[]).await;
+    assert_eq!(is_admin(first).await, true);
 
     // Password sign-up stays closed in oidc_only mode.
     let res = s
@@ -280,7 +310,12 @@ async fn oidc_rejects_foreign_redirects_and_unbound_callbacks() {
     let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let s = server(&vars).await;
 
-    for target in ["https://evil.example.com/", "//evil.example.com/x"] {
+    // `%09` is a tab, which the URL parser drops: "/\t/evil" means "//evil".
+    for target in [
+        "https://evil.example.com/",
+        "//evil.example.com/x",
+        "/%09/evil.example.com/x",
+    ] {
         let res = s
             .send(
                 Request::get(format!("/api/v1/auth/oidc/start?return_to={target}")),
@@ -412,6 +447,76 @@ async fn signed_in_users_can_link_their_provider_identity() {
         )
         .await;
     assert_eq!(me.body["username"], "alice");
+}
+
+#[tokio::test]
+async fn a_link_started_before_logout_is_refused() {
+    let p = mock_provider().await;
+    let mut vars = oidc_vars(&p);
+    vars.retain(|(k, _)| *k != "SIGNUP");
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let s = server(&vars).await;
+    let res = s
+        .send(
+            Request::post("/api/v1/auth/signup"),
+            Some(json!({"username": "alice", "password": "a long password"})),
+        )
+        .await;
+    let cookie = format!("ferrofolio_session={}", res.body["token"].as_str().unwrap());
+    let start = s
+        .send(
+            Request::get("/api/v1/auth/oidc/start?link=true").header(header::COOKIE, &cookie),
+            None,
+        )
+        .await;
+    let auth_url = url::Url::parse(start.location.as_deref().unwrap()).unwrap();
+    let q = |k: &str| {
+        auth_url
+            .query_pairs()
+            .find(|(n, _)| n == k)
+            .unwrap()
+            .1
+            .into_owned()
+    };
+    *p.next.lock().unwrap() = Next {
+        nonce: q("nonce"),
+        subject: "alice-sub".into(),
+        username: "alice".into(),
+        groups: vec![],
+    };
+    let res = s
+        .send(
+            Request::post("/api/v1/auth/logout")
+                .header(header::COOKIE, &cookie)
+                .header("x-ferrofolio-csrf", "1"),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    let flow = start.cookies[0].split(';').next().unwrap().to_owned();
+    let res = s
+        .send(
+            Request::get(format!(
+                "/api/v1/auth/oidc/callback?code=abc&state={}",
+                q("state")
+            ))
+            .header(header::COOKIE, flow),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 303);
+    assert!(res.location.unwrap().contains("login_error"));
+    // Nothing was linked: the provider identity has no account.
+    let (_, session) = s.sso_in(&p, "alice-sub", "alice", "", &[]).await;
+    if let Some(session) = session {
+        let me = s
+            .send(
+                Request::get("/api/v1/auth/me").header(header::COOKIE, session),
+                None,
+            )
+            .await;
+        assert_ne!(me.body["username"], "alice");
+    }
 }
 
 #[tokio::test]
