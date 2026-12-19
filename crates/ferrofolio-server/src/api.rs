@@ -1,13 +1,21 @@
 //! HTTP routes. Everything clients use lives under `/api/v1`.
 
+use std::sync::Arc;
+
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
 use ferrofolio_types::{ApiError, AuthMethods, Health, HealthStatus, OidcInfo, SystemInfo};
-use utoipa::OpenApi;
+use utoipa::openapi::security::{
+    ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
+};
+use utoipa::{Modify, OpenApi};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::app::AppState;
+use crate::{accounts, auth, portfolios};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -15,16 +23,121 @@ use crate::app::AppState;
         title = "ferrofolio API",
         description = "API of the ferrofolio portfolio tracker."
     ),
-    paths(health, system),
-    components(schemas(ApiError))
+    components(schemas(ApiError)),
+    modifiers(&SessionAuth)
 )]
 pub struct ApiDoc;
 
+/// Documents the two ways to send the session token.
+struct SessionAuth;
+
+impl Modify for SessionAuth {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_with(Default::default);
+        components.add_security_scheme(
+            "session",
+            SecurityScheme::Http(
+                HttpBuilder::new()
+                    .scheme(HttpAuthScheme::Bearer)
+                    .description(Some("Session token from sign-up or login."))
+                    .build(),
+            ),
+        );
+        components.add_security_scheme(
+            "session_cookie",
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                auth::COOKIE_NAME,
+                "Set by sign-up and login. Requests that change data must also send the X-Ferrofolio-Csrf header.",
+            ))),
+        );
+    }
+}
+
+/// All routes with their OpenAPI description.
+pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
+    OpenApiRouter::with_openapi(ApiDoc::openapi())
+        .routes(routes!(health))
+        .routes(routes!(system))
+        .merge(auth::routes())
+        .merge(portfolios::routes())
+        .merge(accounts::routes())
+        .split_for_parts()
+        .map_doc(add_cookie_auth)
+}
+
+trait MapDoc {
+    fn map_doc(self, f: fn(&mut utoipa::openapi::OpenApi)) -> Self;
+}
+
+impl MapDoc for (Router<AppState>, utoipa::openapi::OpenApi) {
+    fn map_doc(mut self, f: fn(&mut utoipa::openapi::OpenApi)) -> Self {
+        f(&mut self.1);
+        self
+    }
+}
+
+/// Every operation that takes the bearer session also takes the cookie.
+fn add_cookie_auth(doc: &mut utoipa::openapi::OpenApi) {
+    for item in doc.paths.paths.values_mut() {
+        for op in [
+            &mut item.get,
+            &mut item.post,
+            &mut item.put,
+            &mut item.patch,
+            &mut item.delete,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(security) = op.security.as_mut()
+                && !security.is_empty()
+            {
+                security.push(SecurityRequirement::new::<_, _, &str>("session_cookie", []));
+            }
+        }
+    }
+}
+
+/// Rejections from axum's own extractors (bad path or query) come as plain
+/// text; clients get the same JSON error shape as everywhere else.
+async fn json_errors(res: axum::response::Response) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    let status = res.status();
+    let is_text = res
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.starts_with("text/plain"));
+    if !status.is_client_error() || !is_text {
+        return res;
+    }
+    let bytes = axum::body::to_bytes(res.into_body(), 4096)
+        .await
+        .unwrap_or_default();
+    let message = String::from_utf8_lossy(&bytes).trim().to_owned();
+    let code = match status {
+        StatusCode::NOT_FOUND => "not_found",
+        StatusCode::METHOD_NOT_ALLOWED => "method_not_allowed",
+        StatusCode::PAYLOAD_TOO_LARGE => "too_large",
+        _ => "invalid",
+    };
+    (
+        status,
+        Json(ApiError {
+            code: code.into(),
+            message,
+        }),
+    )
+        .into_response()
+}
+
 pub fn routes(state: AppState) -> Router {
-    Router::new()
-        .route("/healthz", get(health))
-        .route("/api/v1/system", get(system))
-        .route("/api/v1/openapi.json", get(openapi))
+    let (router, doc) = api();
+    let doc = Arc::new(doc);
+    router
+        .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
+        .layer(axum::middleware::from_fn(auth::renew_cookie))
+        .layer(axum::middleware::map_response(json_errors))
         .with_state(state)
 }
 
@@ -84,8 +197,8 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
     })
 }
 
-async fn openapi() -> Json<utoipa::openapi::OpenApi> {
-    Json(ApiDoc::openapi())
+async fn openapi(doc: Arc<utoipa::openapi::OpenApi>) -> Json<utoipa::openapi::OpenApi> {
+    Json((*doc).clone())
 }
 
 #[cfg(test)]

@@ -22,6 +22,19 @@ enum Command {
     Config,
     /// Exit 0 if the local server answers /healthz (for Docker HEALTHCHECK).
     Healthcheck,
+    /// Create a sign-up invitation and print its token, e.g.
+    /// `docker compose exec backend ferrofolio invite --admin`.
+    Invite {
+        /// The new user becomes an admin.
+        #[arg(long)]
+        admin: bool,
+        /// Days until the invitation expires (1 to 90).
+        #[arg(long, default_value_t = 7)]
+        days: u32,
+        /// Free-text note, e.g. who it is for.
+        #[arg(long)]
+        note: Option<String>,
+    },
 }
 
 #[tokio::main]
@@ -42,6 +55,24 @@ async fn main() -> anyhow::Result<()> {
             Ok(())
         }
         Command::Healthcheck => app::healthcheck(config.listen).await,
+        Command::Invite { admin, days, note } => {
+            let pool = db::connect(&config).await?;
+            let request = ferrofolio_types::auth::CreateInvitationRequest {
+                expires_in_days: Some(days),
+                admin,
+                note,
+            };
+            let invitation = ferrofolio_server::auth::invitations::create(&pool, None, request)
+                .await
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("{}", invitation.token.unwrap_or_default());
+            eprintln!(
+                "Invitation valid until {}{}.",
+                invitation.expires_at.format("%Y-%m-%d %H:%M UTC"),
+                if admin { " (admin)" } else { "" }
+            );
+            Ok(())
+        }
     }
 }
 

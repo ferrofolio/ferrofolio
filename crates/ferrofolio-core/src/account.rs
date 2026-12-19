@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 /// What kind of account an account is. Drives defaults (e.g. which reserve
 /// it belongs to) and which fields the UI asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum AccountKind {
     /// Current account (Girokonto).
