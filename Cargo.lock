@@ -1233,6 +1233,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrofolio-quotes"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "ferrofolio-server"
 version = "0.1.0"
 dependencies = [
@@ -1243,6 +1258,7 @@ dependencies = [
  "chrono",
  "clap",
  "ferrofolio-core",
+ "ferrofolio-quotes",
  "ferrofolio-types",
  "getrandom 0.3.4",
  "http-body-util",
@@ -1286,6 +1302,7 @@ dependencies = [
  "console_error_panic_hook",
  "ferrofolio-types",
  "gloo-net",
+ "js-sys",
  "leptos",
  "rust_decimal",
  "serde",

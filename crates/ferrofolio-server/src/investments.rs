@@ -12,7 +12,7 @@ use chrono::{Datelike, Duration, NaiveDate};
 use ferrofolio_core::investment::valid_isin;
 use ferrofolio_core::{Action, Currency, Money, SavingsInterval};
 use ferrofolio_types::portfolio::{
-    CreateHolding, CreateSavingsPlan, Holding, SavingsPlan, UpdateHolding, UpdateSavingsPlan,
+    CreateHolding, CreateSavingsPlan, Holding, PriceMode, SavingsPlan, UpdateHolding, UpdateSavingsPlan,
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
@@ -93,9 +93,18 @@ type HoldingRow = (
     Option<String>,
     String,
     String,
+    Option<String>,
+    String,
 );
 
+/// Days after which a price counts as stale.
+const STALE_DAYS: i64 = 5;
+
 /// Positions of a portfolio, or of one holding when `only` is set.
+///
+/// In `auto` mode the newest market quote is used when it is at least as
+/// recent as the manual price, converted into the account's currency with
+/// ECB rates; otherwise the manual price.
 pub async fn load_holdings(
     db: &SqlitePool,
     portfolio_id: Uuid,
@@ -103,7 +112,7 @@ pub async fn load_holdings(
 ) -> ApiResult<Vec<Holding>> {
     let rows: Vec<HoldingRow> = sqlx::query_as(
         "SELECT h.id, h.account_id, h.name, h.isin, h.symbol, h.asset_class, h.quantity, h.cost_basis,
-                h.price, h.price_as_of, h.source, a.currency
+                h.price, h.price_as_of, h.source, a.currency, h.instrument_id, h.price_mode
          FROM holdings h JOIN accounts a ON a.id = h.account_id
          WHERE a.portfolio_id = ? AND (? IS NULL OR h.id = ?)
          ORDER BY a.name, h.name, h.id",
@@ -113,13 +122,73 @@ pub async fn load_holdings(
     .bind(only.map(|u| u.to_string()))
     .fetch_all(db)
     .await?;
+    let instruments: Vec<String> = rows.iter().filter_map(|r| r.12.clone()).collect();
+    let quotes = crate::market::latest_quotes(db, &instruments).await?;
+    let rates = if quotes.is_empty() {
+        Default::default()
+    } else {
+        crate::market::latest_rates(db).await?
+    };
+    let today = today();
     rows.into_iter()
         .map(|r| {
-            let (id, account_id, name, isin, symbol, class, quantity, cost, price, as_of, source, cur) = r;
+            let (
+                id,
+                account_id,
+                name,
+                isin,
+                symbol,
+                class,
+                quantity,
+                cost,
+                price,
+                as_of,
+                source,
+                cur,
+                instrument,
+                mode,
+            ) = r;
             let cur = currency(&cur)?;
             let quantity = dec(&quantity)?;
             let cost_basis = dec_opt(cost)?;
-            let price = dec_opt(price)?;
+            let manual_price = dec_opt(price)?;
+            let manual_day = as_of.as_deref().map(date).transpose()?;
+            let price_mode: PriceMode = from_db(&mode)?;
+            let quote = instrument
+                .as_ref()
+                .filter(|_| price_mode == PriceMode::Auto)
+                .and_then(|i| quotes.get(i))
+                .filter(|q| manual_day.is_none_or(|d| q.day >= d))
+                .and_then(|q| {
+                    let converted =
+                        ferrofolio_quotes::fx::convert(q.close, &q.currency, cur.as_str(), |c| {
+                            rates.get(c).copied()
+                        })?;
+                    Some((q, converted.round_dp(6).normalize()))
+                });
+            let (price, price_day, price_source, price_time, quoted_price) = match quote {
+                Some((q, converted)) => (
+                    Some(converted),
+                    Some(q.day),
+                    Some(q.source.clone()),
+                    Some(q.time),
+                    (q.currency != cur.as_str())
+                        .then(|| {
+                            q.currency
+                                .parse::<Currency>()
+                                .ok()
+                                .map(|c| Money::new(q.close, c))
+                        })
+                        .flatten(),
+                ),
+                None => (
+                    manual_price,
+                    manual_day,
+                    manual_price.map(|_| "manual".to_owned()),
+                    None,
+                    None,
+                ),
+            };
             let value = price.map(|p| (p * quantity).round_dp(2));
             let gain = match (value, cost_basis) {
                 (Some(v), Some(c)) => Some(v - c),
@@ -135,7 +204,12 @@ pub async fn load_holdings(
                 quantity,
                 cost_basis: cost_basis.map(|c| Money::new(c, cur)),
                 price: price.map(|p| Money::new(p, cur)),
-                price_as_of: as_of.as_deref().map(date).transpose()?,
+                price_as_of: price_day,
+                price_mode,
+                price_source,
+                price_time,
+                quoted_price,
+                price_stale: price_day.is_some_and(|d| (today - d).num_days() > STALE_DAYS),
                 value: value.map(|v| Money::new(v.normalize(), cur)),
                 gain: gain.map(|g| Money::new(g.normalize(), cur)),
                 source,
@@ -201,27 +275,44 @@ pub async fn create_holding(
     let cost = non_negative("cost_basis", req.cost_basis)?;
     let price = non_negative("price", req.price)?;
     let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
+    let isin = clean_isin(req.isin.as_deref())?;
+    let symbol = clean_optional("symbol", req.symbol.as_deref(), 20)?;
+    let mode = req.price_mode.unwrap_or_default();
+    let instrument = crate::market::ensure_instrument(
+        &state.db,
+        isin.as_deref(),
+        symbol.as_deref(),
+        req.asset_class,
+        &name,
+    )
+    .await?;
     let holding_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO holdings (id, account_id, name, isin, symbol, asset_class, quantity, cost_basis, price, price_as_of)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO holdings (id, account_id, name, isin, symbol, asset_class, quantity, cost_basis, price, price_as_of,
+                               instrument_id, price_mode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(holding_id.to_string())
     .bind(account_id.to_string())
-    .bind(name)
-    .bind(clean_isin(req.isin.as_deref())?)
-    .bind(clean_optional("symbol", req.symbol.as_deref(), 20)?)
+    .bind(&name)
+    .bind(&isin)
+    .bind(&symbol)
     .bind(to_db(&req.asset_class))
     .bind(quantity.to_string())
     .bind(cost.map(|c| c.to_string()))
     .bind(price.map(|p| p.to_string()))
     .bind(as_of.map(|d| d.format("%Y-%m-%d").to_string()))
+    .bind(instrument.map(|i| i.to_string()))
+    .bind(to_db(&mode))
     .execute(&state.db)
     .await
     .map_err(|e| match AppError::from(e) {
         AppError::Conflict(_) => AppError::Conflict("this ISIN is already in the account".into()),
         other => other,
     })?;
+    if let (Some(i), PriceMode::Auto) = (instrument, mode) {
+        crate::market::refresh_instrument(&state.db, &state.market, i).await;
+    }
     let holding = load_holdings(&state.db, id, Some(holding_id))
         .await?
         .pop()
@@ -268,7 +359,8 @@ pub async fn update_holding(
             quantity = COALESCE(?, quantity),
             cost_basis = COALESCE(?, cost_basis),
             price = COALESCE(?, price),
-            price_as_of = COALESCE(?, price_as_of)
+            price_as_of = COALESCE(?, price_as_of),
+            price_mode = COALESCE(?, price_mode)
          WHERE id = ?",
     )
     .bind(name)
@@ -277,6 +369,7 @@ pub async fn update_holding(
     .bind(cost.map(|c| c.to_string()))
     .bind(price.map(|p| p.to_string()))
     .bind(as_of.map(|d| d.format("%Y-%m-%d").to_string()))
+    .bind(req.price_mode.map(|m| to_db(&m)))
     .bind(holding_id.to_string())
     .execute(&state.db)
     .await?;

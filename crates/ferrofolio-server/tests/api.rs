@@ -34,6 +34,11 @@ impl TestServer {
             .map(|(k, v)| (format!("FERROFOLIO_{k}"), (*v).to_owned()))
             .collect();
         map.insert("FERROFOLIO_DATA_DIR".into(), dir.to_string_lossy().into_owned());
+        // No market data from the internet in tests; tests/market.rs mocks it.
+        map.entry("FERROFOLIO_QUOTES_PROVIDERS".into())
+            .or_insert_with(|| "off".into());
+        map.entry("FERROFOLIO_FX_RATES".into())
+            .or_insert_with(|| "off".into());
         let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
         TestServer {
