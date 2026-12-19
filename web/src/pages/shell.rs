@@ -21,10 +21,17 @@ pub enum Page {
     Accounts,
     Reserves,
     Settings,
-    /// Detail page of one position.
-    Holding(Uuid),
-    /// Detail page of one account.
-    Account(Uuid),
+    /// Detail page of one position. The portfolio is part of the address,
+    /// so a bookmark opens the right one whatever is selected.
+    Holding {
+        portfolio: Uuid,
+        id: Uuid,
+    },
+    /// Detail page of one account, with its portfolio like `Holding`.
+    Account {
+        portfolio: Uuid,
+        id: Uuid,
+    },
 }
 
 /// A top-level section and the sub-pages in it.
@@ -54,18 +61,14 @@ impl Page {
             Page::Accounts => "#/konten".into(),
             Page::Reserves => "#/konten/ruecklagen".into(),
             Page::Settings => "#/einstellungen".into(),
-            Page::Holding(id) => format!("#/depot/position/{id}"),
-            Page::Account(id) => format!("#/konten/konto/{id}"),
+            Page::Holding { portfolio, id } => format!("#/portfolio/{portfolio}/depot/position/{id}"),
+            Page::Account { portfolio, id } => format!("#/portfolio/{portfolio}/konten/konto/{id}"),
         }
     }
 
     fn from_hash(hash: &str) -> Page {
-        let id = |prefix: &str| hash.strip_prefix(prefix).and_then(|s| Uuid::parse_str(s).ok());
-        if let Some(id) = id("#/depot/position/") {
-            return Page::Holding(id);
-        }
-        if let Some(id) = id("#/konten/konto/") {
-            return Page::Account(id);
+        if let Some(page) = Self::detail_from_hash(hash) {
+            return page;
         }
         Page::ALL
             .into_iter()
@@ -73,11 +76,38 @@ impl Page {
             .unwrap_or(Page::Overview)
     }
 
+    /// `#/portfolio/{portfolio}/depot/position/{id}` or
+    /// `#/portfolio/{portfolio}/konten/konto/{id}`.
+    fn detail_from_hash(hash: &str) -> Option<Page> {
+        let rest = hash.strip_prefix("#/portfolio/")?;
+        let (portfolio, rest) = rest.split_once('/')?;
+        let portfolio = Uuid::parse_str(portfolio).ok()?;
+        if let Some(id) = rest.strip_prefix("depot/position/") {
+            return Some(Page::Holding {
+                portfolio,
+                id: Uuid::parse_str(id).ok()?,
+            });
+        }
+        let id = rest.strip_prefix("konten/konto/")?;
+        Some(Page::Account {
+            portfolio,
+            id: Uuid::parse_str(id).ok()?,
+        })
+    }
+
+    /// The portfolio named in the address, on detail pages.
+    pub fn portfolio(self) -> Option<Uuid> {
+        match self {
+            Page::Holding { portfolio, .. } | Page::Account { portfolio, .. } => Some(portfolio),
+            _ => None,
+        }
+    }
+
     pub fn section(self) -> Section {
         match self {
             Page::Overview => Section::Overview,
-            Page::Holdings | Page::Plans | Page::Holding(_) => Section::Depot,
-            Page::Accounts | Page::Reserves | Page::Account(_) => Section::Cash,
+            Page::Holdings | Page::Plans | Page::Holding { .. } => Section::Depot,
+            Page::Accounts | Page::Reserves | Page::Account { .. } => Section::Cash,
             Page::Settings => Section::Settings,
         }
     }
@@ -90,8 +120,8 @@ impl Page {
             Page::Accounts => "Konten",
             Page::Reserves => "Rücklagen",
             Page::Settings => "Einstellungen",
-            Page::Holding(_) => "Position",
-            Page::Account(_) => "Konto",
+            Page::Holding { .. } => "Position",
+            Page::Account { .. } => "Konto",
         }
     }
 }
@@ -164,8 +194,20 @@ pub struct Portfolios {
 
 impl Portfolios {
     pub fn current(&self) -> Option<Portfolio> {
-        let id = self.selected.get()?;
+        self.find(self.selected.get()?)
+    }
+
+    pub fn find(&self, id: Uuid) -> Option<Portfolio> {
         self.list.with(|l| l.iter().find(|p| p.id == id).cloned())
+    }
+
+    /// Select the portfolio a detail address names, if the user can see it.
+    fn follow(&self, page: Page) {
+        let Some(id) = page.portfolio() else { return };
+        let known = self.list.with_untracked(|l| l.iter().any(|p| p.id == id));
+        if known && self.selected.get_untracked() != Some(id) {
+            self.selected.set(Some(id));
+        }
     }
 }
 
@@ -183,19 +225,22 @@ pub fn Shell() -> impl IntoView {
     let page = RwSignal::new(Page::from_hash(&current_hash()));
     let nav_ctx = Nav(page);
     provide_context(nav_ctx);
-    let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
-        page.set(Page::from_hash(&current_hash()));
-    });
-    on_cleanup(move || hash_listener.remove());
-    let section = Memo::new(move |_| page.get().section());
-    // Detail pages replace their section's list.
-    let detail =
-        Memo::new(move |_| Some(page.get()).filter(|p| matches!(p, Page::Holding(_) | Page::Account(_))));
     let portfolios = Portfolios {
         list: RwSignal::new(Vec::new()),
         selected: RwSignal::new(None),
     };
     provide_context(portfolios);
+    // Typed addresses, bookmarks and the back button: a detail page brings
+    // its portfolio along.
+    let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
+        let target = Page::from_hash(&current_hash());
+        portfolios.follow(target);
+        page.set(target);
+    });
+    on_cleanup(move || hash_listener.remove());
+    let section = Memo::new(move |_| page.get().section());
+    // Detail pages replace their section's list.
+    let detail = Memo::new(move |_| Some(page.get()).filter(|p| p.portfolio().is_some()));
     let loaded = RwSignal::new(false);
     // A failed load is not an empty account: it gets a retry, not the
     // first-portfolio form.
@@ -208,6 +253,7 @@ pub fn Shell() -> impl IntoView {
                     let stored = stored_selection().filter(|id| list.iter().any(|p| p.id == *id));
                     portfolios.selected.set(stored.or(list.first().map(|p| p.id)));
                     portfolios.list.set(list);
+                    portfolios.follow(page.get_untracked());
                     loaded.set(true);
                 }
                 Err(e) => load_error.set(Some(e.message)),
@@ -293,14 +339,18 @@ pub fn Shell() -> impl IntoView {
                     (Section::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),
                     (_, None) => view! { <CreatePortfolioCard first=true /> }.into_any(),
                     (Section::Overview, Some(p)) => view! { <super::dashboard::Dashboard portfolio=p /> }.into_any(),
-                    (Section::Depot, Some(p)) => match detail.get() {
-                        Some(Page::Holding(id)) => view! { <super::detail::HoldingDetail portfolio=p id /> }.into_any(),
-                        _ => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
-                    },
-                    (Section::Cash, Some(p)) => match detail.get() {
-                        Some(Page::Account(id)) => view! { <super::detail::AccountDetail portfolio=p id /> }.into_any(),
-                        _ => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
-                    },
+                    // A detail page shows the portfolio of its address; one the
+                    // user cannot see is reported, not looked up in another.
+                    (_, Some(_)) if detail.get().is_some() => {
+                        let target = detail.get().unwrap_or(Page::Overview);
+                        match (target, target.portfolio().and_then(|id| portfolios.find(id))) {
+                            (Page::Holding { id, .. }, Some(p)) => view! { <super::detail::HoldingDetail portfolio=p id /> }.into_any(),
+                            (Page::Account { id, .. }, Some(p)) => view! { <super::detail::AccountDetail portfolio=p id /> }.into_any(),
+                            _ => view! { <super::detail::UnknownPortfolio page=target /> }.into_any(),
+                        }
+                    }
+                    (Section::Depot, Some(p)) => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
+                    (Section::Cash, Some(p)) => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
                 }}
             </Show>
         </main>
@@ -310,6 +360,7 @@ pub fn Shell() -> impl IntoView {
 #[component]
 fn PortfolioSwitcher() -> impl IntoView {
     let portfolios = expect_context::<Portfolios>();
+    let nav = Nav::get();
     view! {
         <Show when=move || { portfolios.list.with(|l| l.len() > 1) }>
             <select
@@ -317,6 +368,11 @@ fn PortfolioSwitcher() -> impl IntoView {
                 on:change=move |ev| {
                     if let Ok(id) = Uuid::parse_str(&event_target_value(&ev)) {
                         portfolios.selected.set(Some(id));
+                        // A detail page belongs to the portfolio left behind.
+                        let shown = nav.0.get_untracked();
+                        if shown.portfolio().is_some_and(|p| p != id) {
+                            nav.go(shown.section().home());
+                        }
                     }
                 }
             >
@@ -440,5 +496,27 @@ pub fn SectionHeader(
                 {actions.map(|a| a.run())}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_addresses_carry_the_portfolio() {
+        let portfolio = Uuid::from_u128(1);
+        let id = Uuid::from_u128(2);
+        for page in [Page::Holding { portfolio, id }, Page::Account { portfolio, id }] {
+            assert_eq!(Page::from_hash(&page.hash()), page);
+            assert_eq!(page.portfolio(), Some(portfolio));
+        }
+        for page in Page::ALL {
+            assert_eq!(Page::from_hash(&page.hash()), page);
+            assert_eq!(page.portfolio(), None);
+        }
+        // Old addresses without a portfolio and broken ids fall back.
+        assert_eq!(Page::from_hash(&format!("#/depot/position/{id}")), Page::Overview);
+        assert_eq!(Page::from_hash("#/portfolio/x/depot/position/y"), Page::Overview);
     }
 }

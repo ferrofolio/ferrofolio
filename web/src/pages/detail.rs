@@ -52,6 +52,21 @@ fn DetailHeader(
     }
 }
 
+/// A detail address whose portfolio the user cannot see (deleted, or no
+/// longer shared with them).
+#[component]
+pub fn UnknownPortfolio(page: Page) -> impl IntoView {
+    let (back, back_label, title) = match page {
+        Page::Account { .. } => (Page::Accounts, "Konten", "Konto nicht gefunden"),
+        _ => (Page::Holdings, "Depot", "Position nicht gefunden"),
+    };
+    view! {
+        <DetailHeader back back_label title>
+            "Das Portfolio dazu gibt es nicht mehr oder es ist nicht mehr für dich freigegeben."
+        </DetailHeader>
+    }
+}
+
 /// Big number with its change over the chosen range, the range picker and
 /// the chart.
 #[component]
@@ -266,7 +281,7 @@ pub fn HoldingDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
                 <DetailHeader back=Page::Holdings back_label="Depot" title="Position nicht gefunden">
-                    "Sie wurde gelöscht oder gehört zu einem anderen Portfolio."
+                    "Sie wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
             Some(Ok(Some(d))) => view! { <HoldingView pid data=d can_edit reload /> }.into_any(),
@@ -442,7 +457,9 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
                 // Only leave if the user is still on this position.
-                Ok(()) if nav.0.get_untracked() == Page::Holding(hid) => nav.go(Page::Holdings),
+                Ok(()) if matches!(nav.0.get_untracked(), Page::Holding { id, .. } if id == hid) => {
+                    nav.go(Page::Holdings)
+                }
                 Ok(()) => {}
                 Err(e) => {
                     let _ = delete_error.try_set(Some(e.message));
@@ -461,7 +478,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             {account.as_ref().map(|a| {
                 let aid = a.id;
                 view! {
-                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account(aid))>
+                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account { portfolio: pid, id: aid })>
                         {a.name.clone()}
                     </button>
                 }
@@ -814,7 +831,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
                 <DetailHeader back=Page::Accounts back_label="Konten" title="Konto nicht gefunden">
-                    "Es wurde gelöscht oder gehört zu einem anderen Portfolio."
+                    "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
             Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit reload /> }.into_any(),
@@ -974,7 +991,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                                         view! { <span class=format!("text-xs font-medium {class}")>{pct}</span> }
                                     });
                                     view! {
-                                        <button type="button" class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left" on:click=move |_| nav.go(Page::Holding(id))>
+                                        <button type="button" class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left" on:click=move |_| nav.go(Page::Holding { portfolio: pid, id })>
                                             <div class="min-w-0">
                                                 <div class="truncate font-medium">{h.name.clone()}</div>
                                                 <div class="text-muted-foreground text-xs">{format!("{} Stück", quantity_text(h.quantity))}</div>
