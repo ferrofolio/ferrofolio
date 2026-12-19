@@ -215,9 +215,15 @@ impl Config {
             admin_dashboard: env.bool("ADMIN_DASHBOARD", false)?,
             session_ttl: match env.string("SESSION_TTL")? {
                 None => Duration::from_secs(30 * 86_400),
-                Some(s) => parse_duration(&s).ok_or_else(|| {
-                    invalid("SESSION_TTL", format!("expected e.g. 30d, 12h or 90m, got {s:?}"))
-                })?,
+                Some(s) => {
+                    let d = parse_duration(&s).ok_or_else(|| {
+                        invalid("SESSION_TTL", format!("expected e.g. 30d, 12h or 90m, got {s:?}"))
+                    })?;
+                    if d < Duration::from_secs(60) || d > Duration::from_secs(3650 * 86_400) {
+                        return Err(invalid("SESSION_TTL", "must be between 1m and 3650d"));
+                    }
+                    d
+                }
             },
             encryption: env.choice(
                 "ENCRYPTION_MODE",
@@ -517,6 +523,16 @@ mod tests {
         );
         assert!(config(&[("QUOTES_PROVIDERS", "bloomberg")]).is_err());
         assert!(config(&[("QUOTES_INTERVAL", "1m")]).is_err());
+    }
+
+    #[test]
+    fn session_ttl_bounds() {
+        assert!(config(&[("SESSION_TTL", "18446744073709551615")]).is_err());
+        assert!(config(&[("SESSION_TTL", "10s")]).is_err());
+        assert_eq!(
+            config(&[("SESSION_TTL", "60s")]).unwrap().session_ttl,
+            Duration::from_secs(60)
+        );
     }
 
     #[test]
