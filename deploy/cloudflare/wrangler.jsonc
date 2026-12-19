@@ -7,7 +7,7 @@
 // UI (web/dist) as static assets and answers the API from that snapshot.
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "ferrofolio",
+  "name": "ferrofolio-demo",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },

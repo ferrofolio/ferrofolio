@@ -23,7 +23,7 @@ existing Worker, Settings, Build, Connect):
 | Setting | Value |
 | --- | --- |
 | Repository | `ferrofolio/ferrofolio` |
-| Worker name | `ferrofolio` (must match `name` in `wrangler.jsonc`) |
+| Worker name | `ferrofolio-demo` (must match `name` in `wrangler.jsonc`) |
 | Git branch | `main` |
 | Root directory | `deploy/cloudflare` |
 | Build command | `bash build.sh` |
@@ -32,7 +32,7 @@ existing Worker, Settings, Build, Connect):
 `build.sh` installs Rust and Trunk (the build image has neither), builds the
 web UI and records the snapshot; a fresh build takes roughly 5 to 10 minutes on the free
 plan's 2 vCPUs, within the 20-minute limit. The demo is then at
-`https://ferrofolio.<your-subdomain>.workers.dev`; a custom domain can
+`https://ferrofolio-demo.<your-subdomain>.workers.dev`; a custom domain can
 be added in the Worker's settings. Prices in the snapshot are those of the
 last build; "Retry build" on the latest deployment refreshes them.
 
