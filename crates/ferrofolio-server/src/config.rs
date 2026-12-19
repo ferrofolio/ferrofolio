@@ -42,6 +42,13 @@ pub struct Config {
     pub master_key: Option<Secret>,
 
     pub quotes: QuotesConfig,
+
+    /// Public demo: seeds a sample portfolio, shows the demo login on the
+    /// login screen and turns off sign-up and password changes.
+    pub demo: bool,
+    /// How often the demo data is reset; `None` keeps it until restart.
+    #[serde(with = "duration_secs_opt")]
+    pub demo_reset: Option<Duration>,
 }
 
 /// Market data: which providers, how often, where.
@@ -157,7 +164,22 @@ impl Config {
             }),
         };
 
-        let config = Config {
+        let demo = env.bool("DEMO", false)?;
+        let demo_reset = match env.string("DEMO_RESET")? {
+            None => Some(Duration::from_secs(3600)),
+            Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "0") => None,
+            Some(s) => {
+                let d = parse_duration(&s).ok_or_else(|| {
+                    invalid("DEMO_RESET", format!("expected e.g. 1h, 30m or off, got {s:?}"))
+                })?;
+                if d < Duration::from_secs(5 * 60) {
+                    return Err(invalid("DEMO_RESET", "must be at least 5m"));
+                }
+                Some(d)
+            }
+        };
+
+        let mut config = Config {
             listen: env.parse("LISTEN", "0.0.0.0:8080".parse().expect("valid default"))?,
             data_dir,
             database_url,
@@ -217,7 +239,12 @@ impl Config {
             },
             master_key: env.string("MASTER_KEY")?.map(Secret),
             quotes: quotes_config(&env)?,
+            demo,
+            demo_reset,
         };
+        if config.demo {
+            config.enable_demo();
+        }
         config.validate()?;
         Ok(config)
     }
@@ -263,6 +290,15 @@ impl Config {
             );
         }
         Ok(())
+    }
+
+    /// Demo mode: visitors share the seeded account and must not lock others
+    /// out or create accounts of their own.
+    pub fn enable_demo(&mut self) {
+        self.demo = true;
+        self.signup = SignupMode::Closed;
+        self.auth_password = true;
+        self.admin_dashboard = false;
     }
 
     /// Whether `FERROFOLIO_ADMIN_USERS` names this user.
