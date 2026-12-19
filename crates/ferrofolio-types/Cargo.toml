@@ -15,6 +15,7 @@ openapi = ["dep:utoipa", "ferrofolio-core/openapi"]
 ferrofolio-core.workspace = true
 chrono.workspace = true
 rust_decimal.workspace = true
+serde_json.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 serde.workspace = true
 utoipa = { workspace = true, optional = true }

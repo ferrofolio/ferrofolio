@@ -10,6 +10,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
+use crate::auth::AuthState;
 use crate::{Config, api};
 
 /// Shared state handed to every handler.
@@ -17,15 +18,17 @@ use crate::{Config, api};
 pub struct AppState {
     pub config: Arc<Config>,
     pub db: SqlitePool,
+    pub auth: Arc<AuthState>,
 }
 
-pub fn router(config: Config, db: SqlitePool) -> Router {
+pub fn router(config: Config, db: SqlitePool) -> anyhow::Result<Router> {
     let cors = cors_layer(&config.cors_origins);
     let state = AppState {
+        auth: Arc::new(AuthState::new(&config)?),
         config: Arc::new(config),
         db,
     };
-    api::routes(state).layer(TraceLayer::new_for_http()).layer(cors)
+    Ok(api::routes(state).layer(TraceLayer::new_for_http()).layer(cors))
 }
 
 fn cors_layer(origins: &[String]) -> CorsLayer {
