@@ -821,6 +821,16 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
     assert_eq!(h[0]["quantity"], "6");
     assert_eq!(h[0]["cost_basis"]["amount"], "600");
 
+    // Price and gross amount that contradict each other are refused.
+    let conflicting = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "buy", "quantity": "10", "price": "100", "amount": "500"}),
+        )
+        .await;
+    assert_eq!(conflicting.status, 422, "{}", conflicting.body);
+
     // Selling more than held is refused and changes nothing.
     let too_much = s
         .post(

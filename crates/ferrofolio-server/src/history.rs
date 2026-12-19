@@ -155,7 +155,8 @@ pub async fn holding_history(
         .bind(holding_id.to_string())
         .fetch_one(&state.db)
         .await?;
-    let points = match instrument {
+    let auto = holding.price_mode == ferrofolio_types::portfolio::PriceMode::Auto;
+    let points = match instrument.filter(|_| auto) {
         Some(i) => {
             let rates = Rates::load(&state.db).await?;
             price_series(&state.db, &rates, &i, currency).await?
@@ -310,6 +311,7 @@ pub async fn portfolio_history(
     let mut points = Vec::with_capacity(days.len());
     for d in days {
         let (mut value, mut invested, mut cost) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
+        let mut convertible = true;
         for (i, h) in all.iter().enumerate() {
             while cursors[i].map_or(0, |c| c + 1) < h.points.len()
                 && h.points[cursors[i].map_or(0, |c| c + 1)].day <= d
@@ -320,10 +322,24 @@ pub async fn portfolio_history(
                 continue;
             };
             let from = h.currency.as_str();
-            let convert = |v: Decimal| rates.convert(v, from, base.as_str(), d).unwrap_or(v);
-            value += convert(p.value);
-            invested += convert(p.invested.unwrap_or(p.value));
-            cost += p.invested.map(convert).unwrap_or_default();
+            // Without an exchange rate for the day the total is unknown;
+            // an unconverted amount must not be added as base currency.
+            let convert = |v: Decimal| rates.convert(v, from, base.as_str(), d);
+            match (
+                convert(p.value),
+                convert(p.invested.unwrap_or(p.value)),
+                p.invested.map(convert),
+            ) {
+                (Some(v), Some(inv), c) if c.is_none_or(|c| c.is_some()) => {
+                    value += v;
+                    invested += inv;
+                    cost += c.flatten().unwrap_or_default();
+                }
+                _ => convertible = false,
+            }
+        }
+        if !convertible {
+            continue;
         }
         points.push(HistoryPoint {
             day: d,
@@ -339,8 +355,17 @@ pub async fn portfolio_history(
     }))
 }
 
-/// id, quantity, instrument, manual price, cost basis.
-type PositionRow = (String, String, Option<String>, Option<String>, Option<String>);
+/// id, quantity, instrument, manual price, cost basis, price mode, manual
+/// price date.
+type PositionRow = (
+    String,
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<String>,
+);
 
 /// Sum of quantity × price over the positions of a securities account,
 /// and what was invested in them.
@@ -351,7 +376,8 @@ type PositionRow = (String, String, Option<String>, Option<String>, Option<Strin
 /// quantity and cost it had that day, one without with today's.
 async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> ApiResult<Vec<HistoryPoint>> {
     let positions: Vec<PositionRow> = sqlx::query_as(
-        "SELECT id, quantity, instrument_id, price, cost_basis FROM holdings WHERE account_id = ?",
+        "SELECT id, quantity, instrument_id, price, cost_basis, price_mode, price_as_of
+         FROM holdings WHERE account_id = ?",
     )
     .bind(account.to_string())
     .fetch_all(db)
@@ -364,29 +390,44 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
         costs: Vec<(NaiveDate, Decimal)>,
         points: Vec<HistoryPoint>,
         fallback: Option<Decimal>,
+        fallback_day: Option<NaiveDate>,
     }
     let mut series = Vec::new();
-    for (id, quantity, instrument, manual, cost) in positions {
+    for (id, quantity, instrument, manual, cost, mode, as_of) in positions {
+        let id = Uuid::parse_str(&id).map_err(|e| bad_data("id", e))?;
+        // Quantity and cost per day from one read of the ledger, so both
+        // describe the same set of transactions.
+        let ledger = crate::transactions::load(db, id, currency).await?;
+        let auto = from_db::<ferrofolio_types::portfolio::PriceMode>(&mode)?
+            == ferrofolio_types::portfolio::PriceMode::Auto;
         series.push(Series {
             quantity: dec(&quantity)?,
             cost: cost.as_deref().map(dec).transpose()?.unwrap_or_default(),
-            changes: crate::transactions::quantity_changes(db, &id).await?,
-            costs: cost_steps(db, &id, currency).await?,
-            points: match &instrument {
+            changes: quantity_changes(&ledger),
+            costs: cost_steps(&ledger),
+            // A manually priced position ignores cached quotes, like the
+            // current valuation does.
+            points: match instrument.as_deref().filter(|_| auto) {
                 Some(i) => price_series(db, &rates, i, currency).await?,
                 None => Vec::new(),
             },
             fallback: manual.as_deref().map(dec).transpose()?,
+            fallback_day: as_of
+                .as_deref()
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
         });
     }
     let days: std::collections::BTreeSet<NaiveDate> = series
         .iter()
         .flat_map(|s| {
-            // Trade days too, so positions without quotes still show up.
+            // Trade days and the manual price's day too, so positions
+            // without quotes still show up.
+            let manual = s.fallback.and(s.fallback_day).filter(|_| s.points.is_empty());
             s.points
                 .iter()
                 .map(|p| p.day)
                 .chain(s.changes.iter().map(|c| c.0))
+                .chain(manual)
         })
         .collect();
     let mut cursors = vec![0usize; series.len()];
@@ -416,9 +457,12 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
             };
             invested += cost;
             let price = s.points.get(cursors[i]).map(|p| p.value).or(s.fallback);
-            if let Some(price) = price {
-                total += quantity * price;
-            }
+            // Without any price the position counts at cost, as in the
+            // current valuation.
+            total += match price {
+                Some(price) => quantity * price,
+                None => cost,
+            };
         }
         out.push(HistoryPoint {
             day: d,
@@ -430,20 +474,28 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
     Ok(out)
 }
 
-/// Cost basis of a position after each of its transactions, by day.
-async fn cost_steps(
-    db: &SqlitePool,
-    holding: &str,
-    currency: Currency,
-) -> ApiResult<Vec<(NaiveDate, Decimal)>> {
-    let Ok(id) = Uuid::parse_str(holding) else {
-        return Ok(Vec::new());
-    };
-    let list = crate::transactions::load(db, id, currency).await?;
-    Ok((0..list.len())
-        .filter_map(|i| {
-            let t = crate::transactions::totals(&list[..=i]).ok()?;
-            Some((list[i].day, t.cost))
+/// Quantity changes of a position by day, oldest first.
+fn quantity_changes(ledger: &[ferrofolio_types::portfolio::Transaction]) -> Vec<(NaiveDate, Decimal)> {
+    use ferrofolio_types::portfolio::TransactionKind;
+    ledger
+        .iter()
+        .filter_map(|t| {
+            let q = t.quantity.unwrap_or_default();
+            match t.kind {
+                TransactionKind::Buy => Some((t.day, q)),
+                TransactionKind::Sell => Some((t.day, -q)),
+                TransactionKind::Dividend => None,
+            }
         })
-        .collect())
+        .collect()
+}
+
+/// Cost basis of a position after each of its transactions, by day.
+fn cost_steps(ledger: &[ferrofolio_types::portfolio::Transaction]) -> Vec<(NaiveDate, Decimal)> {
+    (0..ledger.len())
+        .filter_map(|i| {
+            let t = crate::transactions::totals(&ledger[..=i]).ok()?;
+            Some((ledger[i].day, t.cost))
+        })
+        .collect()
 }

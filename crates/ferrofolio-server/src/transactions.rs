@@ -15,7 +15,6 @@ use chrono::NaiveDate;
 use ferrofolio_core::{Action, Currency, Money};
 use ferrofolio_types::portfolio::{CreateTransaction, Transaction, TransactionKind, TransactionLedger};
 use rust_decimal::Decimal;
-use sqlx::SqlitePool;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -51,8 +50,8 @@ fn ymd(d: NaiveDate) -> String {
 
 /// The position's quantity, cost basis, creation day and account currency,
 /// if it belongs to the portfolio.
-async fn position(
-    db: &SqlitePool,
+async fn position<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
     portfolio: Uuid,
     holding: Uuid,
 ) -> ApiResult<(Decimal, Option<Decimal>, NaiveDate, Currency)> {
@@ -86,7 +85,11 @@ type Row = (
 );
 
 /// Transactions of a position, oldest first.
-pub async fn load(db: &SqlitePool, holding: Uuid, currency: Currency) -> ApiResult<Vec<Transaction>> {
+pub async fn load<'e>(
+    db: impl sqlx::SqliteExecutor<'e>,
+    holding: Uuid,
+    currency: Currency,
+) -> ApiResult<Vec<Transaction>> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT id, kind, day, quantity, price, amount, fees, taxes, note, source
          FROM transactions WHERE holding_id = ? ORDER BY day, created_at, id",
@@ -168,17 +171,33 @@ pub fn totals(list: &[Transaction]) -> Result<Totals, String> {
     Ok(t)
 }
 
+/// Takes SQLite's write lock for the rest of the database transaction by
+/// writing first, so concurrent ledger edits of the same position run one
+/// after the other instead of interleaving their reads and writes.
+async fn lock(db: &mut sqlx::SqliteConnection, holding: Uuid) -> ApiResult<()> {
+    sqlx::query("UPDATE holdings SET quantity = quantity WHERE id = ?")
+        .bind(holding.to_string())
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
 /// Writes quantity and cost basis that follow from the transactions back
-/// to the position.
-async fn sync_position(db: &SqlitePool, holding: Uuid, currency: Currency) -> ApiResult<()> {
-    let list = load(db, holding, currency).await?;
-    if list.is_empty() {
-        return Ok(());
-    }
+/// to the position; refuses a ledger that sells more than it holds.
+async fn sync_position(db: &mut sqlx::SqliteConnection, holding: Uuid, currency: Currency) -> ApiResult<()> {
+    let list = load(&mut *db, holding, currency).await?;
     let t = totals(&list).map_err(AppError::invalid)?;
+    let (quantity, cost) = if list.is_empty() {
+        ("0".to_owned(), None)
+    } else {
+        (
+            t.quantity.normalize().to_string(),
+            (!t.quantity.is_zero()).then(|| t.cost.normalize().to_string()),
+        )
+    };
     sqlx::query("UPDATE holdings SET quantity = ?, cost_basis = ? WHERE id = ?")
-        .bind(t.quantity.normalize().to_string())
-        .bind((!t.quantity.is_zero()).then(|| t.cost.normalize().to_string()))
+        .bind(quantity)
+        .bind(cost)
         .bind(holding.to_string())
         .execute(db)
         .await?;
@@ -216,6 +235,8 @@ pub async fn list_transactions(
         taxes: m(t.taxes),
     }))
 }
+
+const CENT: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
 
 fn positive(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
@@ -256,7 +277,6 @@ pub async fn create_transaction(
     JsonBody(req): JsonBody<CreateTransaction>,
 ) -> ApiResult<(StatusCode, Json<Transaction>)> {
     authorize(&state.db, id, &user, Action::EditData).await?;
-    let (held, cost, created, currency) = position(&state.db, id, holding_id).await?;
     let d = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
     let quantity = positive("quantity", req.quantity)?;
     let price = positive("price", req.price)?;
@@ -268,6 +288,11 @@ pub async fn create_transaction(
         TransactionKind::Buy | TransactionKind::Sell => {
             let q = quantity.ok_or_else(|| AppError::invalid("quantity is required for buys and sells"))?;
             match (price, amount) {
+                (Some(p), Some(a)) if ((q * p).round_dp(2) - a).abs() > CENT => {
+                    return Err(AppError::invalid(
+                        "amount must equal quantity × price; give one of them",
+                    ));
+                }
                 (_, Some(a)) => (Some(q), Some(price.unwrap_or((a / q).round_dp(6)).normalize()), a),
                 (Some(p), None) => (Some(q), Some(p), (q * p).round_dp(2).normalize()),
                 (None, None) => return Err(AppError::invalid("price or amount is required")),
@@ -279,7 +304,11 @@ pub async fn create_transaction(
         }
     };
 
+    // Validation, ledger write and position update commit together or not
+    // at all.
     let mut tx = state.db.begin().await?;
+    lock(&mut tx, holding_id).await?;
+    let (held, cost, created, currency) = position(&mut *tx, id, holding_id).await?;
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE holding_id = ?")
         .bind(holding_id.to_string())
         .fetch_one(&mut *tx)
@@ -318,27 +347,13 @@ pub async fn create_transaction(
     .bind(&note)
     .execute(&mut *tx)
     .await?;
-    tx.commit().await?;
-
-    if let Err(e) = sync_position(&state.db, holding_id, currency).await {
-        // Roll back what made the ledger invalid (e.g. selling too much).
-        sqlx::query("DELETE FROM transactions WHERE id = ?")
-            .bind(tid.to_string())
-            .execute(&state.db)
-            .await?;
-        if existing == 0 {
-            sqlx::query("DELETE FROM transactions WHERE holding_id = ? AND source = 'opening'")
-                .bind(holding_id.to_string())
-                .execute(&state.db)
-                .await?;
-        }
-        return Err(e);
-    }
-    let created = load(&state.db, holding_id, currency)
+    sync_position(&mut tx, holding_id, currency).await?;
+    let created = load(&mut *tx, holding_id, currency)
         .await?
         .into_iter()
         .find(|t| t.id == tid)
         .ok_or(AppError::NotFound("transaction"))?;
+    tx.commit().await?;
     Ok((StatusCode::CREATED, Json(created)))
 }
 
@@ -364,45 +379,21 @@ pub async fn delete_transaction(
     Path((id, holding_id, transaction_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
     authorize(&state.db, id, &user, Action::EditData).await?;
-    let (_, _, _, currency) = position(&state.db, id, holding_id).await?;
-    let mut list = load(&state.db, holding_id, currency).await?;
-    let before = list.len();
-    list.retain(|t| t.id != transaction_id);
-    if list.len() == before {
+    let mut tx = state.db.begin().await?;
+    lock(&mut tx, holding_id).await?;
+    let (_, _, _, currency) = position(&mut *tx, id, holding_id).await?;
+    let deleted = sqlx::query("DELETE FROM transactions WHERE id = ? AND holding_id = ?")
+        .bind(transaction_id.to_string())
+        .bind(holding_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    if deleted.rows_affected() == 0 {
         return Err(AppError::NotFound("transaction"));
     }
-    totals(&list).map_err(AppError::invalid)?;
-    sqlx::query("DELETE FROM transactions WHERE id = ?")
-        .bind(transaction_id.to_string())
-        .execute(&state.db)
-        .await?;
-    if list.is_empty() {
-        sqlx::query("UPDATE holdings SET quantity = '0', cost_basis = NULL WHERE id = ?")
-            .bind(holding_id.to_string())
-            .execute(&state.db)
-            .await?;
-    } else {
-        sync_position(&state.db, holding_id, currency).await?;
-    }
+    // Refuses (and rolls back) when later sells would exceed what is held.
+    sync_position(&mut tx, holding_id, currency).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-/// Quantity changes of a position by day, oldest first; empty without
-/// transactions.
-pub async fn quantity_changes(db: &SqlitePool, holding: &str) -> ApiResult<Vec<(NaiveDate, Decimal)>> {
-    let rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT day, kind, quantity FROM transactions WHERE holding_id = ? AND kind IN ('buy', 'sell')
-         ORDER BY day, created_at, id",
-    )
-    .bind(holding)
-    .fetch_all(db)
-    .await?;
-    rows.into_iter()
-        .map(|(d, kind, q)| {
-            let q = dec_opt(q)?.unwrap_or_default();
-            Ok((day(&d)?, if kind == "sell" { -q } else { q }))
-        })
-        .collect()
 }
 
 #[cfg(test)]

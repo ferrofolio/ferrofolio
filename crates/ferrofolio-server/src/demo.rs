@@ -429,13 +429,14 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
             if body["kind"] != "dividend"
                 && let Some(price) = market_price(s, &history, day).await?
             {
-                body["price"] = json!(format!("{price:.2}"));
                 match body["amount"].as_str().and_then(|a| a.parse::<f64>().ok()) {
-                    // A savings plan run: fixed amount, the units follow.
-                    Some(amount) => body["quantity"] = json!(format!("{:.4}", amount / price)),
-                    None => {
-                        body.as_object_mut().map(|o| o.remove("amount"));
+                    // A savings plan run: fixed amount, the units follow and
+                    // the server derives the exact unit price.
+                    Some(amount) => {
+                        body["quantity"] = json!(format!("{:.4}", amount / price));
+                        body.as_object_mut().map(|o| o.remove("price"));
                     }
+                    None => body["price"] = json!(format!("{price:.2}")),
                 }
             }
             s.post(&uri, body).await

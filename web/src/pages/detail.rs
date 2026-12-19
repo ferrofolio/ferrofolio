@@ -93,7 +93,7 @@ pub fn ValueCard(
             (pts.first()?.1, pts.last()?.1)
         };
         let diff = last - first;
-        let pct = percent(diff, first).unwrap_or_default();
+        let pct = percent(diff, first);
         let class = if diff.is_sign_negative() && !diff.is_zero() {
             "text-red-600 dark:text-red-400"
         } else {
@@ -103,9 +103,13 @@ pub fn ValueCard(
         let text = if gain_change {
             format!("{sign}{} {unit}", amount(diff))
         } else if change_of.is_some() {
-            pct
+            pct.unwrap_or_else(|| "–".into())
         } else {
-            format!("{sign}{} {unit} ({pct})", amount(diff))
+            match pct {
+                Some(pct) => format!("{sign}{} {unit} ({pct})", amount(diff)),
+                // From zero there is no percentage; the change alone.
+                None => format!("{sign}{} {unit}", amount(diff)),
+            }
         };
         Some(view! {
             <span class=format!("text-sm font-medium tabular-nums {class}")>{text}</span>
@@ -174,18 +178,18 @@ pub fn return_series(points: &[Point]) -> Vec<Point> {
         .collect()
 }
 
-/// The last value of a percent series, signed, e.g. "+8,30 %".
+/// The current return in percent, from the latest point of a series of
+/// value and baseline, e.g. "+8,30 %"; "–" when the latest point has no
+/// baseline (e.g. everything sold), rather than an older return.
 pub fn percent_headline(points: &[Point]) -> String {
-    points
-        .last()
-        .map(|p| {
-            format!(
-                "{}{} %",
-                if p.1.is_sign_negative() { "" } else { "+" },
-                amount(p.1)
-            )
-        })
-        .unwrap_or_else(|| "–".into())
+    match return_series(&points[points.len().saturating_sub(1)..]).last() {
+        Some(p) => format!(
+            "{}{} %",
+            if p.1.is_sign_negative() { "" } else { "+" },
+            amount(p.1)
+        ),
+        None => "–".into(),
+    }
 }
 
 /// Label/value rows.
@@ -280,8 +284,11 @@ fn position_series(
     quantity: Decimal,
     cost: Decimal,
 ) -> (Vec<Point>, Vec<Point>) {
+    // The ledger comes newest first; reversed, a stable sort by day keeps
+    // the server's order within a day (a buy before a same-day sell).
     let mut trades: Vec<&Transaction> = transactions
         .iter()
+        .rev()
         .filter(|t| t.kind != TransactionKind::Dividend && t.quantity.is_some())
         .collect();
     trades.sort_by_key(|t| t.day);
@@ -357,6 +364,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
     let account = accounts.iter().find(|a| a.id == h.account_id).cloned();
     let plan = plans.iter().find(|p| p.holding_id == Some(h.id)).cloned();
     let headline = h.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+    let price_headline = h.price.as_ref().map(money).unwrap_or_else(|| "–".into());
     let avg_price = match (h.cost_basis, h.quantity.is_zero()) {
         (Some(c), false) => money(&Money::new((c.amount / h.quantity).round_dp(2), c.currency)),
         _ => "–".into(),
@@ -368,7 +376,14 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             .unwrap_or_default(),
         _ => String::new(),
     };
-    let total_return = h.gain.map(|g| {
+    // A fully sold position has no unrealized gain left, only what the
+    // ledger realized.
+    let unrealized = h.gain.or_else(|| {
+        h.quantity
+            .is_zero()
+            .then(|| Money::new(Decimal::ZERO, ledger.realized_gain.currency))
+    });
+    let total_return = unrealized.map(|g| {
         Money::new(
             g.amount + ledger.realized_gain.amount + ledger.dividends.amount,
             g.currency,
@@ -422,13 +437,16 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         ),
     ];
     let hid = h.id;
+    let delete_error = RwSignal::new(None::<String>);
     let delete = move |_| {
         spawn_local(async move {
-            if api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}"))
-                .await
-                .is_ok()
-            {
-                nav.go(Page::Holdings);
+            match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
+                // Only leave if the user is still on this position.
+                Ok(()) if nav.0.get_untracked() == Page::Holding(hid) => nav.go(Page::Holdings),
+                Ok(()) => {}
+                Err(e) => {
+                    let _ = delete_error.try_set(Some(e.message));
+                }
             }
         });
     };
@@ -461,7 +479,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                     view! {
                         <ValueCard
                             title="Rendite der Position"
-                            headline=percent_headline(&pts)
+                            headline=percent_headline(&values)
                             series=Signal::derive(move || pts.clone())
                             unit="%"
                             note="Kursgewinn im Verhältnis zum Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
@@ -474,12 +492,13 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                     .into_any()
                 }
                 m => {
-                    let pts = if m == Measure::Price { prices.clone() } else { values.clone() };
+                    let is_price = m == Measure::Price;
+                    let pts = if is_price { prices.clone() } else { values.clone() };
                     let price_pts = prices.clone();
                     view! {
                         <ValueCard
-                            title="Positionswert"
-                            headline=headline.clone()
+                            title=if is_price { "Kurs je Stück" } else { "Positionswert" }
+                            headline=if is_price { price_headline.clone() } else { headline.clone() }
                             series=Signal::derive(move || pts.clone())
                             unit=unit.clone()
                             note=note.clone().unwrap_or_default()
@@ -524,8 +543,9 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                                 {if has_transactions { "Löscht die Position mit allen Transaktionen." } else { "Löscht die Position." }}
                             </CardDescription>
                         </CardHeader>
-                        <CardContent>
-                            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(delete)>"Position löschen"</Button>
+                        <CardContent class="grid gap-3">
+                            <ErrorAlert message=delete_error.into() />
+                            <div><Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(delete)>"Position löschen"</Button></div>
                         </CardContent>
                     </Card>
                 </Show>
@@ -571,7 +591,7 @@ fn Transactions(
             </CardHeader>
             <CardContent class="grid gap-1">
                 {move || adding.get().then(|| view! {
-                    <AddTransaction pid hid currency done=Callback::new(move |_| { adding.set(false); reload.run(()); }) />
+                    <AddTransaction pid hid currency done=Callback::new(move |_| { adding.set(false); let _ = reload.try_run(()); }) />
                 })}
                 <ErrorAlert message=error.into() />
                 <Show when=move || empty>
@@ -606,8 +626,8 @@ fn Transactions(
                     let delete = move |_| {
                         spawn_local(async move {
                             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions/{tid}")).await {
-                                Ok(()) => reload.run(()),
-                                Err(e) => error.set(Some(e.message)),
+                                Ok(()) => { let _ = reload.try_run(()); }
+                                Err(e) => { let _ = error.try_set(Some(e.message)); }
                             }
                         });
                     };
@@ -656,6 +676,7 @@ fn AddTransaction(
     let taxes = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
+    let pending = RwSignal::new(false);
     let options = [
         TransactionKind::Buy,
         TransactionKind::Sell,
@@ -667,9 +688,13 @@ fn AddTransaction(
     let is_trade = move || kind.get() != "dividend";
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Some(k) = from_key::<TransactionKind>(&kind.get_untracked()) else {
             return;
         };
+        let trade = k != TransactionKind::Dividend;
         let opt = |s: RwSignal<String>| -> Result<Option<Decimal>, ()> {
             let s = s.get_untracked();
             if s.trim().is_empty() {
@@ -678,23 +703,29 @@ fn AddTransaction(
                 parse_amount(&s).map(Some).ok_or(())
             }
         };
-        let (Ok(q), Ok(p), Ok(a), Ok(f), Ok(t)) =
-            (opt(quantity), opt(price), opt(total), opt(fees), opt(taxes))
-        else {
+        // Hidden trade fields don't count for a dividend.
+        let trade_field = |s| if trade { opt(s) } else { Ok(None) };
+        let (Ok(q), Ok(p), Ok(a), Ok(f), Ok(t)) = (
+            trade_field(quantity),
+            trade_field(price),
+            opt(total),
+            opt(fees),
+            opt(taxes),
+        ) else {
             error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
             return;
         };
-        let trade = k != TransactionKind::Dividend;
         let req = CreateTransaction {
             kind: k,
             day: chrono_date(&date.get_untracked()),
-            quantity: if trade { q } else { None },
-            price: if trade { p } else { None },
+            quantity: q,
+            price: p,
             amount: a,
             fees: f,
             taxes: t,
             note: Some(note.get_untracked()).filter(|n| !n.trim().is_empty()),
         };
+        pending.set(true);
         spawn_local(async move {
             match api::post::<_, Transaction>(
                 &format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions"),
@@ -702,8 +733,13 @@ fn AddTransaction(
             )
             .await
             {
-                Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.message)),
+                Ok(_) => {
+                    let _ = done.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                    let _ = pending.try_set(false);
+                }
             }
         });
     };
@@ -721,13 +757,13 @@ fn AddTransaction(
                     <Field label=format!("Dividende brutto ({currency})") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="12,50" /></Field>
                 }
             >
-                <Field label=format!("Betrag ({currency}, optional)") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="statt Kurs" /></Field>
+                <Field label=format!("Betrag ({currency}, optional)") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="statt Kurs, nicht beides" /></Field>
             </Show>
             <Field label="Gebühren" r#for="tx_fees"><Input id="tx_fees" value=fees placeholder="0" /></Field>
             <Field label="Steuern" r#for="tx_taxes"><Input id="tx_taxes" value=taxes placeholder="0" /></Field>
             <Field label="Notiz" r#for="tx_note"><Input id="tx_note" value=note /></Field>
             <div class="sm:col-span-4"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm>"Speichern"</Button></div>
+            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
         </form>
     }
 }
@@ -815,6 +851,9 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     .to_owned();
     let headline = a.value.as_ref().map(money).unwrap_or_else(|| "–".into());
     let brokerage = a.kind == AccountKind::Brokerage;
+    // Investment semantics (gain without deposits, return) only where the
+    // line is the value of positions, not recorded balances.
+    let invested = history.source == HistorySource::Positions;
     let reserves: Vec<(String, Vec<Money>)> = summary
         .reserves
         .iter()
@@ -878,13 +917,13 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
             let measure = RwSignal::new(Measure::Value);
             let range = RwSignal::new(Range::Year);
             move || {
-                if brokerage && measure.get() == Measure::Return {
+                if invested && measure.get() == Measure::Return {
                     let pts = return_series(&series);
                     let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
                     return view! {
                         <ValueCard
                             title="Rendite des Depots"
-                            headline=percent_headline(&pts)
+                            headline=percent_headline(&series)
                             series=Signal::derive(move || pts.clone())
                             unit="%"
                             note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
@@ -897,7 +936,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     .into_any();
                 }
                 let pts = series.clone();
-                let toggle = brokerage
+                let toggle = invested
                     .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
                 view! {
                     <ValueCard
@@ -907,8 +946,8 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                         unit=unit.clone()
                         note=note.clone()
                         toggle=toggle.unwrap_or_else(|| ().into_any())
-                        gain_change=brokerage
-                        change_label=if brokerage { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
+                        gain_change=invested
+                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
                         range
                     />
                 }
@@ -969,7 +1008,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     </CardHeader>
                     <CardContent class="grid gap-1">
                         {move || adding.get().then(|| view! {
-                            <BalanceForm pid account=account_for_form.clone() done=Callback::new(move |_| { adding.set(false); reload.run(()); }) />
+                            <BalanceForm pid account=account_for_form.clone() done=Callback::new(move |_| { adding.set(false); let _ = reload.try_run(()); }) />
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
@@ -978,8 +1017,8 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                             let delete = move |_| {
                                 spawn_local(async move {
                                     match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/balances/{bid}")).await {
-                                        Ok(()) => reload.run(()),
-                                        Err(e) => error.set(Some(e.message)),
+                                        Ok(()) => { let _ = reload.try_run(()); }
+                                        Err(e) => { let _ = error.try_set(Some(e.message)); }
                                     }
                                 });
                             };

@@ -154,7 +154,11 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
     let view_mode = RwSignal::new(NetWorthView::Sum);
     let range = RwSignal::new(Range::Year);
     move || {
-        let h = history.get()?.ok()?;
+        let h = match history.get()? {
+            Ok(h) => h,
+            // The other cards stay; this one says what went wrong.
+            Err(e) => return Some(error_view(e)),
+        };
         let mode = view_mode.get();
         let toggle = segmented(
             view_mode,
@@ -200,7 +204,7 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
                     })
                     .collect();
                 let points = return_series(&base);
-                let current = percent_headline(&points);
+                let current = percent_headline(&base);
                 view! {
                     <ValueCard
                         title="Rendite der Positionen"
@@ -537,10 +541,10 @@ fn AccountRow(
             </div>
             {move || match open.get() {
                 Some(Panel::Balance) => view! {
-                    <BalanceForm pid account=account_for_panel.clone() done=Callback::new(move |_| { open.set(None); reload.run(()); }) />
+                    <BalanceForm pid account=account_for_panel.clone() done=Callback::new(move |_| { open.set(None); let _ = reload.try_run(()); }) />
                 }.into_any(),
                 Some(Panel::Allocation) => view! {
-                    <AllocationForm pid account=account_for_panel.clone() reserves=reserves.clone() done=Callback::new(move |_| { open.set(None); reload.run(()); }) />
+                    <AllocationForm pid account=account_for_panel.clone() reserves=reserves.clone() done=Callback::new(move |_| { open.set(None); let _ = reload.try_run(()); }) />
                 }.into_any(),
                 None => ().into_any(),
             }}
@@ -574,7 +578,9 @@ pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl Into
             )
             .await;
             match res {
-                Ok(_) => done.run(()),
+                Ok(_) => {
+                    let _ = done.try_run(());
+                }
                 Err(e) => error.set(Some(e.message)),
             }
         });
@@ -694,7 +700,9 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
             )
             .await
             {
-                Ok(_) => done.run(()),
+                Ok(_) => {
+                    let _ = done.try_run(());
+                }
                 Err(e) => error.set(Some(e.message)),
             }
         });
@@ -769,7 +777,7 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
                     institution.set(String::new());
                     iban.set(String::new());
                     error.set(None);
-                    reload.run(());
+                    let _ = reload.try_run(());
                 }
                 Err(e) => error.set(Some(e.message)),
             }
@@ -838,7 +846,7 @@ pub fn AddReserve(
                     name.set(String::new());
                     target.set(String::new());
                     error.set(None);
-                    reload.run(());
+                    let _ = reload.try_run(());
                 }
                 Err(e) => error.set(Some(e.message)),
             }

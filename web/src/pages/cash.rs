@@ -36,6 +36,11 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
         (false, _) => "Konto hinzufügen",
     };
 
+    // Outlives tab switches, so a pending save still closes the form.
+    let done = Callback::new(move |_: ()| {
+        adding.set(false);
+        let _ = reload.try_run(());
+    });
     view! {
         <SectionHeader
             section=Section::Cash
@@ -57,7 +62,6 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => {
-                let done = Callback::new(move |_: ()| { adding.set(false); reload.run(()); });
                 match nav.0.get() {
                     Page::Reserves => view! {
                         {move || adding.get().then(|| view! { <AddReserve pid base_currency reload=done /> })}

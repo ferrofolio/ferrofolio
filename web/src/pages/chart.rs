@@ -131,15 +131,19 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
             .fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(*v), hi.max(*v)));
         let pad = ((max - min) * 0.08).max(max.abs() * 0.005).max(0.01);
         let (lo, hi) = (min - pad, max + pad);
-        let n = values.len();
-        let xy: Vec<(f64, f64)> = values
+        // Placed by date, so a one-day step is as wide as one day.
+        let first = pts.first().map(|p| p.0);
+        let span = match (first, pts.last()) {
+            (Some(a), Some(b)) => (b.0 - a).num_days() as f64,
+            _ => 0.0,
+        };
+        let xy: Vec<(f64, f64)> = pts
             .iter()
-            .enumerate()
-            .map(|(i, v)| {
-                let x = if n > 1 {
-                    i as f64 / (n - 1) as f64 * W
-                } else {
-                    W / 2.0
+            .zip(&values)
+            .map(|((d, _, _), v)| {
+                let x = match first {
+                    Some(f) if span > 0.0 => (*d - f).num_days() as f64 / span * W,
+                    _ => W / 2.0,
                 };
                 let y = H - (v - lo) / (hi - lo) * H;
                 (x, y)
@@ -175,12 +179,42 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
             return;
         };
         let rect = el.get_bounding_client_rect();
-        let n = points.with_untracked(Vec::len);
-        if n == 0 || rect.width() <= 0.0 {
+        if rect.width() <= 0.0 {
             return;
         }
-        let share = ((f64::from(ev.client_x()) - rect.left()) / rect.width()).clamp(0.0, 1.0);
-        hover.set(Some((share * (n - 1) as f64).round() as usize));
+        let x = ((f64::from(ev.client_x()) - rect.left()) / rect.width()).clamp(0.0, 1.0) * W;
+        // The point nearest to the pointer by date.
+        let nearest = geometry.with_untracked(|(xy, _, _, _)| {
+            let i = xy.partition_point(|p| p.0 < x);
+            match (i.checked_sub(1), xy.get(i)) {
+                (Some(a), Some(b)) if x - xy[a].0 <= b.0 - x => Some(a),
+                (_, Some(_)) => Some(i),
+                (Some(a), None) => Some(a),
+                (None, None) => None,
+            }
+        });
+        hover.set(nearest);
+    };
+    // Arrow keys step through the points, Home/End jump to the ends.
+    let on_key = move |ev: leptos::ev::KeyboardEvent| {
+        let n = points.with_untracked(Vec::len);
+        if n == 0 {
+            return;
+        }
+        let current = hover.get_untracked();
+        let next = match ev.key().as_str() {
+            "ArrowLeft" | "ArrowDown" => current.map_or(n - 1, |i| i.saturating_sub(1)),
+            "ArrowRight" | "ArrowUp" => current.map_or(n - 1, |i| (i + 1).min(n - 1)),
+            "Home" => 0,
+            "End" => n - 1,
+            "Escape" => {
+                hover.set(None);
+                return;
+            }
+            _ => return,
+        };
+        ev.prevent_default();
+        hover.set(Some(next));
     };
     let unit = StoredValue::new(unit);
     let fmt = move |v: Decimal| format!("{} {}", amount(v), unit.get_value());
@@ -215,6 +249,12 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
             </div>
         })
     };
+    // What a screen reader announces for the selected point.
+    let announcement = move || {
+        let i = hover.get()?;
+        let (d, v, _) = points.with(|p| p.get(i).copied())?;
+        Some(format!("{}: {}", d.format("%d.%m.%Y"), fmt(v)))
+    };
     let empty = move || points.with(|p| p.len() < 2);
     let first_last = move || {
         points.with(|p| match (p.first(), p.last()) {
@@ -245,11 +285,18 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
             <div class="grid gap-1">
                 <div class="text-muted-foreground flex justify-end text-xs tabular-nums">{move || extremes().0}</div>
                 <div
-                    class="relative h-56 w-full touch-none select-none"
+                    class="focus-visible:ring-ring/50 relative h-56 w-full touch-none rounded-sm outline-none select-none focus-visible:ring-[3px]"
+                    tabindex="0"
+                    role="group"
+                    aria-roledescription="Diagramm"
+                    aria-label="Verlauf. Mit den Pfeiltasten durch die Tage gehen."
                     on:pointermove=on_move
                     on:pointerdown=on_move
                     on:pointerleave=move |_| hover.set(None)
+                    on:keydown=on_key
+                    on:blur=move |_| hover.set(None)
                 >
+                    <span class="sr-only" aria-live="polite">{announcement}</span>
                     <svg viewBox=format!("0 0 {W} {H}") preserveAspectRatio="none" class="absolute inset-0 size-full overflow-visible" aria-hidden="true">
                         <defs>
                             <linearGradient id="ff-gain" x1="0" x2="0" y1="0" y2="1">

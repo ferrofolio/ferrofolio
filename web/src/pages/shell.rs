@@ -400,25 +400,24 @@ pub fn SectionHeader(
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <Show when=move || { tabs.len() > 1 }>
-                <div class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" role="tablist">
+                // Ordinary links: each view has its own address.
+                <nav class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" aria-label="Ansichten">
                     {tabs.iter().copied().map(|p| {
                         let active = move || nav.0.get() == p;
                         view! {
-                            <button
-                                type="button"
-                                role="tab"
-                                aria-selected=move || active().to_string()
+                            <a
+                                href=p.hash()
+                                aria-current=move || active().then_some("page")
                                 class=move || format!(
                                     "inline-flex h-8 items-center rounded-md px-3 text-sm font-medium transition-[color,box-shadow] {}",
                                     if active() { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
                                 )
-                                on:click=move |_| nav.go(p)
                             >
                                 {p.label()}
-                            </button>
+                            </a>
                         }
                     }).collect_view()}
-                </div>
+                </nav>
                 </Show>
                 {actions.map(|a| a.run())}
             </div>

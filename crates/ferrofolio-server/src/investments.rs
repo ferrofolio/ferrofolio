@@ -350,20 +350,10 @@ pub async fn update_holding(
         .transpose()?;
     let quantity = non_negative("quantity", req.quantity)?;
     let cost = non_negative("cost_basis", req.cost_basis)?;
-    if quantity.is_some() || cost.is_some() {
-        let transactions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE holding_id = ?")
-            .bind(holding_id.to_string())
-            .fetch_one(&state.db)
-            .await?;
-        if transactions > 0 {
-            return Err(AppError::invalid(
-                "quantity and cost basis follow from the transactions of this position",
-            ));
-        }
-    }
+    let ledger_fields = quantity.is_some() || cost.is_some();
     let price = non_negative("price", req.price)?;
     let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE holdings SET
             name = COALESCE(?, name),
             asset_class = COALESCE(?, asset_class),
@@ -372,7 +362,10 @@ pub async fn update_holding(
             price = COALESCE(?, price),
             price_as_of = COALESCE(?, price_as_of),
             price_mode = COALESCE(?, price_mode)
-         WHERE id = ?",
+         WHERE id = ?
+           -- Checked in the same statement, so a transaction recorded
+           -- meanwhile cannot be overwritten.
+           AND (? = 0 OR NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id))",
     )
     .bind(name)
     .bind(req.asset_class.map(|c| to_db(&c)))
@@ -382,8 +375,14 @@ pub async fn update_holding(
     .bind(as_of.map(|d| d.format("%Y-%m-%d").to_string()))
     .bind(req.price_mode.map(|m| to_db(&m)))
     .bind(holding_id.to_string())
+    .bind(ledger_fields)
     .execute(&state.db)
     .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::invalid(
+            "quantity and cost basis follow from the transactions of this position",
+        ));
+    }
     load_holdings(&state.db, id, Some(holding_id))
         .await?
         .pop()

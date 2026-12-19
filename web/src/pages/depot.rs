@@ -26,12 +26,19 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
     view! {
         <SectionHeader section=Section::Depot title="Depot">
             {move || data.get().and_then(Result::ok).map(|d| {
-                let gain = d.summary.gain.first().map(|g| {
+                // One line per currency, each against what was invested in it.
+                let gain = d.summary.gain.iter().map(|g| {
                     let (text, class) = signed(g);
-                    let invested = d.summary.invested.first().map(|m| m.amount).unwrap_or_default();
+                    let invested = d
+                        .summary
+                        .invested
+                        .iter()
+                        .find(|m| m.currency == g.currency)
+                        .map(|m| m.amount)
+                        .unwrap_or_default();
                     let pct = percent(g.amount, invested).map(|p| format!(" ({p})")).unwrap_or_default();
-                    view! { <span class=format!("text-sm font-medium {class}")>{format!("{text}{pct}")}</span> }
-                });
+                    view! { <div class=format!("text-sm font-medium {class}")>{format!("{text}{pct}")}</div> }
+                }).collect_view();
                 view! {
                     <div class="text-right">
                         <div class="text-xl font-semibold tabular-nums">{totals(&d.summary.investments)}</div>
