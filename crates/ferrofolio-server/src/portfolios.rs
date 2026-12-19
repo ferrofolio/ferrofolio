@@ -361,6 +361,10 @@ pub async fn remove_member(
     .execute(&mut *tx)
     .await?;
     if done.rows_affected() == 0 {
+        // Roll back now: a dropped transaction only queues its rollback, and
+        // the DELETE above holds the write lock until it runs, so the next
+        // writer could time out with "database is locked".
+        tx.rollback().await?;
         return Err(if member == user.id {
             AppError::invalid("the owner cannot leave; transfer ownership or delete the portfolio")
         } else {
