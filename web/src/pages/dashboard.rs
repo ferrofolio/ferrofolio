@@ -134,7 +134,7 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                         <ReservesGlance summary=d.summary.clone() />
                     </div>
                     <div class="flex flex-col gap-6 lg:col-span-3">
-                        <TopHoldings holdings=d.holdings.clone() />
+                        <TopHoldings pid holdings=d.holdings.clone() />
                     </div>
                 </div>
             }.into_any(),
@@ -303,7 +303,7 @@ const TOP_HOLDINGS: usize = 5;
 
 /// The largest positions by value, read-only, with a link to all of them.
 #[component]
-fn TopHoldings(holdings: Vec<Holding>) -> impl IntoView {
+fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
     let nav = Nav::get();
     let count = holdings.len();
     let mut top = holdings;
@@ -349,7 +349,7 @@ fn TopHoldings(holdings: Vec<Holding>) -> impl IntoView {
                         <button
                             type="button"
                             class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left"
-                            on:click=move |_| nav.go(Page::Holding(id))
+                            on:click=move |_| nav.go(Page::Holding { portfolio: pid, id })
                         >
                             <div class="min-w-0">
                                 <div class="truncate font-medium">{h.name.clone()}</div>
@@ -517,7 +517,7 @@ fn AccountRow(
                         <button
                             type="button"
                             class="truncate text-left underline-offset-4 hover:underline"
-                            on:click=move |_| nav.go(Page::Account(account_id))
+                            on:click=move |_| nav.go(Page::Account { portfolio: pid, id: account_id })
                         >
                             {account.name.clone()}
                         </button>

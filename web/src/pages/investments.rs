@@ -436,7 +436,7 @@ fn HoldingRow(
                         <button
                             type="button"
                             class="truncate text-left underline-offset-4 hover:underline"
-                            on:click=move |_| nav.go(super::shell::Page::Holding(hid))
+                            on:click=move |_| nav.go(super::shell::Page::Holding { portfolio: pid, id: hid })
                         >
                             {holding.name.clone()}
                         </button>
