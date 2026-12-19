@@ -1,7 +1,10 @@
 // Takes the README screenshots in docs/images from a running demo.
 //
-//   FERROFOLIO_DEMO=true cargo run -p ferrofolio-server   # backend on :8080
-//   (cd web && trunk serve)                                # web UI on :3000
+//   # Backend on :8080. Demo mode wipes and reseeds its database, so give it
+//   # a throwaway data directory, never one with real data.
+//   FERROFOLIO_DEMO=true FERROFOLIO_DEMO_RESET=off FERROFOLIO_DATA_DIR=$(mktemp -d) \
+//     FERROFOLIO_CORS_ORIGINS=http://localhost:3000 cargo run -p ferrofolio-server
+//   (cd web && trunk serve)   # web UI on :3000
 //   npm install --no-save playwright && npx playwright install chromium
 //   node scripts/screenshots.mjs [http://localhost:3000]
 //
@@ -11,9 +14,10 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const base = process.argv[2] ?? "http://localhost:3000";
-const out = new URL("../docs/images/", import.meta.url).pathname;
+const out = fileURLToPath(new URL("../docs/images/", import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), "ferrofolio-shots-"));
 const desktop = { viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 };
 
