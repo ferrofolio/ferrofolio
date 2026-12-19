@@ -69,6 +69,15 @@ Portfolios that are not shared with a user answer 404, admins included.
 Amounts are decimal strings and are summed per currency; there is no currency
 conversion yet.
 
+Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
+Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
+`ghcr.io/ferrofolio/ferrofolio-web`. Tags: `latest` and `<version>` for
+releases, `main` for the current main branch, and `pr-<number>` for pull
+requests from this repository, so a change can be tried before it is merged.
+Pull requests from forks are only built, not published. A `pr-<number>` tag
+always points at the latest successful build of that image; to be sure that
+backend and web come from the same commit, use the `sha-<commit>` tags.
+
 All configuration is done with `FERROFOLIO_*` environment variables; every
 variable can also be read from a file via `<NAME>_FILE` (Docker secrets). See
 `docker-compose.example.yml` for the full list, or run `ferrofolio config` to
