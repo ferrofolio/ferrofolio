@@ -409,9 +409,16 @@ pub async fn update_holding(
     .execute(&state.db)
     .await?;
     if updated.rows_affected() == 0 {
-        return Err(AppError::invalid(
-            "quantity and cost basis follow from the transactions of this position",
-        ));
+        // Either the position is gone, or its ledger blocked the fields.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM holdings WHERE id = ?)")
+            .bind(holding_id.to_string())
+            .fetch_one(&state.db)
+            .await?;
+        return Err(if exists {
+            AppError::invalid("quantity and cost basis follow from the transactions of this position")
+        } else {
+            AppError::NotFound("holding")
+        });
     }
     if let Some(i) = rebound
         && req.price_mode.unwrap_or(current.price_mode) == PriceMode::Auto

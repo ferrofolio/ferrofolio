@@ -12,7 +12,7 @@ use std::str::FromStr;
 use axum::Json;
 use axum::extract::{Path, State};
 use chrono::NaiveDate;
-use ferrofolio_core::{AccountKind, Action, Currency};
+use ferrofolio_core::{Action, Currency};
 use ferrofolio_types::portfolio::{History, HistoryPoint, HistorySource};
 use rust_decimal::Decimal;
 use sqlx::SqlitePool;
@@ -109,7 +109,8 @@ async fn price_series(
         match by_day.get(&d) {
             Some((best, _)) if *best > r => {}
             _ => {
-                by_day.insert(d, (r, price.round_dp(6).normalize()));
+                // Full precision: tiny unit prices times large quantities still add up.
+                by_day.insert(d, (r, price.normalize()));
             }
         }
     }
@@ -227,26 +228,22 @@ pub async fn account_history(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<History>> {
     authorize(&state.db, id, &user, Action::Read).await?;
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT kind, currency FROM accounts WHERE id = ? AND portfolio_id = ?")
+    let row: Option<(String,)> =
+        sqlx::query_as("SELECT currency FROM accounts WHERE id = ? AND portfolio_id = ?")
             .bind(account_id.to_string())
             .bind(id.to_string())
             .fetch_optional(&state.db)
             .await?;
-    let (kind, currency) = row.ok_or(AppError::NotFound("account"))?;
-    let kind: AccountKind = from_db(&kind)?;
+    let (currency,) = row.ok_or(AppError::NotFound("account"))?;
     let currency: Currency = currency.parse().map_err(|e| bad_data("currency", e))?;
-    Ok(Json(account_series(&state.db, account_id, kind, currency).await?))
+    Ok(Json(account_series(&state.db, account_id, currency).await?))
 }
 
 /// The value history of one account; see [`account_history`].
-async fn account_series(
-    db: &SqlitePool,
-    account_id: Uuid,
-    kind: AccountKind,
-    currency: Currency,
-) -> ApiResult<History> {
-    if kind == AccountKind::Brokerage {
+async fn account_series(db: &SqlitePool, account_id: Uuid, currency: Currency) -> ApiResult<History> {
+    // Like the current valuation: an account with positions, of any kind,
+    // is worth what its positions are worth.
+    {
         let positions: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM holdings WHERE account_id = ?")
             .bind(account_id.to_string())
             .fetch_one(db)
@@ -306,17 +303,17 @@ pub async fn portfolio_history(
 ) -> ApiResult<Json<History>> {
     authorize(&state.db, id, &user, Action::Read).await?;
     let base = crate::portfolios::base_currency(&state.db, id).await?;
-    let accounts: Vec<(String, String, String)> =
-        sqlx::query_as("SELECT id, kind, currency FROM accounts WHERE portfolio_id = ? AND archived = 0")
+    let accounts: Vec<(String, String)> =
+        sqlx::query_as("SELECT id, currency FROM accounts WHERE portfolio_id = ? AND archived = 0")
             .bind(id.to_string())
             .fetch_all(&state.db)
             .await?;
     let rates = Rates::load(&state.db).await?;
     let mut all = Vec::new();
-    for (account, kind, currency) in accounts {
+    for (account, currency) in accounts {
         let account = Uuid::parse_str(&account).map_err(|e| bad_data("id", e))?;
         let currency: Currency = currency.parse().map_err(|e| bad_data("currency", e))?;
-        let history = account_series(&state.db, account, from_db(&kind)?, currency).await?;
+        let history = account_series(&state.db, account, currency).await?;
         all.push(history);
     }
     let days: std::collections::BTreeSet<NaiveDate> =
@@ -345,9 +342,9 @@ pub async fn portfolio_history(
                 p.invested.map(convert),
             ) {
                 (Some(v), Some(inv), c) if c.is_none_or(|c| c.is_some()) => {
-                    value += v;
-                    invested += inv;
-                    cost += c.flatten().unwrap_or_default();
+                    add(&mut value, v)?;
+                    add(&mut invested, inv)?;
+                    add(&mut cost, c.flatten().unwrap_or_default())?;
                 }
                 _ => convertible = false,
             }
@@ -379,7 +376,17 @@ type PositionRow = (
     Option<String>,
     String,
     Option<String>,
+    String,
 );
+
+/// Adds without overflowing; amounts too large to sum are a client error,
+/// as in the current valuation.
+fn add(slot: &mut Decimal, amount: Decimal) -> ApiResult<()> {
+    *slot = slot
+        .checked_add(amount)
+        .ok_or_else(|| AppError::invalid("amounts are too large to add up"))?;
+    Ok(())
+}
 
 /// Sum of quantity × price over the positions of a securities account,
 /// and what was invested in them.
@@ -389,12 +396,15 @@ type PositionRow = (
 /// quote with its first one. A position with transactions counts with the
 /// quantity and cost it had that day, one without with today's.
 async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> ApiResult<Vec<HistoryPoint>> {
+    // Positions and their ledgers from one snapshot, so a trade committed
+    // in between cannot pair old holding fields with a new ledger.
+    let mut snapshot = db.begin().await?;
     let positions: Vec<PositionRow> = sqlx::query_as(
-        "SELECT id, quantity, instrument_id, price, cost_basis, price_mode, price_as_of
+        "SELECT id, quantity, instrument_id, price, cost_basis, price_mode, price_as_of, created_at
          FROM holdings WHERE account_id = ?",
     )
     .bind(account.to_string())
-    .fetch_all(db)
+    .fetch_all(&mut *snapshot)
     .await?;
     let rates = Rates::load(db).await?;
     struct Series {
@@ -405,13 +415,14 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
         points: Vec<HistoryPoint>,
         fallback: Option<Decimal>,
         fallback_day: Option<NaiveDate>,
+        created: Option<NaiveDate>,
     }
     let mut series = Vec::new();
-    for (id, quantity, instrument, manual, cost, mode, as_of) in positions {
+    for (id, quantity, instrument, manual, cost, mode, as_of, created) in positions {
         let id = Uuid::parse_str(&id).map_err(|e| bad_data("id", e))?;
         // Quantity and cost per day from one read of the ledger, so both
         // describe the same set of transactions.
-        let ledger = crate::transactions::load(db, id, currency).await?;
+        let ledger = crate::transactions::load(&mut *snapshot, id, currency).await?;
         let auto = from_db::<ferrofolio_types::portfolio::PriceMode>(&mode)?
             == ferrofolio_types::portfolio::PriceMode::Auto;
         let fallback = manual.as_deref().map(dec).transpose()?;
@@ -444,19 +455,28 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
             points,
             fallback,
             fallback_day,
+            created: created
+                .get(..10)
+                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
         });
     }
+    snapshot.commit().await?;
     let days: std::collections::BTreeSet<NaiveDate> = series
         .iter()
         .flat_map(|s| {
             // Trade days and the manual price's day too, so positions
             // without quotes still show up.
             let manual = s.fallback.and(s.fallback_day).filter(|_| s.points.is_empty());
+            // A position valued only at cost starts on the day it was added.
+            let baseline = s
+                .created
+                .filter(|_| s.points.is_empty() && s.changes.is_empty() && manual.is_none());
             s.points
                 .iter()
                 .map(|p| p.day)
                 .chain(s.changes.iter().map(|c| c.0))
                 .chain(manual)
+                .chain(baseline)
         })
         .collect();
     let mut cursors = vec![0usize; series.len()];
@@ -484,14 +504,14 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
                         .map_or(Decimal::ZERO, |(_, c)| *c),
                 )
             };
-            invested += cost;
+            add(&mut invested, cost)?;
             let price = s.points.get(cursors[i]).map(|p| p.value).or(s.fallback);
-            // Without any price the position counts at cost, as in the
-            // current valuation.
-            total += match price {
-                Some(price) => quantity * price,
-                None => cost,
-            };
+            // Without a price, or with a product too large to represent, the
+            // position counts at cost, as in the current valuation.
+            add(
+                &mut total,
+                price.and_then(|p| quantity.checked_mul(p)).unwrap_or(cost),
+            )?;
         }
         out.push(HistoryPoint {
             day: d,

@@ -285,7 +285,7 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
             <div class="grid gap-1">
                 <div class="text-muted-foreground flex justify-end text-xs tabular-nums">{move || extremes().0}</div>
                 <div
-                    class="focus-visible:ring-ring/50 relative h-56 w-full touch-none rounded-sm outline-none select-none focus-visible:ring-[3px]"
+                    class="focus-visible:ring-ring/50 relative h-56 w-full touch-pan-y rounded-sm outline-none select-none focus-visible:ring-[3px]"
                     tabindex="0"
                     role="group"
                     aria-roledescription="Diagramm"
@@ -293,6 +293,7 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
                     on:pointermove=on_move
                     on:pointerdown=on_move
                     on:pointerleave=move |_| hover.set(None)
+                    on:pointercancel=move |_| hover.set(None)
                     on:keydown=on_key
                     on:blur=move |_| hover.set(None)
                 >

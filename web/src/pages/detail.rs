@@ -442,7 +442,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
                 // Only leave if the user is still on this position.
-                Ok(()) if nav.0.get_untracked() == Page::Holding(hid) => nav.go(Page::Holdings),
+                Ok(()) if nav.0.try_get_untracked() == Some(Page::Holding(hid)) => nav.go(Page::Holdings),
                 Ok(()) => {}
                 Err(e) => {
                     let _ = delete_error.try_set(Some(e.message));
@@ -476,10 +476,19 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             match measure.get() {
                 Measure::Return => {
                     let pts = return_series(&values);
+                    // Today's return from the holding itself, so a sale
+                    // after the last quote is not shown with an older return.
+                    let headline = match (h.gain, h.cost_basis) {
+                        (Some(g), Some(c)) if !h.quantity.is_zero() => {
+                            let today = values.last().map_or_else(Default::default, |p| p.0);
+                            percent_headline(&[(today, c.amount + g.amount, c.amount)])
+                        }
+                        _ => "–".into(),
+                    };
                     view! {
                         <ValueCard
                             title="Rendite der Position"
-                            headline=percent_headline(&values)
+                            headline
                             series=Signal::derive(move || pts.clone())
                             unit="%"
                             note="Kursgewinn im Verhältnis zum Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
@@ -573,6 +582,14 @@ fn Transactions(
 ) -> impl IntoView {
     let adding = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    // Both outlive the form: closing and reopening it while a save is under
+    // way must not allow sending the same trade twice, and the list still
+    // refreshes when the save lands.
+    let pending = RwSignal::new(false);
+    let done = Callback::new(move |_: ()| {
+        let _ = adding.try_set(false);
+        let _ = reload.try_run(());
+    });
     let empty = ledger.is_empty();
     view! {
         <Card>
@@ -591,7 +608,7 @@ fn Transactions(
             </CardHeader>
             <CardContent class="grid gap-1">
                 {move || adding.get().then(|| view! {
-                    <AddTransaction pid hid currency done=Callback::new(move |_| { adding.set(false); let _ = reload.try_run(()); }) />
+                    <AddTransaction pid hid currency pending done />
                 })}
                 <ErrorAlert message=error.into() />
                 <Show when=move || empty>
@@ -665,6 +682,7 @@ fn AddTransaction(
     pid: Uuid,
     hid: Uuid,
     currency: ferrofolio_types::Currency,
+    pending: RwSignal<bool>,
     done: Callback<()>,
 ) -> impl IntoView {
     let kind = RwSignal::new("buy".to_owned());
@@ -676,7 +694,6 @@ fn AddTransaction(
     let taxes = RwSignal::new(String::new());
     let note = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
-    let pending = RwSignal::new(false);
     let options = [
         TransactionKind::Buy,
         TransactionKind::Sell,
@@ -734,6 +751,7 @@ fn AddTransaction(
             .await
             {
                 Ok(_) => {
+                    let _ = pending.try_set(false);
                     let _ = done.try_run(());
                 }
                 Err(e) => {
@@ -889,6 +907,12 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
         ),
     ];
     let adding = RwSignal::new(false);
+    // At page scope: a save that finishes after the form was closed still
+    // refreshes the list.
+    let balance_done = Callback::new(move |_: ()| {
+        let _ = adding.try_set(false);
+        let _ = reload.try_run(());
+    });
     let account_for_form = a.clone();
     let error = RwSignal::new(None::<String>);
     let aid = a.id;
@@ -1008,7 +1032,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     </CardHeader>
                     <CardContent class="grid gap-1">
                         {move || adding.get().then(|| view! {
-                            <BalanceForm pid account=account_for_form.clone() done=Callback::new(move |_| { adding.set(false); let _ = reload.try_run(()); }) />
+                            <BalanceForm pid account=account_for_form.clone() done=balance_done />
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>

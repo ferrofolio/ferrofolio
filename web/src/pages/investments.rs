@@ -498,7 +498,8 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         .map(|c| edit_amount(c.amount))
         .unwrap_or_default();
     let price = RwSignal::new(initial_price.clone());
-    let quantity = RwSignal::new(edit_amount(holding.quantity));
+    let initial_quantity = edit_amount(holding.quantity);
+    let quantity = RwSignal::new(initial_quantity.clone());
     let cost = RwSignal::new(initial_cost.clone());
     let date = RwSignal::new(String::new());
     let mode = RwSignal::new(key(&holding.price_mode));
@@ -520,13 +521,15 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         };
         let price_text = price.get_untracked();
         let cost_text = cost.get_untracked();
+        let quantity_text = quantity.get_untracked();
+        // Positions with transactions take quantity and cost from them, so
+        // a price edit must not send the prefilled values back.
+        let quantity_changed = quantity_text != initial_quantity;
         let price_changed = price_text != initial_price;
         let cost_changed = cost_text != initial_cost;
-        let (Ok(price), Ok(quantity), Ok(cost_basis)) = (
-            optional(price_text),
-            optional(quantity.get_untracked()),
-            optional(cost_text),
-        ) else {
+        let (Ok(price), Ok(quantity), Ok(cost_basis)) =
+            (optional(price_text), optional(quantity_text), optional(cost_text))
+        else {
             error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
             return;
         };
@@ -537,6 +540,7 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         let to_manual = was_auto && matches!(price_mode, Some(PriceMode::Manual));
         let price = price.filter(|_| price_changed || price_as_of.is_some() || to_manual);
         let cost_basis = cost_basis.filter(|_| cost_changed);
+        let quantity = quantity.filter(|_| quantity_changed);
         let req = UpdateHolding {
             price,
             quantity,
