@@ -46,6 +46,13 @@ impl BoerseFrankfurt {
     }
 }
 
+/// History needs the flag itself: a response without it is no answer.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PercentFlag {
+    traded_in_percent: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PriceInfo {
@@ -224,18 +231,28 @@ impl Provider for BoerseFrankfurt {
         let mut last = Error::NotFound;
         for mic in VENUES {
             let symbol = format!("{mic}:{isin}");
-            let currency = self
-                .get::<SymbolInfo>("/tradingview/symbols", &[("symbol", &symbol)])
-                .await
-                .ok()
-                .and_then(|s| s.currency_code)
-                .unwrap_or_else(|| "EUR".into());
-            // Bonds are quoted in percent of nominal; the latest-price call says so.
-            let percent = self
-                .get::<PriceInfo>("/data/price_information/single", &[("isin", isin), ("mic", mic)])
-                .await
-                .map(|p| p.traded_in_percent)
-                .unwrap_or(false);
+            // Without the currency and the percent flag the closes can't be
+            // read correctly, so a failed lookup skips this venue (and lets
+            // the registry try another provider) instead of guessing.
+            let meta = async {
+                let info = self
+                    .get::<SymbolInfo>("/tradingview/symbols", &[("symbol", &symbol)])
+                    .await?;
+                let currency = info.currency_code.ok_or(Error::NotFound)?;
+                // Bonds are quoted in percent of nominal; the latest-price call says so.
+                let price = self
+                    .get::<PercentFlag>("/data/price_information/single", &[("isin", isin), ("mic", mic)])
+                    .await?;
+                Ok::<_, Error>((currency, price.traded_in_percent))
+            };
+            let (currency, percent) = match meta.await {
+                Ok(m) => m,
+                Err(Error::NotFound) => continue,
+                Err(e) => {
+                    last = e;
+                    continue;
+                }
+            };
             let history: Result<History, Error> = self
                 .get(
                     "/tradingview/history",

@@ -181,9 +181,12 @@ pub async fn health(State(state): State<AppState>) -> (StatusCode, Json<Health>)
     tag = "system",
     responses((status = 200, description = "Server capabilities", body = SystemInfo))
 )]
-pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
+pub async fn system(State(state): State<AppState>) -> crate::error::ApiResult<Json<SystemInfo>> {
     let c = &state.config;
-    Json(SystemInfo {
+    let setup = sqlx::query_scalar::<_, bool>("SELECT NOT EXISTS (SELECT 1 FROM users)")
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(SystemInfo {
         name: "ferrofolio".into(),
         version: env!("CARGO_PKG_VERSION").into(),
         auth: AuthMethods {
@@ -194,6 +197,7 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
             }),
         },
         signup: c.signup,
+        setup,
         admin_dashboard: c.admin_dashboard,
         encryption: c.encryption,
         demo: c.demo.then(|| DemoInfo {
@@ -202,7 +206,7 @@ pub async fn system(State(state): State<AppState>) -> Json<SystemInfo> {
             reset_minutes: c.demo_reset.map(|d| d.as_secs() / 60),
             read_only: false,
         }),
-    })
+    }))
 }
 
 async fn openapi(doc: Arc<utoipa::openapi::OpenApi>) -> Json<utoipa::openapi::OpenApi> {

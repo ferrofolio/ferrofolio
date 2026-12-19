@@ -41,6 +41,10 @@ pub struct SystemInfo {
     pub version: String,
     pub auth: AuthMethods,
     pub signup: SignupMode,
+    /// No account exists yet: the first one may be created whatever the
+    /// signup mode says (it becomes the administrator).
+    #[serde(default)]
+    pub setup: bool,
     pub admin_dashboard: bool,
     pub encryption: EncryptionMode,
     /// Present on a public demo server: the shared login to show on the

@@ -38,6 +38,12 @@ pub fn totals(list: &[Money]) -> String {
     list.iter().map(money).collect::<Vec<_>>().join(" · ")
 }
 
+/// A value for an input field: full precision, German decimal comma, so
+/// `parse_amount` reads it back unchanged.
+pub fn edit_amount(value: Decimal) -> String {
+    value.normalize().to_string().replace('.', ",")
+}
+
 /// Parses user input like `1.234,56`, `1234.56` or `-50`.
 pub fn parse_amount(input: &str) -> Option<Decimal> {
     let s: String = input
@@ -63,6 +69,8 @@ fn is_grouped(s: &str) -> bool {
     !rest.is_empty()
         && (1..=3).contains(&first.len())
         && first.chars().all(|c| c.is_ascii_digit())
+        // `0.125` is a decimal, never a grouped thousand.
+        && !first.starts_with('0')
         && rest
             .iter()
             .all(|p| p.len() == 3 && p.chars().all(|c| c.is_ascii_digit()))
@@ -76,6 +84,11 @@ mod tests {
     fn parses_german_and_plain_amounts() {
         let d = |s: &str| s.parse::<Decimal>().unwrap();
         assert_eq!(parse_amount("15.000"), Some(d("15000")));
+        assert_eq!(parse_amount("0.125"), Some(d("0.125")));
+        assert_eq!(parse_amount("0.025"), Some(d("0.025")));
+        for v in ["1.125", "0.004", "1234.5", "-7"] {
+            assert_eq!(parse_amount(&edit_amount(d(v))), Some(d(v)));
+        }
         assert_eq!(parse_amount("1.250.000"), Some(d("1250000")));
         assert_eq!(parse_amount("2.450,80"), Some(d("2450.80")));
         assert_eq!(parse_amount("1234.56"), Some(d("1234.56")));
