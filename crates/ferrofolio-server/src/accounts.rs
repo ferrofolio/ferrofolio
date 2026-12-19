@@ -10,8 +10,9 @@ use chrono::NaiveDate;
 use ferrofolio_core::reserve::split_balance;
 use ferrofolio_core::{AccountKind, Action, Allocation, Currency, Money, ReserveKind};
 use ferrofolio_types::portfolio::{
-    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, RecordBalance, Reserve, ReserveShare,
-    ReserveSummary, Summary, UpdateAccount, UpdateReserve,
+    Account, AccountAllocation, AllocationGroup, AllocationSlice, Balance, CreateAccount, CreateReserve,
+    Holding, RecordBalance, Reserve, ReserveShare, ReserveSummary, SavingsPlan, Summary, UpdateAccount,
+    UpdateReserve,
 };
 use rust_decimal::Decimal;
 use sqlx::SqliteExecutor;
@@ -107,6 +108,11 @@ async fn load_accounts(
         }
     };
     let mut allocations = load_allocations(db, portfolio_id).await?;
+    // Accounts with positions are worth what their positions are worth.
+    let mut positions: HashMap<Uuid, Decimal> = HashMap::new();
+    for h in crate::investments::load_holdings(db, portfolio_id, None).await? {
+        *positions.entry(h.account_id).or_default() += position_value(&h);
+    }
     rows.into_iter()
         .map(|row| {
             let (id, name, kind, cur, institution, iban, archived, bid, as_of, amount, source) = row;
@@ -121,6 +127,10 @@ async fn load_accounts(
                 _ => None,
             };
             let id = parse_uuid(&id)?;
+            let value = match positions.get(&id) {
+                Some(total) => Some(Money::new(total.normalize(), currency)),
+                None => balance.as_ref().map(|b| b.amount),
+            };
             Ok(Account {
                 id,
                 name,
@@ -130,6 +140,7 @@ async fn load_accounts(
                 iban,
                 archived,
                 balance,
+                value,
                 allocations: allocations.remove(&id).unwrap_or_default(),
             })
         })
@@ -766,7 +777,14 @@ pub async fn summary(
     authorize(&state.db, id, &user, Action::Read).await?;
     let accounts = load_accounts(&state.db, id, None).await?;
     let reserves = load_reserves(&state.db, id).await?;
-    Ok(Json(summarize(&accounts, reserves)?))
+    let holdings = crate::investments::load_holdings(&state.db, id, None).await?;
+    let plans = crate::investments::load_plans(&state.db, id, None).await?;
+    Ok(Json(summarize(&accounts, reserves, &holdings, &plans)?))
+}
+
+/// Value of a position: quantity × price, else its purchase cost, else 0.
+pub fn position_value(h: &Holding) -> Decimal {
+    h.value.or(h.cost_basis).map_or(Decimal::ZERO, |m| m.amount)
 }
 
 /// Sums per currency.
@@ -790,23 +808,61 @@ impl Totals {
     }
 }
 
-/// Builds the summary. Accounts without explicit allocations fall into the
-/// first reserve of their kind's default ([`ReserveKind::default_for`]).
-/// Reserves never go negative; overdrafts stay in unallocated cash.
-pub fn summarize(accounts: &[Account], reserves: Vec<Reserve>) -> ApiResult<Summary> {
+/// Builds the summary. Accounts are valued by their positions if they have
+/// any, else by their latest balance. Cash accounts without explicit
+/// allocations fall into the first reserve of their kind's default
+/// ([`ReserveKind::default_for`]). Reserves never go negative; overdrafts
+/// stay in unallocated cash.
+pub fn summarize(
+    accounts: &[Account],
+    reserves: Vec<Reserve>,
+    holdings: &[Holding],
+    plans: &[SavingsPlan],
+) -> ApiResult<Summary> {
     let mut net_worth = Totals::default();
+    let mut investments = Totals::default();
+    let mut invested = Totals::default();
+    let mut gain = Totals::default();
     let mut cash = Totals::default();
     let mut unallocated = Totals::default();
+    let mut savings = Totals::default();
+    let mut groups: BTreeMap<(AllocationGroup, Currency), Decimal> = BTreeMap::new();
     let mut per_reserve: HashMap<Uuid, (Totals, Vec<ReserveShare>)> = HashMap::new();
     let default_reserve = |kind: AccountKind| {
         ReserveKind::default_for(kind).and_then(|rk| reserves.iter().find(|r| r.kind == rk).map(|r| r.id))
     };
+    let active: HashSet<Uuid> = accounts.iter().filter(|a| !a.archived).map(|a| a.id).collect();
+
+    for h in holdings.iter().filter(|h| active.contains(&h.account_id)) {
+        let currency = h.value.or(h.cost_basis).map(|m| m.currency);
+        if let Some(cur) = currency {
+            *groups.entry((h.asset_class.into(), cur)).or_default() += position_value(h);
+        }
+        if let (Some(cost), Some(g)) = (h.cost_basis, h.gain) {
+            invested.add(cost)?;
+            gain.add(g)?;
+        }
+    }
+    let with_positions: HashSet<Uuid> = holdings.iter().map(|h| h.account_id).collect();
 
     for account in accounts.iter().filter(|a| !a.archived) {
-        let Some(balance) = &account.balance else { continue };
-        let amount = balance.amount;
+        let Some(amount) = account.value else { continue };
         net_worth.add(amount)?;
         let is_cash = account.kind.is_cash();
+        let is_depot = account.kind == AccountKind::Brokerage || with_positions.contains(&account.id);
+        if is_depot {
+            investments.add(amount)?;
+        }
+        if !with_positions.contains(&account.id) {
+            let group = if is_cash {
+                AllocationGroup::Cash
+            } else if is_depot {
+                AllocationGroup::Depot
+            } else {
+                AllocationGroup::Other
+            };
+            *groups.entry((group, amount.currency)).or_default() += amount.amount;
+        }
         if is_cash {
             cash.add(amount)?;
         }
@@ -840,6 +896,23 @@ pub fn summarize(accounts: &[Account], reserves: Vec<Reserve>) -> ApiResult<Summ
         }
     }
 
+    for plan in plans
+        .iter()
+        .filter(|p| p.active && active.contains(&p.account_id))
+    {
+        savings.add(plan.monthly)?;
+    }
+
+    let mut allocation: Vec<AllocationSlice> = groups
+        .into_iter()
+        .filter(|(_, v)| !v.is_zero())
+        .map(|((group, currency), v)| AllocationSlice {
+            group,
+            value: Money::new(v.normalize(), currency),
+        })
+        .collect();
+    allocation.sort_by_key(|s| std::cmp::Reverse(s.value.amount));
+
     let reserves = reserves
         .into_iter()
         .map(|reserve| {
@@ -853,6 +926,11 @@ pub fn summarize(accounts: &[Account], reserves: Vec<Reserve>) -> ApiResult<Summ
         .collect();
     Ok(Summary {
         net_worth: net_worth.into_vec(),
+        investments: investments.into_vec(),
+        invested: invested.into_vec(),
+        gain: gain.into_vec(),
+        allocation,
+        savings_per_month: savings.into_vec(),
         cash: cash.into_vec(),
         reserves,
         unallocated_cash: unallocated.into_vec(),
@@ -880,6 +958,7 @@ mod tests {
                 amount: Money::new(amount, Currency::EUR),
                 source: "manual".into(),
             }),
+            value: Some(Money::new(amount, Currency::EUR)),
             allocations,
         }
     }
@@ -925,7 +1004,7 @@ mod tests {
             account(AccountKind::Brokerage, dec!(20000), vec![]),
             account(AccountKind::CreditCard, dec!(-300), vec![]),
         ];
-        let s = summarize(&accounts, vec![tagesgeld, emergency, cashflow]).unwrap();
+        let s = summarize(&accounts, vec![tagesgeld, emergency, cashflow], &[], &[]).unwrap();
         assert_eq!(s.net_worth, eur(dec!(36200)));
         assert_eq!(s.cash, eur(dec!(16500)));
         let totals: Vec<_> = s.reserves.iter().map(|r| r.total.clone()).collect();
@@ -939,7 +1018,7 @@ mod tests {
         let mut old = account(AccountKind::Savings, dec!(999), vec![]);
         old.archived = true;
         let accounts = vec![account(AccountKind::Checking, dec!(-200), vec![]), old];
-        let s = summarize(&accounts, vec![cashflow]).unwrap();
+        let s = summarize(&accounts, vec![cashflow], &[], &[]).unwrap();
         assert_eq!(s.net_worth, eur(dec!(-200)));
         assert_eq!(s.reserves[0].total, eur(dec!(0)));
         assert_eq!(s.unallocated_cash, eur(dec!(-200)));
@@ -949,9 +1028,10 @@ mod tests {
     fn keeps_currencies_apart() {
         let mut usd = account(AccountKind::Savings, dec!(100), vec![]);
         usd.balance.as_mut().unwrap().amount = Money::new(dec!(100), Currency::USD);
+        usd.value = Some(Money::new(dec!(100), Currency::USD));
         usd.currency = Currency::USD;
         let accounts = vec![account(AccountKind::Savings, dec!(50), vec![]), usd];
-        let s = summarize(&accounts, vec![]).unwrap();
+        let s = summarize(&accounts, vec![], &[], &[]).unwrap();
         assert_eq!(
             s.net_worth,
             vec![

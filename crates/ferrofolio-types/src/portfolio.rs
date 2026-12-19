@@ -1,7 +1,10 @@
 //! Portfolios, sharing, accounts, balances and reserves.
 
 use chrono::NaiveDate;
-use ferrofolio_core::{AccountKind, Allocation, Currency, Money, PortfolioRole, ReserveKind};
+use ferrofolio_core::{
+    AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
+};
+use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -91,6 +94,9 @@ pub struct Account {
     pub archived: bool,
     /// Most recent balance snapshot, if any.
     pub balance: Option<Balance>,
+    /// What the account is worth: for a securities account with positions
+    /// the sum of their values, otherwise the latest balance.
+    pub value: Option<Money>,
     /// How the balance is split across reserves. Empty means the default
     /// reserve for the account kind, if the portfolio has one.
     pub allocations: Vec<AccountAllocation>,
@@ -188,13 +194,193 @@ pub struct UpdateReserve {
     pub target: Option<Option<Money>>,
 }
 
+/// A position in a securities account (Depot): a stock, ETF, fund, ...
+/// Amounts are in the account's currency.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Holding {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub name: String,
+    pub isin: Option<String>,
+    pub symbol: Option<String>,
+    pub asset_class: AssetClass,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "12.5"))]
+    pub quantity: Decimal,
+    /// Total purchase cost of the position (Einstandswert).
+    pub cost_basis: Option<Money>,
+    /// Latest price per unit.
+    pub price: Option<Money>,
+    pub price_as_of: Option<NaiveDate>,
+    /// quantity × price.
+    pub value: Option<Money>,
+    /// value − cost basis.
+    pub gain: Option<Money>,
+    /// `manual` or the plugin that keeps it in sync.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CreateHolding {
+    pub name: String,
+    #[serde(default)]
+    pub isin: Option<String>,
+    #[serde(default)]
+    pub symbol: Option<String>,
+    pub asset_class: AssetClass,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
+    pub quantity: Decimal,
+    /// Total purchase cost.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub cost_basis: Option<Decimal>,
+    /// Price per unit.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub price: Option<Decimal>,
+    /// Defaults to today when a price is given.
+    #[serde(default)]
+    pub price_as_of: Option<NaiveDate>,
+}
+
+/// Change a position. Fields that are left out stay as they are.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct UpdateHolding {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub asset_class: Option<AssetClass>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub quantity: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub cost_basis: Option<Decimal>,
+    /// A new price; its date defaults to today.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub price: Option<Decimal>,
+    #[serde(default)]
+    pub price_as_of: Option<NaiveDate>,
+}
+
+/// A recurring purchase (Sparplan) in a securities account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct SavingsPlan {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    /// The position it buys, if it is known.
+    pub holding_id: Option<Uuid>,
+    pub name: String,
+    pub isin: Option<String>,
+    pub amount: Money,
+    pub interval: SavingsInterval,
+    /// Day of the month it runs (1 to 28); for weekly plans ignored.
+    pub day_of_month: u8,
+    pub active: bool,
+    /// Average amount per month.
+    pub monthly: Money,
+    pub next_execution: Option<NaiveDate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CreateSavingsPlan {
+    pub account_id: Uuid,
+    #[serde(default)]
+    pub holding_id: Option<Uuid>,
+    /// Defaults to the position's name.
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub isin: Option<String>,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "250"))]
+    pub amount: Decimal,
+    pub interval: SavingsInterval,
+    /// Defaults to 1.
+    #[serde(default)]
+    pub day_of_month: Option<u8>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct UpdateSavingsPlan {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub amount: Option<Decimal>,
+    #[serde(default)]
+    pub interval: Option<SavingsInterval>,
+    #[serde(default)]
+    pub day_of_month: Option<u8>,
+    #[serde(default)]
+    pub active: Option<bool>,
+}
+
+/// One slice of the asset allocation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AllocationSlice {
+    pub group: AllocationGroup,
+    pub value: Money,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum AllocationGroup {
+    Etf,
+    Stock,
+    Fund,
+    Bond,
+    Crypto,
+    Commodity,
+    OtherSecurities,
+    /// Securities accounts without positions, valued by their balance.
+    Depot,
+    Cash,
+    /// Credit cards and other accounts.
+    Other,
+}
+
+impl From<AssetClass> for AllocationGroup {
+    fn from(c: AssetClass) -> Self {
+        match c {
+            AssetClass::Etf => Self::Etf,
+            AssetClass::Stock => Self::Stock,
+            AssetClass::Fund => Self::Fund,
+            AssetClass::Bond => Self::Bond,
+            AssetClass::Crypto => Self::Crypto,
+            AssetClass::Commodity => Self::Commodity,
+            AssetClass::Other => Self::OtherSecurities,
+        }
+    }
+}
+
 /// Totals of a portfolio. Amounts are grouped by currency; there is no
 /// currency conversion yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Summary {
-    /// Net worth: the latest balance of every account that is not archived.
+    /// Net worth: the value of every account that is not archived.
     pub net_worth: Vec<Money>,
+    /// Value of the securities accounts.
+    pub investments: Vec<Money>,
+    /// Purchase cost of the positions that have one.
+    pub invested: Vec<Money>,
+    /// Unrealised gain of the positions with cost and price.
+    pub gain: Vec<Money>,
+    /// Net worth by asset class, largest first.
+    pub allocation: Vec<AllocationSlice>,
+    /// Active savings plans, averaged per month.
+    pub savings_per_month: Vec<Money>,
     /// The part of the net worth held in cash accounts.
     pub cash: Vec<Money>,
     pub reserves: Vec<ReserveSummary>,

@@ -123,6 +123,11 @@ pub async fn put<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Res
     decode(send(Method::PUT, path, Some(json)).await?)
 }
 
+pub async fn patch<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
+    let json = serde_json::to_string(body).map_err(|e| Error::network(e.to_string()))?;
+    decode(send(Method::PATCH, path, Some(json)).await?)
+}
+
 /// For endpoints that answer 204 No Content.
 pub async fn post_empty(path: &str) -> Result<(), Error> {
     send(Method::POST, path, Some("{}".into())).await.map(|_| ())
