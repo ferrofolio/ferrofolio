@@ -1,118 +1,126 @@
 //! ferrofolio web UI. A client of the public API only; no data access of its own.
 
 mod api;
+mod format;
+mod pages;
+mod passkey;
 mod ui;
 
-use ferrofolio_types::{EncryptionMode, SignupMode, SystemInfo};
+use ferrofolio_types::SystemInfo;
+use ferrofolio_types::auth::User;
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 
-use ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle,
-};
+use ui::{Button, ButtonSize, ButtonVariant, Card, CardDescription, CardHeader, CardTitle};
 
 fn main() {
     console_error_panic_hook::set_once();
     leptos::mount::mount_to_body(App);
 }
 
+/// Shared across pages.
+#[derive(Clone, Copy)]
+pub struct Session {
+    pub user: RwSignal<Option<User>>,
+    pub system: RwSignal<Option<(String, SystemInfo)>>,
+}
+
+impl Session {
+    pub fn get() -> Self {
+        expect_context::<Session>()
+    }
+
+    /// Called when the backend says the session is gone.
+    pub fn signed_out(&self) {
+        self.user.set(None);
+    }
+}
+
+/// Query parameter of the current URL.
+pub fn query_param(name: &str) -> Option<String> {
+    let search = window().location().search().ok()?;
+    search
+        .trim_start_matches('?')
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .find(|(k, _)| *k == name)
+        .map(|(_, v)| v.replace('+', " "))
+        .map(|v| js_decode(&v))
+}
+
+fn js_decode(v: &str) -> String {
+    wasm_bindgen_futures::js_sys::decode_uri_component(v)
+        .ok()
+        .and_then(|s| s.as_string())
+        .unwrap_or_else(|| v.to_owned())
+}
+
 #[component]
 fn App() -> impl IntoView {
-    let system = LocalResource::new(api::system_info);
+    let session = Session {
+        user: RwSignal::new(None),
+        system: RwSignal::new(None),
+    };
+    provide_context(session);
+    let (state, set_state) = signal(Loading::Pending);
+
+    spawn_local(async move {
+        let system: Result<SystemInfo, api::Error> = api::get("/api/v1/system").await;
+        let base = api::base().await;
+        match (system, base) {
+            (Ok(info), Ok(base)) => session.system.set(Some((base, info))),
+            (Err(e), _) | (_, Err(e)) => {
+                set_state.set(Loading::Failed(e.message));
+                return;
+            }
+        }
+        if let Ok(user) = api::get::<User>("/api/v1/auth/me").await {
+            session.user.set(Some(user));
+        }
+        set_state.set(Loading::Done);
+    });
 
     view! {
         <div class="min-h-screen">
-            <header class="border-b">
-                <div class="mx-auto flex h-14 max-w-5xl items-center justify-between px-4">
-                    <span class="text-lg font-semibold tracking-tight">"ferrofolio"</span>
-                    <ThemeToggle />
-                </div>
-            </header>
-            <main class="mx-auto grid max-w-5xl gap-6 px-4 py-8">
-                <div>
-                    <h1 class="text-2xl font-semibold tracking-tight">"Willkommen"</h1>
-                    <p class="text-muted-foreground text-sm">
-                        "Grundgerüst der Web-UI. Konten, Rücklagen und Depots folgen in M1."
-                    </p>
-                </div>
-                {move || match system.get() {
-                    None => view! { <StatusCard title="Verbinde mit dem Backend …" /> }.into_any(),
-                    Some(Err(e)) => view! { <StatusCard title="Backend nicht erreichbar" detail=e /> }.into_any(),
-                    Some(Ok((base, info))) => view! { <SystemCard base info /> }.into_any(),
-                }}
-            </main>
+            {move || match state.get() {
+                Loading::Pending => view! { <Centered title="Verbinde mit dem Backend …" /> }.into_any(),
+                Loading::Failed(e) => view! { <Centered title="Backend nicht erreichbar" detail=e /> }.into_any(),
+                Loading::Done => view! {
+                    <Show
+                        when=move || session.user.get().is_some()
+                        fallback=|| view! { <pages::login::LoginPage /> }
+                    >
+                        <pages::shell::Shell />
+                    </Show>
+                }.into_any(),
+            }}
+        </div>
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Loading {
+    Pending,
+    Failed(String),
+    Done,
+}
+
+#[component]
+fn Centered(#[prop(into)] title: String, #[prop(optional, into)] detail: String) -> impl IntoView {
+    view! {
+        <div class="flex min-h-screen items-center justify-center p-4">
+            <Card class="w-full max-w-sm">
+                <CardHeader>
+                    <CardTitle>{title}</CardTitle>
+                    <CardDescription>{detail}</CardDescription>
+                </CardHeader>
+            </Card>
         </div>
     }
 }
 
 #[component]
-fn StatusCard(#[prop(into)] title: String, #[prop(optional, into)] detail: String) -> impl IntoView {
-    view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>{title}</CardTitle>
-                <CardDescription>{detail}</CardDescription>
-            </CardHeader>
-        </Card>
-    }
-}
-
-#[component]
-fn SystemCard(base: String, info: SystemInfo) -> impl IntoView {
-    let mut logins = Vec::new();
-    if info.auth.passkeys {
-        logins.push("Passkey".to_owned());
-    }
-    if info.auth.password {
-        logins.push("Passwort".to_owned());
-    }
-    if let Some(oidc) = &info.auth.oidc {
-        logins.push(oidc.display_name.clone());
-    }
-    let signup = match info.signup {
-        SignupMode::Open => "offen",
-        SignupMode::Invite => "nur mit Einladung",
-        SignupMode::OidcOnly => "nur über OIDC",
-        SignupMode::Closed => "geschlossen",
-    };
-    let encryption = match info.encryption {
-        EncryptionMode::Off => "aus",
-        EncryptionMode::AtRest => "ruhende Daten",
-        EncryptionMode::UserKeys => "pro Portfolio",
-    };
-
-    view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Server"</CardTitle>
-                <CardDescription>{format!("{} {} unter {base}", info.name, info.version)}</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <dl class="grid grid-cols-[max-content_1fr] gap-x-6 gap-y-3 text-sm">
-                    <dt class="text-muted-foreground">"Anmeldung"</dt>
-                    <dd class="flex flex-wrap gap-1.5">
-                        {logins.into_iter().map(|l| view! { <Badge variant=BadgeVariant::Secondary>{l}</Badge> }).collect_view()}
-                    </dd>
-                    <dt class="text-muted-foreground">"Registrierung"</dt>
-                    <dd>{signup}</dd>
-                    <dt class="text-muted-foreground">"Verschlüsselung"</dt>
-                    <dd>{encryption}</dd>
-                    <dt class="text-muted-foreground">"Admin-Dashboard"</dt>
-                    <dd>
-                        {if info.admin_dashboard {
-                            view! { <Badge>"aktiv"</Badge> }.into_any()
-                        } else {
-                            view! { <Badge variant=BadgeVariant::Outline>"aus"</Badge> }.into_any()
-                        }}
-                    </dd>
-                </dl>
-            </CardContent>
-        </Card>
-    }
-}
-
-#[component]
-fn ThemeToggle() -> impl IntoView {
+pub fn ThemeToggle() -> impl IntoView {
     let toggle = move |_| {
         let Some(root) = document().document_element() else {
             return;

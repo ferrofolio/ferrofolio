@@ -1,38 +1,182 @@
 //! Talks to the ferrofolio backend. The API URL comes from `/config.json`,
 //! which the web container writes at start-up from FERROFOLIO_API_URL.
+//!
+//! The session lives in an HttpOnly cookie set by the backend; requests send
+//! it with `credentials: include` and add the CSRF header the backend wants
+//! for writes.
 
-use ferrofolio_types::SystemInfo;
-use gloo_net::http::Request;
-use serde::Deserialize;
+use std::cell::RefCell;
 
-#[derive(Debug, Clone, Deserialize)]
+use ferrofolio_types::ApiError;
+use gloo_net::http::{Method, Request, RequestBuilder};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use web_sys::RequestCredentials;
+
+thread_local! {
+    static BASE: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
 struct WebConfig {
     api_url: String,
 }
 
-async fn api_url() -> Result<String, String> {
+/// Base URL of the backend, loaded once.
+pub async fn base() -> Result<String, Error> {
+    if let Some(b) = BASE.with(|b| b.borrow().clone()) {
+        return Ok(b);
+    }
     let cfg: WebConfig = Request::get("/config.json")
         .send()
         .await
-        .map_err(|e| format!("config.json not reachable: {e}"))?
+        .map_err(|e| Error::network(format!("config.json nicht erreichbar: {e}")))?
         .json()
         .await
-        .map_err(|e| format!("config.json is invalid: {e}"))?;
-    Ok(cfg.api_url.trim_end_matches('/').to_owned())
+        .map_err(|e| Error::network(format!("config.json ist ungültig: {e}")))?;
+    let base = cfg.api_url.trim_end_matches('/').to_owned();
+    BASE.with(|b| *b.borrow_mut() = Some(base.clone()));
+    Ok(base)
 }
 
-pub async fn system_info() -> Result<(String, SystemInfo), String> {
-    let base = api_url().await?;
-    let res = Request::get(&format!("{base}/api/v1/system"))
+/// An error to show to the user.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error {
+    pub status: u16,
+    pub code: String,
+    pub message: String,
+}
+
+impl Error {
+    fn network(message: String) -> Self {
+        Self {
+            status: 0,
+            code: "network".into(),
+            message,
+        }
+    }
+
+    pub fn is_unauthorized(&self) -> bool {
+        self.status == 401
+    }
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+async fn send(method: Method, path: &str, body: Option<String>) -> Result<Option<String>, Error> {
+    let url = format!("{}{path}", base().await?);
+    let builder = RequestBuilder::new(&url)
+        .method(method)
+        .credentials(RequestCredentials::Include)
+        .header("X-Ferrofolio-Csrf", "1");
+    let request = match body {
+        Some(json) => builder
+            .header("Content-Type", "application/json")
+            .body(json)
+            .map_err(|e| Error::network(e.to_string()))?,
+        None => builder.build().map_err(|e| Error::network(e.to_string()))?,
+    };
+    let res = request
         .send()
         .await
-        .map_err(|e| format!("backend at {base} not reachable: {e}"))?;
-    if !res.ok() {
-        return Err(format!("backend answered HTTP {}", res.status()));
+        .map_err(|e| Error::network(format!("Backend nicht erreichbar: {e}")))?;
+    let status = res.status();
+    let text = res.text().await.unwrap_or_default();
+    if res.ok() {
+        return Ok((!text.is_empty()).then_some(text));
     }
-    let info = res
-        .json()
-        .await
-        .map_err(|e| format!("unexpected answer from backend: {e}"))?;
-    Ok((base, info))
+    let api: Option<ApiError> = serde_json::from_str(&text).ok();
+    Err(match api {
+        Some(e) => Error {
+            status,
+            code: e.code,
+            message: translate(&e.message),
+        },
+        None => Error {
+            status,
+            code: "http".into(),
+            message: format!("Backend antwortete mit HTTP {status}"),
+        },
+    })
+}
+
+fn decode<T: DeserializeOwned>(text: Option<String>) -> Result<T, Error> {
+    serde_json::from_str(text.as_deref().unwrap_or("null"))
+        .map_err(|e| Error::network(format!("Unerwartete Antwort: {e}")))
+}
+
+pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
+    decode(send(Method::GET, path, None).await?)
+}
+
+pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
+    let json = serde_json::to_string(body).map_err(|e| Error::network(e.to_string()))?;
+    decode(send(Method::POST, path, Some(json)).await?)
+}
+
+pub async fn put<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
+    let json = serde_json::to_string(body).map_err(|e| Error::network(e.to_string()))?;
+    decode(send(Method::PUT, path, Some(json)).await?)
+}
+
+/// For endpoints that answer 204 No Content.
+pub async fn post_empty(path: &str) -> Result<(), Error> {
+    send(Method::POST, path, Some("{}".into())).await.map(|_| ())
+}
+
+pub async fn delete(path: &str) -> Result<(), Error> {
+    send(Method::DELETE, path, None).await.map(|_| ())
+}
+
+/// German texts for the backend's most common messages.
+fn translate(message: &str) -> String {
+    let known = [
+        (
+            "wrong username or password",
+            "Benutzername oder Passwort ist falsch.",
+        ),
+        (
+            "sign-up needs an invitation",
+            "Für die Registrierung brauchst du eine Einladung.",
+        ),
+        ("sign-up is closed", "Die Registrierung ist geschlossen."),
+        (
+            "sign-up is only possible with single sign-on",
+            "Registrierung nur über Single Sign-on.",
+        ),
+        ("this username is taken", "Dieser Benutzername ist vergeben."),
+        (
+            "the invitation is invalid, used or expired",
+            "Die Einladung ist ungültig, verbraucht oder abgelaufen.",
+        ),
+        (
+            "passkey verification failed",
+            "Der Passkey konnte nicht geprüft werden.",
+        ),
+        (
+            "too many failed attempts; try again in 15 minutes",
+            "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
+        ),
+        ("sign in required", "Bitte melde dich an."),
+        (
+            "viewers can only read this portfolio",
+            "Mit Leserechten kannst du nichts ändern.",
+        ),
+        ("only the owner can do this", "Das darf nur der Besitzer."),
+    ];
+    if let Some((_, de)) = known.iter().find(|(en, _)| message.starts_with(en)) {
+        return (*de).to_owned();
+    }
+    if message.starts_with("password must have at least") {
+        return "Das Passwort braucht mindestens 10 Zeichen.".into();
+    }
+    if message.starts_with("username must be") {
+        return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."
+            .into();
+    }
+    message.to_owned()
 }

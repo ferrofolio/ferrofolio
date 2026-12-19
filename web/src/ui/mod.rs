@@ -8,11 +8,14 @@
 mod badge;
 mod button;
 mod card;
+mod form;
 
 pub use badge::{Badge, BadgeVariant};
 pub use button::{Button, ButtonSize, ButtonVariant};
 #[allow(unused_imports)]
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle};
+#[allow(unused_imports)]
+pub use form::{ErrorAlert, Field, Input, Label, Progress, Select, Separator};
 
 /// Joins class lists, skipping empty parts (a tiny `cn()`).
 pub fn cn(parts: &[&str]) -> String {
