@@ -1,34 +1,68 @@
-# ferrofolio
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-wordmark-dark.svg">
+    <img src="docs/images/logo-wordmark.svg" alt="ferrofolio" height="72">
+  </picture>
+</p>
 
-A self-hosted portfolio and net-worth tracker, written entirely in Rust.
+<p align="center">
+  A self-hosted portfolio and net-worth tracker, written entirely in Rust.
+</p>
+
+<p align="center">
+  <a href="https://github.com/ferrofolio/ferrofolio/actions/workflows/ci.yml"><img src="https://github.com/ferrofolio/ferrofolio/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/ferrofolio/ferrofolio/pkgs/container/ferrofolio-backend"><img src="https://img.shields.io/badge/docker-ghcr.io-0a0a0a?logo=docker&logoColor=white" alt="Docker images"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-0a0a0a" alt="License: AGPL-3.0"></a>
+  <img src="https://img.shields.io/badge/rust-stable-0a0a0a?logo=rust" alt="Rust stable">
+</p>
+
+<p align="center">
+  <a href="#demo">Demo</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="docs/api.md">API</a> ·
+  <a href="#development">Development</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.webp">
+  <img src="docs/images/overview-light.webp" alt="Overview: net worth, depot value, savings rate, cash and net-worth history">
+</picture>
+
+## Features
 
 - **Headless first.** The backend runs on its own as a Docker container and is
-  fully usable through its API. The web UI is an optional second container;
-  native iOS and Android apps will use the same API.
-- **Manual and synced balances.** Keep balances by hand, sync bank accounts via
-  [Enable Banking](https://enablebanking.com), or both.
-- **Reserves.** Group cash by purpose: instant-access, fixed-term, cash flow on
-  the current account, emergency fund.
-- **Plugins.** Extra data sources (e.g. Scalable Capital, price feeds) as
-  sandboxed WebAssembly components or sidecar processes.
+  fully usable through its [API](docs/api.md). The web UI is an optional second
+  container; native iOS and Android apps will use the same API.
+- **Depot with automatic prices.** Stocks, ETFs and crypto with prices from
+  Börse Frankfurt/Xetra and Yahoo Finance, value history, gains and savings plans.
+- **Accounts and reserves.** Keep balances by hand and group cash by purpose:
+  instant-access, fixed-term, cash flow on the current account, emergency fund.
 - **Multi-user.** Many users, many portfolios, each with one owner who can
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
-- **Optional per-portfolio encryption** with keys bound to the members' logins.
+- **Demo mode.** A public demo with sample data that resets itself.
 
-> Status: early development (milestone M0, the foundation). Not usable yet.
+Planned: bank sync via [Enable Banking](https://enablebanking.com), plugins
+for extra data sources (e.g. Scalable Capital) as sandboxed WebAssembly
+components or sidecar processes, and optional per-portfolio encryption with
+keys bound to the members' logins.
 
-## Repository layout
+> Status: early development. Milestones M1 and M2 (logins, sharing, accounts,
+> reserves, investments, automatic prices) are done; expect breaking changes.
 
-| Path | What it is |
-| --- | --- |
-| `crates/ferrofolio-core` | Domain model: money, accounts, reserves, permissions. No I/O. |
-| `crates/ferrofolio-types` | API request/response types shared by server and clients. |
-| `crates/ferrofolio-server` | The backend (`ferrofolio` binary): axum HTTP API, SQLite, config. |
-| `crates/ferrofolio-plugin-sdk` | Plugin manifest (`plugin.toml`) and data shapes. |
-| `web` | Web UI: Leptos (WASM) + Tailwind CSS v4, design based on [shadcn/ui](https://ui.shadcn.com). |
-| `docker` | Dockerfiles for the `backend` and `web` images. |
+## Screenshots
 
-## Running it
+<table>
+  <tr>
+    <td width="50%"><a href="docs/images/depot.webp"><img src="docs/images/depot.webp" alt="Depot with positions, prices and gains"></a><br><sub>Depot: positions, prices and gains</sub></td>
+    <td width="50%"><a href="docs/images/position.webp"><img src="docs/images/position.webp" alt="Position detail with value chart"></a><br><sub>Position with value history</sub></td>
+  </tr>
+  <tr>
+    <td width="50%"><a href="docs/images/reserves.webp"><img src="docs/images/reserves.webp" alt="Reserves with targets"></a><br><sub>Reserves: what your cash is for</sub></td>
+    <td width="50%" align="center"><a href="docs/images/mobile.webp"><img src="docs/images/mobile.webp" alt="Overview on a phone" width="220"></a><br><sub>On a phone</sub></td>
+  </tr>
+</table>
+
+## Quick start
 
 ```sh
 cp docker-compose.example.yml docker-compose.yml
@@ -49,7 +83,20 @@ docker compose exec backend ferrofolio invite          # prints a token
 docker compose exec backend ferrofolio invite --admin --days 3
 ```
 
-## Prices
+## Demo
+
+`FERROFOLIO_DEMO=true` turns a server into a public demo: it seeds a sample
+household for the shared login `demo` / `ferrofolio-demo`, shows that login on
+the login screen, closes sign-up and resets the data every
+`FERROFOLIO_DEMO_RESET` (default `1h`, or `off`).
+
+A read-only demo also runs on Cloudflare Workers' free plan, see
+[`deploy/cloudflare`](deploy/cloudflare/README.md).
+
+## More
+
+<details>
+<summary><b>Prices</b></summary>
 
 Positions with an ISIN (or a crypto code) get prices automatically. The
 backend asks Börse Frankfurt/Xetra first and Yahoo Finance second, keeps the
@@ -65,25 +112,10 @@ The design (provider trait, registry with fallback, circuit breaker, quotes
 per day and source) follows [Wealthfolio](https://github.com/afadil/wealthfolio)'s
 market-data crate; the code is our own.
 
-## API
+</details>
 
-Everything lives under `/api/v1` and is described in
-`/api/v1/openapi.json`. Sign up or log in with `POST /api/v1/auth/signup` or
-`/api/v1/auth/login`. The response holds a session token: apps send it as
-`Authorization: Bearer <token>`, browsers get it as an HttpOnly cookie and add
-the header `X-Ferrofolio-Csrf: 1` to requests that change data.
-
-| Area | Routes |
-| --- | --- |
-| Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |
-| Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…`, `auth/passkeys/login/…` (each `start` and `finish`) |
-| Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
-| Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
-| Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
-| Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
-| Admin | `admin/invitations` |
-
-Login methods:
+<details>
+<summary><b>Login methods</b></summary>
 
 - **Passkeys** are the preferred way in. An account can be created with a
   passkey alone, and more passkeys can be added later. They need
@@ -102,9 +134,10 @@ Login methods:
 
 The last login method of an account cannot be removed.
 
-Portfolios that are not shared with a user answer 404, admins included.
-Amounts are decimal strings and are summed per currency; there is no currency
-conversion yet.
+</details>
+
+<details>
+<summary><b>Docker images</b></summary>
 
 Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
 Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
@@ -115,21 +148,24 @@ Pull requests from forks are only built, not published. A `pr-<number>` tag
 always points at the latest successful build of that image; to be sure that
 backend and web come from the same commit, use the `sha-<commit>` tags.
 
+</details>
+
+<details>
+<summary><b>Configuration</b></summary>
+
 All configuration is done with `FERROFOLIO_*` environment variables; every
 variable can also be read from a file via `<NAME>_FILE` (Docker secrets). See
 `docker-compose.example.yml` for the full list, or run `ferrofolio config` to
 print the effective configuration with secrets hidden. `secrets/` is ignored
 by Git and excluded from Docker builds, so keys stored there stay local.
 
-## Demo
+</details>
 
-`FERROFOLIO_DEMO=true` turns a server into a public demo: it seeds a sample
-household for the shared login `demo` / `ferrofolio-demo`, shows that login on
-the login screen, closes sign-up and resets the data every
-`FERROFOLIO_DEMO_RESET` (default `1h`, or `off`).
+## API
 
-A read-only demo also runs on Cloudflare Workers' free plan, see
-[`deploy/cloudflare`](deploy/cloudflare/README.md).
+Everything lives under `/api/v1` and is described in `/api/v1/openapi.json`.
+Apps send a session token as `Authorization: Bearer <token>`; browsers use an
+HttpOnly cookie. See [docs/api.md](docs/api.md) for the routes.
 
 ## Development
 
@@ -141,6 +177,20 @@ FERROFOLIO_DATA_DIR=./data FERROFOLIO_CORS_ORIGINS=http://localhost:3000 cargo r
 # Web UI (needs Trunk: https://trunkrs.dev)
 cd web && trunk serve        # http://localhost:3000, talks to the backend from web/config.json
 ```
+
+The screenshots in this README come from the demo data:
+`node scripts/screenshots.mjs` retakes them (instructions in the script).
+
+### Repository layout
+
+| Path | What it is |
+| --- | --- |
+| `crates/ferrofolio-core` | Domain model: money, accounts, reserves, permissions. No I/O. |
+| `crates/ferrofolio-types` | API request/response types shared by server and clients. |
+| `crates/ferrofolio-server` | The backend (`ferrofolio` binary): axum HTTP API, SQLite, config. |
+| `crates/ferrofolio-plugin-sdk` | Plugin manifest (`plugin.toml`) and data shapes. |
+| `web` | Web UI: Leptos (WASM) + Tailwind CSS v4, design based on [shadcn/ui](https://ui.shadcn.com). |
+| `docker` | Dockerfiles for the `backend` and `web` images. |
 
 ## License
 

@@ -10,7 +10,7 @@ use leptos::task::spawn_local;
 
 use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorAlert, Field,
-    Input,
+    Input, Logo,
 };
 use crate::{Session, ThemeToggle, api, passkey, query_param};
 
@@ -149,7 +149,7 @@ pub fn LoginPage() -> impl IntoView {
     view! {
         <div class="flex min-h-screen flex-col items-center justify-center gap-6 p-4">
             <div class="flex w-full max-w-sm items-center justify-between">
-                <span class="text-lg font-semibold tracking-tight">"ferrofolio"</span>
+                <Logo />
                 <ThemeToggle />
             </div>
             <Card class="w-full max-w-sm">
