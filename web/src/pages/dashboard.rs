@@ -231,8 +231,9 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
         let card = view! {
             <Card class="h-full gap-2">
                 <CardHeader>
-                    <CardDescription>{label}</CardDescription>
-                    <CardTitle class="text-lg tabular-nums sm:text-2xl">{value}</CardTitle>
+                    // Two tiles side by side leave little room on a small phone.
+                    <CardDescription class="hyphens-auto">{label}</CardDescription>
+                    <CardTitle class="text-base tabular-nums min-[360px]:text-lg sm:text-2xl">{value}</CardTitle>
                 </CardHeader>
                 <CardContent class="text-muted-foreground text-xs">{hint}</CardContent>
             </Card>
@@ -322,8 +323,8 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
     view! {
         <Card class="flex-1">
             <CardHeader>
-                <div class="flex items-start justify-between gap-3">
-                    <div class="grid gap-1.5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                         <CardTitle>"Größte Positionen"</CardTitle>
                         <CardDescription>"Nach aktuellem Wert"</CardDescription>
                     </div>
@@ -377,8 +378,8 @@ fn ReservesGlance(summary: Summary) -> impl IntoView {
     view! {
         <Card class="flex-1">
             <CardHeader>
-                <div class="flex items-start justify-between gap-3">
-                    <div class="grid gap-1.5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                         <CardTitle>"Rücklagen"</CardTitle>
                         <CardDescription>"Wofür dein Cash gedacht ist"</CardDescription>
                     </div>
@@ -513,8 +514,9 @@ fn AccountRow(
 
     view! {
         <div class="hover:bg-muted/50 -mx-2 grid gap-3 rounded-md px-2 py-3">
-            <div class="flex items-center justify-between gap-3">
-                <div class="min-w-0">
+            // On a phone the buttons get a line of their own below name and balance.
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2 font-medium">
                         <button
                             type="button"
@@ -529,17 +531,17 @@ fn AccountRow(
                     </div>
                     <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
                 </div>
-                <div class="flex shrink-0 items-center gap-2">
-                    <span class="tabular-nums font-medium">{balance_text}</span>
-                    <Show when=move || can_edit>
+                <span class="shrink-0 tabular-nums font-medium">{balance_text}</span>
+                <Show when=move || can_edit>
+                    <div class="flex w-full justify-end gap-2 sm:w-auto">
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| toggle(Panel::Balance))>
                             "Stand"
                         </Button>
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| toggle(Panel::Allocation))>
                             "Rücklagen"
                         </Button>
-                    </Show>
-                </div>
+                    </div>
+                </Show>
             </div>
             {move || match open.get() {
                 Some(Panel::Balance) => view! {

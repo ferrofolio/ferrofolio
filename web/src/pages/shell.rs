@@ -286,6 +286,8 @@ pub fn Shell() -> impl IntoView {
             <Button
                 variant=if page.get().section() == target { ButtonVariant::Secondary } else { ButtonVariant::Ghost }
                 size=ButtonSize::Sm
+                // Tighter on phones, so all four sections fit beside each other.
+                class="max-sm:px-2"
                 on_click=Callback::new(move |_| nav_ctx.go(target.home()))
             >
                 {target.label()}
@@ -323,7 +325,9 @@ pub fn Shell() -> impl IntoView {
                 </div>
             </div>
         </header>
-        <main class="mx-auto grid max-w-6xl gap-6 px-4 py-8">
+        // One column that may shrink below its content, so a wide row never
+        // makes the whole page wider than the screen.
+        <main class="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-6 px-4 py-8">
             {move || logout_error.get().map(|e| view! { <p class="text-destructive text-sm">{e}</p> })}
             {move || load_error.get().map(|e| view! {
                 <div class="grid justify-items-start gap-3">
@@ -470,7 +474,8 @@ pub fn SectionHeader(
         <div class="grid gap-4">
             <div class="flex flex-wrap items-end justify-between gap-2">
                 <h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
-                {children.map(|c| c())}
+                // Stays right-aligned when it wraps below the title on a phone.
+                {children.map(|c| view! { <div class="ml-auto">{c()}</div> })}
             </div>
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <Show when=move || { tabs.len() > 1 }>
