@@ -135,6 +135,59 @@ pub fn ValueCard(
     }
 }
 
+/// Segmented toggle between views of a chart, e.g. Wert / Kurs / Rendite %.
+pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
+    selected: RwSignal<T>,
+    options: Vec<(T, &'static str)>,
+) -> AnyView {
+    view! {
+        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Ansicht">
+            {options.into_iter().map(|(m, label)| view! {
+                <button
+                    type="button"
+                    aria-pressed=move || (selected.get() == m).to_string()
+                    class=move || format!(
+                        "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
+                        if selected.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
+                    )
+                    on:click=move |_| selected.set(m)
+                >{label}</button>
+            }).collect_view()}
+        </div>
+    }
+    .into_any()
+}
+
+/// Gain over the baseline in percent of the baseline, per day (baseline 0).
+/// Days without a baseline (nothing invested yet) are left out.
+pub fn return_series(points: &[Point]) -> Vec<Point> {
+    points
+        .iter()
+        .filter(|p| !p.2.is_zero())
+        .map(|p| {
+            (
+                p.0,
+                ((p.1 - p.2) / p.2 * Decimal::ONE_HUNDRED).round_dp(2),
+                Decimal::ZERO,
+            )
+        })
+        .collect()
+}
+
+/// The last value of a percent series, signed, e.g. "+8,30 %".
+pub fn percent_headline(points: &[Point]) -> String {
+    points
+        .last()
+        .map(|p| {
+            format!(
+                "{}{} %",
+                if p.1.is_sign_negative() { "" } else { "+" },
+                amount(p.1)
+            )
+        })
+        .unwrap_or_else(|| "–".into())
+}
+
 /// Label/value rows.
 fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
     view! {
@@ -190,6 +243,7 @@ async fn load_holding(pid: Uuid, id: Uuid) -> Result<Option<HoldingData>, api::E
 enum Measure {
     Value,
     Price,
+    Return,
 }
 
 #[component]
@@ -292,33 +346,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         h.cost_basis.map_or(Decimal::ZERO, |c| c.amount),
     );
     let measure = RwSignal::new(Measure::Value);
-    let price_series = Signal::derive({
-        let prices = prices.clone();
-        move || prices.clone()
-    });
-    let series = Signal::derive({
-        let prices = prices.clone();
-        move || match measure.get() {
-            Measure::Value => values.clone(),
-            Measure::Price => prices.clone(),
-        }
-    });
-    let toggle = view! {
-        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Kennzahl">
-            {[(Measure::Value, "Wert"), (Measure::Price, "Kurs")].into_iter().map(|(m, label)| view! {
-                <button
-                    type="button"
-                    aria-pressed=move || (measure.get() == m).to_string()
-                    class=move || format!(
-                        "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
-                        if measure.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
-                    )
-                    on:click=move |_| measure.set(m)
-                >{label}</button>
-            }).collect_view()}
-        </div>
-    }
-    .into_any();
+    let range = RwSignal::new(Range::Year);
     let note = match history.source {
         HistorySource::Manual => {
             Some("Keine Börsenkurse vorhanden; der Verlauf zeigt nur den manuellen Kurs.".to_owned())
@@ -422,16 +450,49 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             })}
             <Show when=move || stale><Badge variant=BadgeVariant::Outline>"Kurs veraltet"</Badge></Show>
         </DetailHeader>
-        <ValueCard
-            title="Positionswert"
-            headline
-            series
-            unit=unit.clone()
-            note=note.unwrap_or_default()
-            toggle
-            change_of=price_series
-            change_label=" Kursentwicklung im Zeitraum"
-        />
+        {move || {
+            let toggle = segmented(
+                measure,
+                vec![(Measure::Value, "Wert"), (Measure::Price, "Kurs"), (Measure::Return, "Rendite %")],
+            );
+            match measure.get() {
+                Measure::Return => {
+                    let pts = return_series(&values);
+                    view! {
+                        <ValueCard
+                            title="Rendite der Position"
+                            headline=percent_headline(&pts)
+                            series=Signal::derive(move || pts.clone())
+                            unit="%"
+                            note="Kursgewinn im Verhältnis zum Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                            change_label=" Prozentpunkte im Zeitraum"
+                            gain_change=true
+                            toggle
+                            range
+                        />
+                    }
+                    .into_any()
+                }
+                m => {
+                    let pts = if m == Measure::Price { prices.clone() } else { values.clone() };
+                    let price_pts = prices.clone();
+                    view! {
+                        <ValueCard
+                            title="Positionswert"
+                            headline=headline.clone()
+                            series=Signal::derive(move || pts.clone())
+                            unit=unit.clone()
+                            note=note.clone().unwrap_or_default()
+                            toggle
+                            change_of=Signal::derive(move || price_pts.clone())
+                            change_label=" Kursentwicklung im Zeitraum"
+                            range
+                        />
+                    }
+                    .into_any()
+                }
+            }
+        }}
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
             {stat("Stück", quantity_text(h.quantity), "")}
             {stat("Ø Kaufkurs", avg_price, "")}
@@ -744,7 +805,6 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
         .iter()
         .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
         .collect();
-    let series = Signal::derive(move || series.clone());
     let note = match history.source {
         HistorySource::Positions => {
             "Wert der Positionen mit den Börsenkursen und den Stückzahlen laut Transaktionen."
@@ -814,7 +874,47 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
             {a.institution.clone().map(|i| view! { <span>{i}</span> })}
             {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
         </DetailHeader>
-        <ValueCard title=if brokerage { "Depotwert" } else { "Kontostand" } headline series unit note />
+        {
+            let measure = RwSignal::new(Measure::Value);
+            let range = RwSignal::new(Range::Year);
+            move || {
+                if brokerage && measure.get() == Measure::Return {
+                    let pts = return_series(&series);
+                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
+                    return view! {
+                        <ValueCard
+                            title="Rendite des Depots"
+                            headline=percent_headline(&pts)
+                            series=Signal::derive(move || pts.clone())
+                            unit="%"
+                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                            change_label=" Prozentpunkte im Zeitraum"
+                            gain_change=true
+                            toggle
+                            range
+                        />
+                    }
+                    .into_any();
+                }
+                let pts = series.clone();
+                let toggle = brokerage
+                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
+                view! {
+                    <ValueCard
+                        title=if brokerage { "Depotwert" } else { "Kontostand" }
+                        headline=headline.clone()
+                        series=Signal::derive(move || pts.clone())
+                        unit=unit.clone()
+                        note=note.clone()
+                        toggle=toggle.unwrap_or_else(|| ().into_any())
+                        gain_change=brokerage
+                        change_label=if brokerage { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
+                        range
+                    />
+                }
+                .into_any()
+            }
+        }
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="grid content-start gap-6 lg:col-span-3">
                 {brokerage.then(|| {

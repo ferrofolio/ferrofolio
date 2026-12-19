@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::chart::{Point, Range};
 use super::depot::error_view;
-use super::detail::ValueCard;
+use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
@@ -154,22 +154,13 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
     move || {
         let h = history.get()?.ok()?;
         let mode = view_mode.get();
-        let toggle = view! {
-            <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Ansicht">
-                {[(NetWorthView::Sum, "Vermögen"), (NetWorthView::Return, "Rendite %")].into_iter().map(|(m, label)| view! {
-                    <button
-                        type="button"
-                        aria-pressed=move || (view_mode.get() == m).to_string()
-                        class=move || format!(
-                            "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
-                            if view_mode.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
-                        )
-                        on:click=move |_| view_mode.set(m)
-                    >{label}</button>
-                }).collect_view()}
-            </div>
-        }
-        .into_any();
+        let toggle = segmented(
+            view_mode,
+            vec![
+                (NetWorthView::Sum, "Vermögen"),
+                (NetWorthView::Return, "Rendite %"),
+            ],
+        );
         Some(match mode {
             NetWorthView::Sum => {
                 let points: Vec<Point> = h
@@ -196,30 +187,18 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
                 .into_any()
             }
             NetWorthView::Return => {
-                // Unrealized gain over the purchase cost of the positions.
-                let points: Vec<Point> = h
+                // Unrealized gain (value minus cash and cost) over the
+                // purchase cost of the positions.
+                let base: Vec<Point> = h
                     .points
                     .iter()
                     .filter_map(|p| {
-                        let cost = p.cost.filter(|c| !c.is_zero())?;
-                        let gain = p.value - p.invested.unwrap_or(p.value);
-                        Some((
-                            p.day,
-                            (gain / cost * Decimal::ONE_HUNDRED).round_dp(2),
-                            Decimal::ZERO,
-                        ))
+                        let cost = p.cost?;
+                        Some((p.day, cost + p.value - p.invested.unwrap_or(p.value), cost))
                     })
                     .collect();
-                let current = points
-                    .last()
-                    .map(|p| {
-                        format!(
-                            "{}{} %",
-                            if p.1.is_sign_negative() { "" } else { "+" },
-                            crate::format::amount(p.1)
-                        )
-                    })
-                    .unwrap_or_else(|| "–".into());
+                let points = return_series(&base);
+                let current = percent_headline(&points);
                 view! {
                     <ValueCard
                         title="Rendite der Positionen"
