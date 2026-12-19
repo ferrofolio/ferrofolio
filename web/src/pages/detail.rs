@@ -223,6 +223,7 @@ pub struct InlineForm {
     pub open: RwSignal<bool>,
     opened: RwSignal<u32>,
     pub pending: RwSignal<bool>,
+    pub error: RwSignal<Option<String>>,
     fields: [RwSignal<String>; 8],
     owner: StoredValue<Option<Owner>, LocalStorage>,
 }
@@ -233,6 +234,7 @@ impl InlineForm {
             open: RwSignal::new(false),
             opened: RwSignal::new(0),
             pending: RwSignal::new(false),
+            error: RwSignal::new(None),
             fields: std::array::from_fn(|_| RwSignal::new(String::new())),
             owner: StoredValue::new_local(Owner::current()),
         }
@@ -245,6 +247,7 @@ impl InlineForm {
             for f in self.fields {
                 f.set(String::new());
             }
+            self.error.set(None);
         }
         self.open.update(|o| *o = !*o);
     }
@@ -770,7 +773,8 @@ fn AddTransaction(
     if kind.get_untracked().is_empty() {
         kind.set("buy".to_owned());
     }
-    let error = RwSignal::new(None::<String>);
+    // Also page-level, so a failure after a remount still shows.
+    let error = form.error;
     let options = [
         TransactionKind::Buy,
         TransactionKind::Sell,
@@ -1106,7 +1110,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     </CardHeader>
                     <CardContent class="grid gap-1">
                         {move || adding.get().then(|| view! {
-                            <BalanceForm pid account=account_for_form.clone() done=form.done(reload) draft=(form.field(0), form.field(1)) />
+                            <BalanceForm pid account=account_for_form.clone() done=form.done(reload) draft=(form.field(0), form.field(1)) pending=form.pending error=form.error />
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
