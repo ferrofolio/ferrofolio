@@ -31,8 +31,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use super::pending::Pending;
-use super::{CurrentUser, admission, begin_immediate, insert_user, start_session};
+use super::pending::{Pending, Taken};
+use super::{CurrentUser, admission, begin_immediate, insert_user, start_session_checked};
 use crate::app::AppState;
 use crate::config::OidcConfig;
 use crate::error::{ApiResult, AppError};
@@ -95,6 +95,12 @@ impl Oidc {
             return Ok(client.clone());
         }
         let mut slot = self.client.write().await;
+        // Another request may have refreshed it while this one waited.
+        if let Some((fetched, client)) = &*slot
+            && fetched.elapsed() < METADATA_TTL
+        {
+            return Ok(client.clone());
+        }
         let issuer = IssuerUrl::new(config.issuer.clone())
             .map_err(|e| anyhow::anyhow!("FERROFOLIO_OIDC_ISSUER is invalid: {e}"))?;
         let metadata = CoreProviderMetadata::discover_async(issuer, &self.http)
@@ -211,13 +217,10 @@ pub async fn start(
             CsrfToken::new_random,
             Nonce::new_random,
         )
-        .set_pkce_challenge(challenge)
-        .add_scope(Scope::new("profile".into()));
-    for scope in config
-        .scopes
-        .iter()
-        .filter(|s| !matches!(s.as_str(), "openid" | "profile"))
-    {
+        .set_pkce_challenge(challenge);
+    // `openid` is always sent by the library; everything else, `profile`
+    // included, only when configured (the default list has it).
+    for scope in config.scopes.iter().filter(|s| s.as_str() != "openid") {
         request = request.add_scope(Scope::new(scope.clone()));
     }
     let (url, csrf, nonce) = request.url();
@@ -284,8 +287,26 @@ pub async fn callback(
     Query(params): Query<CallbackParams>,
 ) -> ApiResult<Response> {
     let flow_id = super::cookie_value(&headers, FLOW_COOKIE).and_then(|v| Uuid::parse_str(&v).ok());
-    let flow = flow_id.and_then(|id| state.auth.oidc.flows.take(id));
     let clear = flow_cookie(&state, "", 0);
+    // A callback for another flow (e.g. an older tab) must not use up the
+    // one this browser is in the middle of, nor clear its cookie.
+    let flow = match flow_id {
+        Some(id) => match state
+            .auth
+            .oidc
+            .flows
+            .take_if(id, |f| params.state.as_deref() == Some(f.csrf.as_str()))
+        {
+            Taken::Value(flow) => Some(flow),
+            Taken::Kept => {
+                let mut url = return_url(&state, None)?;
+                url.query_pairs_mut().append_pair("login_error", "expired");
+                return Ok(redirect(&url, vec![]));
+            }
+            Taken::Missing => None,
+        },
+        None => None,
+    };
     let Some(flow) = flow else {
         let mut url = return_url(&state, None)?;
         url.query_pairs_mut().append_pair("login_error", "expired");
@@ -379,7 +400,7 @@ async fn finish(
         groups: groups_claim(&id_token.to_string()),
     };
 
-    let user_id = match flow.link_user {
+    let (user_id, cred_id) = match flow.link_user {
         Some((user_id, session)) => {
             link(state, user_id, &session, &identity).await?;
             return Ok(None);
@@ -399,7 +420,8 @@ async fn finish(
             .execute(&state.db)
             .await?;
     }
-    let res = start_session(state, user_id, headers, StatusCode::OK).await?;
+    // Fails if the identity was unlinked since `sign_in_or_up` looked it up.
+    let res = start_session_checked(state, user_id, headers, StatusCode::OK, Some((&cred_id, None))).await?;
     Ok(res.headers().get(header::SET_COOKIE).cloned())
 }
 
@@ -444,7 +466,12 @@ async fn link(state: &AppState, user_id: Uuid, session: &str, id: &Identity) -> 
     Ok(())
 }
 
-async fn sign_in_or_up(state: &AppState, id: &Identity, invitation: Option<&str>) -> ApiResult<Uuid> {
+/// Returns the account and the OIDC credential it signed in with.
+async fn sign_in_or_up(
+    state: &AppState,
+    id: &Identity,
+    invitation: Option<&str>,
+) -> ApiResult<(Uuid, String)> {
     let mut tx = begin_immediate(state).await?;
     let existing: Option<(String, String, String)> = sqlx::query_as(
         "SELECT u.id, u.status, c.id FROM credentials c JOIN users u ON u.id = c.user_id
@@ -461,11 +488,11 @@ async fn sign_in_or_up(state: &AppState, id: &Identity, invitation: Option<&str>
         sqlx::query(
             "UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?",
         )
-        .bind(cred_id)
+        .bind(&cred_id)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-        return parse_uuid(&user_id).map_err(Into::into);
+        return Ok((parse_uuid(&user_id)?, cred_id));
     }
 
     // First login with this identity: create an account.
@@ -481,11 +508,12 @@ async fn sign_in_or_up(state: &AppState, id: &Identity, invitation: Option<&str>
         .take(64)
         .collect();
     let user_id = insert_user(&mut tx, &username, &display_name, admission.admin).await?;
+    let cred_id = Uuid::now_v7().to_string();
     sqlx::query(
         "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject, last_used_at)
          VALUES (?, ?, 'oidc', ?, ?, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
     )
-    .bind(Uuid::now_v7().to_string())
+    .bind(&cred_id)
     .bind(user_id.to_string())
     .bind(&id.issuer)
     .bind(&id.subject)
@@ -494,7 +522,7 @@ async fn sign_in_or_up(state: &AppState, id: &Identity, invitation: Option<&str>
     admission.consume(&mut tx, user_id).await?;
     tx.commit().await?;
     tracing::info!(%user_id, username, admin = admission.admin, "account created with single sign-on");
-    Ok(user_id)
+    Ok((user_id, cred_id))
 }
 
 /// Turns a provider username into a valid, unused local username.

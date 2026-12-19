@@ -49,14 +49,24 @@ pub fn Shell() -> impl IntoView {
     };
     provide_context(portfolios);
     let loaded = RwSignal::new(false);
-    spawn_local(async move {
-        if let Ok(list) = api::get::<Vec<Portfolio>>("/api/v1/portfolios").await {
-            let stored = stored_selection().filter(|id| list.iter().any(|p| p.id == *id));
-            portfolios.selected.set(stored.or(list.first().map(|p| p.id)));
-            portfolios.list.set(list);
-        }
-        loaded.set(true);
-    });
+    // A failed load is not an empty account: it gets a retry, not the
+    // first-portfolio form.
+    let load_error = RwSignal::new(None::<String>);
+    let load = move || {
+        load_error.set(None);
+        spawn_local(async move {
+            match api::get::<Vec<Portfolio>>("/api/v1/portfolios").await {
+                Ok(list) => {
+                    let stored = stored_selection().filter(|id| list.iter().any(|p| p.id == *id));
+                    portfolios.selected.set(stored.or(list.first().map(|p| p.id)));
+                    portfolios.list.set(list);
+                    loaded.set(true);
+                }
+                Err(e) => load_error.set(Some(e.message)),
+            }
+        });
+    };
+    load();
     Effect::new(move |_| {
         if let (Some(id), Ok(Some(storage))) = (portfolios.selected.get(), window().local_storage()) {
             let _ = storage.set_item("portfolio", &id.to_string());
@@ -122,6 +132,14 @@ pub fn Shell() -> impl IntoView {
         </header>
         <main class="mx-auto grid max-w-6xl gap-6 px-4 py-8">
             {move || logout_error.get().map(|e| view! { <p class="text-destructive text-sm">{e}</p> })}
+            {move || load_error.get().map(|e| view! {
+                <div class="grid justify-items-start gap-3">
+                    <ErrorAlert message=Signal::derive(move || Some(format!("Portfolios konnten nicht geladen werden: {e}"))) />
+                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| load())>
+                        "Erneut versuchen"
+                    </Button>
+                </div>
+            })}
             <Show when=move || loaded.get()>
                 {move || match (page.get(), portfolios.current()) {
                     (Page::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),

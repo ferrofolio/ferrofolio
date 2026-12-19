@@ -25,7 +25,12 @@ pub fn LoginPage() -> impl IntoView {
     let session = Session::get();
     let (base, info) = session.system.get_untracked().expect("system info is loaded");
     let invitation = query_param("invitation");
-    let mode = RwSignal::new(if invitation.is_some() {
+    // The first account can always be created with a password (see
+    // `setup`); after that the signup mode decides.
+    let can_signup = info.setup || (info.signup != SignupMode::Closed && info.signup != SignupMode::OidcOnly);
+    // An invitation link opens the sign-up form, but only where signing up
+    // works; on a closed server it would hide the login.
+    let mode = RwSignal::new(if invitation.is_some() && can_signup {
         Mode::Signup
     } else {
         Mode::Login
@@ -44,9 +49,6 @@ pub fn LoginPage() -> impl IntoView {
     let display_name = RwSignal::new(String::new());
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
-    // The first account can always be created with a password (see
-    // `setup`); after that the signup mode decides.
-    let can_signup = info.setup || (info.signup != SignupMode::Closed && info.signup != SignupMode::OidcOnly);
     let passkeys = info.auth.passkeys && passkey::supported();
     let password_enabled = info.auth.password;
 
@@ -124,7 +126,8 @@ pub fn LoginPage() -> impl IntoView {
     };
 
     let oidc = info.auth.oidc.clone();
-    let oidc_href = {
+    // Follows the invitation field, so a typed or corrected token is used.
+    let oidc_href = Signal::derive(move || {
         let origin = window().location().origin().unwrap_or_default();
         let mut href = format!(
             "{base}/api/v1/auth/oidc/start?return_to={}",
@@ -132,14 +135,16 @@ pub fn LoginPage() -> impl IntoView {
                 "{origin}/"
             )))
         );
-        if let Some(i) = &invitation {
+        let i = invite.get();
+        let i = i.trim();
+        if !i.is_empty() {
             href.push_str(&format!(
                 "&invitation={}",
                 String::from(wasm_bindgen_futures::js_sys::encode_uri_component(i))
             ));
         }
         href
-    };
+    });
 
     view! {
         <div class="flex min-h-screen flex-col items-center justify-center gap-6 p-4">
@@ -219,7 +224,7 @@ pub fn LoginPage() -> impl IntoView {
 
                     {oidc.clone().map(|o| view! {
                         <a
-                            href=oidc_href.clone()
+                            href=oidc_href
                             class="border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium"
                         >
                             {format!("Mit {} anmelden", o.display_name)}
@@ -247,7 +252,8 @@ pub fn LoginPage() -> impl IntoView {
                         </form>
                     </Show>
 
-                    <Show when=move || can_signup>
+                    // In sign-up mode the way back to login is always there.
+                    <Show when=move || can_signup || mode.get() == Mode::Signup>
                         <button
                             type="button"
                             class="text-muted-foreground hover:text-foreground text-sm underline-offset-4 hover:underline"

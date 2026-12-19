@@ -132,10 +132,6 @@ pub trait Provider: Send + Sync {
     /// Name shown to people.
     fn name(&self) -> &'static str;
     fn supports(&self, lookup: &Lookup) -> bool;
-    /// Pause between two requests to this provider.
-    fn min_delay(&self) -> Duration {
-        Duration::from_millis(250)
-    }
     /// Latest price, as a single quote.
     async fn latest(&self, lookup: &Lookup) -> Result<Fetched, Error>;
     /// Daily closes between `from` and `to`, inclusive.
@@ -167,12 +163,46 @@ pub fn validate(q: &Quote) -> Result<(), Error> {
     Ok(())
 }
 
-/// Converts a float from a JSON payload, rounded to what prices need.
+/// Converts a float from a JSON payload. Rounds away the float noise by
+/// significant digits, so tiny prices (e.g. crypto) do not become zero.
 pub(crate) fn decimal(v: f64) -> Option<Decimal> {
     if !v.is_finite() {
         return None;
     }
-    Decimal::try_from(v).ok().map(|d| d.round_dp(6).normalize())
+    Decimal::try_from(v)
+        .ok()
+        .and_then(|d| d.round_sf(12))
+        .map(|d| d.normalize())
+}
+
+/// Keeps a minimum gap between the HTTP requests of one provider. Providers
+/// call [`Pacer::wait`] before every request, so an operation that needs
+/// several requests (lookup, then chart) is paced too, and every registry
+/// that shares the provider shares its pace.
+pub struct Pacer {
+    gap: Duration,
+    last: tokio::sync::Mutex<Option<std::time::Instant>>,
+}
+
+impl Pacer {
+    pub fn new(gap: Duration) -> Self {
+        Self {
+            gap,
+            last: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Waits until the gap since the previous request has passed.
+    pub async fn wait(&self) {
+        let mut last = self.last.lock().await;
+        if let Some(prev) = *last {
+            let wait = self.gap.saturating_sub(prev.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+        }
+        *last = Some(std::time::Instant::now());
+    }
 }
 
 /// Builds an HTTP client with a browser-like user agent and timeouts.
@@ -239,5 +269,7 @@ mod tests {
     fn floats() {
         assert_eq!(decimal(125.4), Some(dec!(125.4)));
         assert_eq!(decimal(f64::NAN), None);
+        assert_eq!(decimal(0.0000004), Some(dec!(0.0000004)));
+        assert_eq!(decimal(0.1 + 0.2), Some(dec!(0.3)));
     }
 }

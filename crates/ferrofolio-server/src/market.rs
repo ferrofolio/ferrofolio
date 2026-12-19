@@ -171,7 +171,14 @@ async fn targets(
     include_failing: bool,
 ) -> ApiResult<(Vec<Target>, u32)> {
     let rows: Vec<TargetRow> = sqlx::query_as(
-        "SELECT i.id, i.isin, i.symbol, i.kind, i.name, i.provider_symbols,
+        "SELECT i.id, i.isin, i.symbol, i.kind,
+                -- Holding names are private to their portfolio; a report for
+                -- one portfolio names the instrument the way that one does.
+                CASE WHEN ? IS NULL THEN i.name ELSE
+                    (SELECT h3.name FROM holdings h3 JOIN accounts a3 ON a3.id = h3.account_id
+                     WHERE h3.instrument_id = i.id AND a3.portfolio_id = ? ORDER BY h3.id LIMIT 1)
+                END,
+                i.provider_symbols,
                 (SELECT a.currency FROM holdings h2 JOIN accounts a ON a.id = h2.account_id
                  WHERE h2.instrument_id = i.id LIMIT 1),
                 COALESCE(s.history_loaded, 0)
@@ -185,6 +192,8 @@ async fn targets(
            AND (s.last_success IS NULL OR s.last_success < ?)
          ORDER BY i.key",
     )
+    .bind(portfolio.map(|p| p.to_string()))
+    .bind(portfolio.map(|p| p.to_string()))
     .bind(portfolio.map(|p| p.to_string()))
     .bind(portfolio.map(|p| p.to_string()))
     .bind(only)
@@ -361,23 +370,8 @@ async fn load_history(db: &SqlitePool, market: &Market, t: &Target, preferred: &
     if let Ok(symbols) = current_symbols(db, &t.id).await {
         lookup.provider_symbols = symbols;
     }
-    let ordered = market
-        .registry
-        .providers()
-        .iter()
-        .filter(|p| p.id() == preferred)
-        .cloned()
-        .chain(
-            market
-                .registry
-                .providers()
-                .iter()
-                .filter(|p| p.id() != preferred)
-                .cloned(),
-        )
-        .collect();
-    let registry = Registry::new(ordered);
-    match registry.history(&lookup, from, to).await {
+    // Same registry, so circuit breakers and pacing carry over.
+    match market.registry.history(&lookup, from, to, Some(preferred)).await {
         Ok(fetched) => {
             if let Err(e) = store(db, &t.id, &fetched).await {
                 warn!(instrument = %t.name, error = %e, "cannot store history");
@@ -402,7 +396,9 @@ async fn store(db: &SqlitePool, instrument: &str, fetched: &Fetched) -> Result<(
              ON CONFLICT (instrument_id, day, source) DO UPDATE SET
                 close = excluded.close, currency = excluded.currency, time = excluded.time,
                 open = excluded.open, high = excluded.high, low = excluded.low,
-                volume = excluded.volume, fetched_at = excluded.fetched_at",
+                volume = excluded.volume, fetched_at = excluded.fetched_at
+             -- A history bar must not replace a newer intraday quote of that day.
+             WHERE excluded.time >= quotes.time",
         )
         .bind(instrument)
         .bind(q.day.format("%Y-%m-%d").to_string())

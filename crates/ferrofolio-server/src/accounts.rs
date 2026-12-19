@@ -86,6 +86,18 @@ async fn load_accounts(
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
 ) -> ApiResult<Vec<Account>> {
+    let holdings = crate::investments::load_holdings(db, portfolio_id, None).await?;
+    load_accounts_with(db, portfolio_id, account_id, &holdings).await
+}
+
+/// Like [`load_accounts`], valuing accounts by the given holdings, so a
+/// caller that needs them too works from one consistent read.
+async fn load_accounts_with(
+    db: &sqlx::SqlitePool,
+    portfolio_id: Uuid,
+    account_id: Option<Uuid>,
+    holdings: &[Holding],
+) -> ApiResult<Vec<Account>> {
     let rows: Vec<AccountRow> = match account_id {
         None => {
             sqlx::query_as(concat!(
@@ -110,8 +122,8 @@ async fn load_accounts(
     let mut allocations = load_allocations(db, portfolio_id).await?;
     // Accounts with positions are worth what their positions are worth.
     let mut positions: HashMap<Uuid, Decimal> = HashMap::new();
-    for h in crate::investments::load_holdings(db, portfolio_id, None).await? {
-        *positions.entry(h.account_id).or_default() += position_value(&h);
+    for h in holdings {
+        add_checked(positions.entry(h.account_id).or_default(), position_value(h))?;
     }
     rows.into_iter()
         .map(|row| {
@@ -775,9 +787,9 @@ pub async fn summary(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Summary>> {
     authorize(&state.db, id, &user, Action::Read).await?;
-    let accounts = load_accounts(&state.db, id, None).await?;
-    let reserves = load_reserves(&state.db, id).await?;
     let holdings = crate::investments::load_holdings(&state.db, id, None).await?;
+    let accounts = load_accounts_with(&state.db, id, None, &holdings).await?;
+    let reserves = load_reserves(&state.db, id).await?;
     let plans = crate::investments::load_plans(&state.db, id, None).await?;
     Ok(Json(summarize(&accounts, reserves, &holdings, &plans)?))
 }
@@ -787,17 +799,21 @@ pub fn position_value(h: &Holding) -> Decimal {
     h.value.or(h.cost_basis).map_or(Decimal::ZERO, |m| m.amount)
 }
 
+/// `*slot += amount`, as a validation error instead of a panic on overflow.
+fn add_checked(slot: &mut Decimal, amount: Decimal) -> ApiResult<()> {
+    *slot = slot
+        .checked_add(amount)
+        .ok_or_else(|| AppError::invalid("amounts are too large to add up"))?;
+    Ok(())
+}
+
 /// Sums per currency.
 #[derive(Default)]
 struct Totals(BTreeMap<Currency, Decimal>);
 
 impl Totals {
     fn add(&mut self, money: Money) -> ApiResult<()> {
-        let slot = self.0.entry(money.currency).or_default();
-        *slot = slot
-            .checked_add(money.amount)
-            .ok_or_else(|| AppError::invalid("amounts are too large to add up"))?;
-        Ok(())
+        add_checked(self.0.entry(money.currency).or_default(), money.amount)
     }
 
     fn into_vec(self) -> Vec<Money> {
@@ -836,10 +852,17 @@ pub fn summarize(
     for h in holdings.iter().filter(|h| active.contains(&h.account_id)) {
         let currency = h.value.or(h.cost_basis).map(|m| m.currency);
         if let Some(cur) = currency {
-            *groups.entry((h.asset_class.into(), cur)).or_default() += position_value(h);
+            add_checked(
+                groups.entry((h.asset_class.into(), cur)).or_default(),
+                position_value(h),
+            )?;
         }
-        if let (Some(cost), Some(g)) = (h.cost_basis, h.gain) {
+        // Every known cost counts; unpriced positions are valued at cost, so
+        // value minus invested still equals the gain of the priced ones.
+        if let Some(cost) = h.cost_basis {
             invested.add(cost)?;
+        }
+        if let Some(g) = h.gain {
             gain.add(g)?;
         }
     }
@@ -861,7 +884,7 @@ pub fn summarize(
             } else {
                 AllocationGroup::Other
             };
-            *groups.entry((group, amount.currency)).or_default() += amount.amount;
+            add_checked(groups.entry((group, amount.currency)).or_default(), amount.amount)?;
         }
         if is_cash {
             cash.add(amount)?;
