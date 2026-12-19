@@ -11,6 +11,9 @@
   "main": "src/index.ts",
   "compatibility_date": "2026-12-01",
   "observability": { "enabled": true },
+  // Workers Builds runs `wrangler preview` for pull requests; an empty block
+  // is enough, everything else is shared with production.
+  "previews": {},
 
   "assets": {
     "directory": "../../web/dist",
