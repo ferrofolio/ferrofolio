@@ -64,7 +64,8 @@ pub struct Flow {
     verifier: PkceCodeVerifier,
     return_to: Url,
     invitation: Option<String>,
-    link_user: Option<Uuid>,
+    /// The account and the session (token hash) that started a link.
+    link_user: Option<(Uuid, String)>,
 }
 
 pub struct Oidc {
@@ -137,9 +138,15 @@ fn return_url(state: &AppState, requested: Option<&str>) -> ApiResult<Url> {
         return Ok(base);
     };
     if requested.starts_with('/') && !requested.starts_with("//") && !requested.starts_with("/\\") {
-        return base
+        // The URL parser drops tabs and newlines, so "/\t/evil.example"
+        // would resolve to another host: check the result, not the input.
+        let url = base
             .join(requested)
-            .map_err(|_| AppError::invalid("invalid return_to"));
+            .map_err(|_| AppError::invalid("invalid return_to"))?;
+        if url.origin() != base.origin() {
+            return Err(AppError::invalid("invalid return_to"));
+        }
+        return Ok(url);
     }
     let url = Url::parse(requested).map_err(|_| AppError::invalid("invalid return_to"))?;
     let origin = url.origin().ascii_serialization();
@@ -193,7 +200,7 @@ pub async fn start(
     let return_to = return_url(&state, params.return_to.as_deref())?;
     let link_user = match (params.link, user) {
         (false, _) => None,
-        (true, Ok(user)) => Some(user.id),
+        (true, Ok(user)) => Some((user.id, user.token_hash)),
         (true, Err(_)) => return Err(AppError::Unauthorized),
     };
     let client = state.auth.oidc.client(config, &redirect_uri(&state)?).await?;
@@ -373,16 +380,21 @@ async fn finish(
     };
 
     let user_id = match flow.link_user {
-        Some(user_id) => {
-            link(state, user_id, &identity).await?;
+        Some((user_id, session)) => {
+            link(state, user_id, &session, &identity).await?;
             return Ok(None);
         }
         None => sign_in_or_up(state, &identity, flow.invitation.as_deref()).await?,
     };
-    if let Some(group) = &config.admin_group
-        && identity.groups.iter().any(|g| g == group)
-    {
-        sqlx::query("UPDATE users SET is_admin = 1 WHERE id = ?")
+    if let Some(group) = &config.admin_group {
+        // Rights that came from the group follow its membership; rights from
+        // bootstrap, invitations or FERROFOLIO_ADMIN_USERS stay untouched.
+        let sql = if identity.groups.iter().any(|g| g == group) {
+            "UPDATE users SET is_admin = 1, admin_via_oidc = CASE WHEN is_admin = 1 THEN admin_via_oidc ELSE 1 END WHERE id = ?"
+        } else {
+            "UPDATE users SET is_admin = 0, admin_via_oidc = 0 WHERE id = ? AND admin_via_oidc = 1"
+        };
+        sqlx::query(sql)
             .bind(user_id.to_string())
             .execute(&state.db)
             .await?;
@@ -406,20 +418,29 @@ fn groups_claim(jwt: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn link(state: &AppState, user_id: Uuid, id: &Identity) -> ApiResult<()> {
-    sqlx::query(
-        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject) VALUES (?, ?, 'oidc', ?, ?)",
+async fn link(state: &AppState, user_id: Uuid, session: &str, id: &Identity) -> ApiResult<()> {
+    // Only while the session that asked for the link is still signed in.
+    let done = sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
+         SELECT ?, ?, 'oidc', ?, ?
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?)",
     )
     .bind(Uuid::now_v7().to_string())
     .bind(user_id.to_string())
     .bind(&id.issuer)
     .bind(&id.subject)
+    .bind(session)
+    .bind(user_id.to_string())
+    .bind(crate::util::now())
     .execute(&state.db)
     .await
     .map_err(|e| match AppError::from(e) {
         AppError::Conflict(_) => AppError::Conflict("this identity is already linked to an account".into()),
         other => other,
     })?;
+    if done.rows_affected() == 0 {
+        return Err(AppError::Unauthorized);
+    }
     Ok(())
 }
 

@@ -211,10 +211,16 @@ pub fn Shell() -> impl IntoView {
         }
     });
 
+    let logout_error = RwSignal::new(None::<String>);
     let logout = move |_| {
         spawn_local(async move {
-            let _ = api::post_empty("/api/v1/auth/logout").await;
-            session.signed_out();
+            // Only show the login page once the server has ended the session
+            // (or it had already expired); otherwise the cookie still works.
+            match api::post_empty("/api/v1/auth/logout").await {
+                Ok(()) => session.signed_out(),
+                Err(e) if e.is_unauthorized() => session.signed_out(),
+                Err(e) => logout_error.set(Some(format!("Abmelden fehlgeschlagen: {}", e.message))),
+            }
         });
     };
 
@@ -262,6 +268,7 @@ pub fn Shell() -> impl IntoView {
             </div>
         </header>
         <main class="mx-auto grid max-w-6xl gap-6 px-4 py-8">
+            {move || logout_error.get().map(|e| view! { <p class="text-destructive text-sm">{e}</p> })}
             <Show when=move || loaded.get()>
                 // By section, so switching tabs inside one keeps its data.
                 {move || match (section.get(), portfolios.current()) {

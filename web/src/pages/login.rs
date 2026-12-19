@@ -44,7 +44,9 @@ pub fn LoginPage() -> impl IntoView {
     let display_name = RwSignal::new(String::new());
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
-    let can_signup = info.signup != SignupMode::Closed && info.signup != SignupMode::OidcOnly;
+    // The first account can always be created with a password (see
+    // `setup`); after that the signup mode decides.
+    let can_signup = info.setup || (info.signup != SignupMode::Closed && info.signup != SignupMode::OidcOnly);
     let passkeys = info.auth.passkeys && passkey::supported();
     let password_enabled = info.auth.password;
 

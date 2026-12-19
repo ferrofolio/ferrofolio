@@ -544,10 +544,23 @@ pub async fn delete_credential(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     let mut tx = state.db.begin().await?;
-    let (count,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM credentials WHERE user_id = ?")
-        .bind(user.id.to_string())
-        .fetch_one(&mut *tx)
-        .await?;
+    // Only methods this server accepts count: a password row is useless when
+    // password sign-in is off, and so on.
+    let (count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM credentials WHERE user_id = ? AND id != ?
+         AND ((kind = 'password' AND ?) OR (kind = 'passkey' AND ?)
+              OR (kind = 'oidc' AND oidc_issuer = ?))",
+    )
+    .bind(user.id.to_string())
+    .bind(id.to_string())
+    .bind(state.config.auth_password)
+    .bind(state.auth.passkeys.enabled())
+    // An OIDC link only helps while it belongs to the configured provider.
+    // Sign-in matches the stored issuer exactly (the ID token's `iss` must
+    // equal the configured issuer), so compare exactly here too.
+    .bind(state.config.oidc.as_ref().map(|o| o.issuer.clone()))
+    .fetch_one(&mut *tx)
+    .await?;
     let exists = sqlx::query("SELECT 1 FROM credentials WHERE id = ? AND user_id = ?")
         .bind(id.to_string())
         .bind(user.id.to_string())
@@ -556,7 +569,7 @@ pub async fn delete_credential(
     if exists.is_none() {
         return Err(AppError::NotFound("credential"));
     }
-    if count <= 1 {
+    if count == 0 {
         return Err(AppError::invalid(
             "this is your last way to log in; add another one first",
         ));

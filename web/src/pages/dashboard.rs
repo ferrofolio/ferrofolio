@@ -511,9 +511,18 @@ pub fn chrono_date(s: &str) -> Option<ferrofolio_types::NaiveDate> {
     ferrofolio_types::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
+fn next_row_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// One editable allocation row: reserve, rule, value.
 #[derive(Clone)]
 struct Row {
+    /// Stable identity for the list, so removing a row never rebinds the
+    /// controls of another one.
+    id: u64,
     reserve: RwSignal<String>,
     rule: RwSignal<String>,
     value: RwSignal<String>,
@@ -529,10 +538,11 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
             .map(|a| {
                 let (rule, value) = match a.allocation {
                     Allocation::Fixed(v) => ("fixed", crate::format::amount(v)),
-                    Allocation::Percent(p) => ("percent", p.normalize().to_string()),
+                    Allocation::Percent(p) => ("percent", crate::format::edit_amount(p)),
                     Allocation::Remainder => ("remainder", String::new()),
                 };
                 Row {
+                    id: next_row_id(),
                     reserve: RwSignal::new(a.reserve_id.to_string()),
                     rule: RwSignal::new(rule.into()),
                     value: RwSignal::new(value),
@@ -557,6 +567,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
         if let Some(r) = first_reserve.clone() {
             rows.update(|rows| {
                 rows.push(Row {
+                    id: next_row_id(),
                     reserve: RwSignal::new(r),
                     rule: RwSignal::new("remainder".into()),
                     value: RwSignal::new(String::new()),
@@ -611,9 +622,9 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
             <Show when=move || no_reserves>
                 <p class="text-sm">"Lege zuerst rechts eine Rücklage an."</p>
             </Show>
-            <For each=move || rows.get().into_iter().enumerate() key=|(i, r)| (*i, r.reserve.get_untracked()) let:item>
+            <For each=move || rows.get() key=|r| r.id let:row>
                 {
-                    let (index, row) = item;
+                    let id = row.id;
                     let show_value = move || row.rule.get() != "remainder";
                     view! {
                         <div class="grid gap-2 sm:grid-cols-[1fr_9rem_8rem_auto] sm:items-center">
@@ -624,7 +635,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
                                     <Input value=row.value placeholder=if row.rule.get_untracked() == "percent" { "10" } else { "500,00" } />
                                 </Show>
                             </div>
-                            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| rows.update(|r| { r.remove(index); }))>
+                            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| rows.update(|r| r.retain(|x| x.id != id)))>
                                 "Entfernen"
                             </Button>
                         </div>
