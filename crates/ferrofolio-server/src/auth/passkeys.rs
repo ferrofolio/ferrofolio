@@ -548,13 +548,21 @@ pub async fn delete_credential(
     // password sign-in is off, and so on.
     let (count,): (i64,) = sqlx::query_as(
         "SELECT COUNT(*) FROM credentials WHERE user_id = ? AND id != ?
-         AND ((kind = 'password' AND ?) OR (kind = 'passkey' AND ?) OR (kind = 'oidc' AND ?))",
+         AND ((kind = 'password' AND ?) OR (kind = 'passkey' AND ?)
+              OR (kind = 'oidc' AND rtrim(oidc_issuer, '/') = ?))",
     )
     .bind(user.id.to_string())
     .bind(id.to_string())
     .bind(state.config.auth_password)
     .bind(state.auth.passkeys.enabled())
-    .bind(state.config.oidc.is_some())
+    // An OIDC link only helps while it belongs to the configured provider.
+    .bind(
+        state
+            .config
+            .oidc
+            .as_ref()
+            .map(|o| o.issuer.trim_end_matches('/').to_owned()),
+    )
     .fetch_one(&mut *tx)
     .await?;
     let exists = sqlx::query("SELECT 1 FROM credentials WHERE id = ? AND user_id = ?")

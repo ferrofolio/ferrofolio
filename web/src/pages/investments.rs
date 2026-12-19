@@ -446,6 +446,7 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
     let cost = RwSignal::new(initial_cost.clone());
     let date = RwSignal::new(String::new());
     let mode = RwSignal::new(key(&holding.price_mode));
+    let was_auto = matches!(holding.price_mode, PriceMode::Auto);
     let can_auto = holding.isin.is_some() || holding.symbol.is_some();
     let mode_options = vec![
         ("auto".to_owned(), "Automatisch (Börse, sonst manuell)".to_owned()),
@@ -473,14 +474,19 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
             error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
             return;
         };
-        let price = price.filter(|_| price_changed);
+        // A new price date or a switch to manual pricing needs the price
+        // itself, or the server has nothing to apply it to.
+        let price_as_of = chrono_date(&date.get_untracked());
+        let price_mode = from_key(&mode.get_untracked());
+        let to_manual = was_auto && matches!(price_mode, Some(PriceMode::Manual));
+        let price = price.filter(|_| price_changed || price_as_of.is_some() || to_manual);
         let cost_basis = cost_basis.filter(|_| cost_changed);
         let req = UpdateHolding {
             price,
             quantity,
             cost_basis,
-            price_as_of: chrono_date(&date.get_untracked()),
-            price_mode: from_key(&mode.get_untracked()),
+            price_as_of,
+            price_mode,
             ..Default::default()
         };
         spawn_local(async move {
@@ -529,7 +535,9 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
     let name = RwSignal::new(String::new());
     let isin = RwSignal::new(String::new());
     // The quote symbol of the chosen search hit (Yahoo name hits have no ISIN).
-    let symbol = RwSignal::new(None::<String>);
+    // The chosen hit as (ISIN, name, symbol); its symbol only counts while
+    // ISIN and name are still the ones it came with.
+    let selected = RwSignal::new(None::<(String, String, Option<String>)>);
     let class = RwSignal::new("etf".to_owned());
     let quantity = RwSignal::new(String::new());
     let cost = RwSignal::new(String::new());
@@ -572,7 +580,11 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
     let choose = move |h: InstrumentHit| {
         name.set(h.name.clone());
         isin.set(h.isin.clone().unwrap_or_default());
-        symbol.set(h.symbol.clone());
+        selected.set(Some((
+            h.isin.clone().unwrap_or_default(),
+            h.name.clone(),
+            h.symbol.clone(),
+        )));
         if let Some(c) = h
             .asset_class
             .clone()
@@ -606,7 +618,10 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
         let req = CreateHolding {
             name: name.get_untracked(),
             isin: Some(isin.get_untracked()).filter(|s| !s.trim().is_empty()),
-            symbol: symbol.get_untracked(),
+            symbol: selected
+                .get_untracked()
+                .filter(|(i, n, _)| *i == isin.get_untracked() && *n == name.get_untracked())
+                .and_then(|(_, _, s)| s),
             asset_class: from_key(&class.get_untracked()).unwrap_or(AssetClass::Etf),
             quantity: qty,
             cost_basis: cost_basis.flatten(),

@@ -46,6 +46,13 @@ impl BoerseFrankfurt {
     }
 }
 
+/// History needs the flag itself: a response without it is no answer.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PercentFlag {
+    traded_in_percent: bool,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PriceInfo {
@@ -234,7 +241,7 @@ impl Provider for BoerseFrankfurt {
                 let currency = info.currency_code.ok_or(Error::NotFound)?;
                 // Bonds are quoted in percent of nominal; the latest-price call says so.
                 let price = self
-                    .get::<PriceInfo>("/data/price_information/single", &[("isin", isin), ("mic", mic)])
+                    .get::<PercentFlag>("/data/price_information/single", &[("isin", isin), ("mic", mic)])
                     .await?;
                 Ok::<_, Error>((currency, price.traded_in_percent))
             };

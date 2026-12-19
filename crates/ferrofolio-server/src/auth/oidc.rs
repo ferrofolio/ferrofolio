@@ -423,7 +423,7 @@ async fn link(state: &AppState, user_id: Uuid, session: &str, id: &Identity) -> 
     let done = sqlx::query(
         "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
          SELECT ?, ?, 'oidc', ?, ?
-         WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ?)",
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?)",
     )
     .bind(Uuid::now_v7().to_string())
     .bind(user_id.to_string())
@@ -431,6 +431,7 @@ async fn link(state: &AppState, user_id: Uuid, session: &str, id: &Identity) -> 
     .bind(&id.subject)
     .bind(session)
     .bind(user_id.to_string())
+    .bind(crate::util::now())
     .execute(&state.db)
     .await
     .map_err(|e| match AppError::from(e) {
