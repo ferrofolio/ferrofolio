@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 pub mod auth;
 pub mod portfolio;
 
+pub use chrono::NaiveDate;
 pub use ferrofolio_core::{AccountKind, Allocation, Currency, Money, PortfolioRole, ReserveKind};
 
 /// Response of `GET /healthz`.
