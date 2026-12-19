@@ -178,13 +178,48 @@ fn depots(accounts: &[Account]) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Positive slices grouped by currency, in the order the currencies appear.
+/// Amounts in different currencies cannot be added up without rates, so
+/// each currency gets its own split.
+fn by_currency(slices: Vec<AllocationSlice>) -> Vec<Vec<AllocationSlice>> {
+    let mut groups: Vec<Vec<AllocationSlice>> = Vec::new();
+    for s in slices.into_iter().filter(|s| s.value.amount > Decimal::ZERO) {
+        match groups
+            .iter_mut()
+            .find(|g| g[0].value.currency == s.value.currency)
+        {
+            Some(g) => g.push(s),
+            None => groups.push(vec![s]),
+        }
+    }
+    groups
+}
+
 #[component]
 pub fn AllocationCard(slices: Vec<AllocationSlice>) -> impl IntoView {
-    let currency = slices.first().map(|s| s.value.currency);
-    let slices: Vec<_> = slices
-        .into_iter()
-        .filter(|s| Some(s.value.currency) == currency && s.value.amount > Decimal::ZERO)
-        .collect();
+    let groups = by_currency(slices);
+    let empty = groups.is_empty();
+    let several = groups.len() > 1;
+    view! {
+        <Card>
+            <CardHeader>
+                <CardTitle>"Aufteilung"</CardTitle>
+                <CardDescription>
+                    {if several { "Vermögen nach Anlageklasse, je Währung" } else { "Vermögen nach Anlageklasse" }}
+                </CardDescription>
+            </CardHeader>
+            <CardContent class="grid gap-6">
+                <Show when=move || empty>
+                    <p class="text-muted-foreground text-sm">"Noch nichts zu verteilen."</p>
+                </Show>
+                {groups.into_iter().map(|slices| view! { <AllocationSplit slices several /> }).collect_view()}
+            </CardContent>
+        </Card>
+    }
+}
+
+#[component]
+fn AllocationSplit(slices: Vec<AllocationSlice>, several: bool) -> impl IntoView {
     let total: Decimal = slices.iter().map(|s| s.value.amount).sum();
     let share = move |v: Decimal| {
         if total.is_zero() {
@@ -193,17 +228,10 @@ pub fn AllocationCard(slices: Vec<AllocationSlice>) -> impl IntoView {
             (v / total * Decimal::ONE_HUNDRED).to_f64().unwrap_or(0.0)
         }
     };
-    let empty = slices.is_empty();
+    let heading = several.then(|| slices[0].value.currency.as_str().to_owned());
     view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Aufteilung"</CardTitle>
-                <CardDescription>"Vermögen nach Anlageklasse"</CardDescription>
-            </CardHeader>
-            <CardContent class="grid gap-4">
-                <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">"Noch nichts zu verteilen."</p>
-                </Show>
+            <div class="grid gap-4">
+                {heading.map(|c| view! { <h3 class="text-sm font-medium">{c}</h3> })}
                 <div class="bg-muted flex h-3 w-full gap-0.5 overflow-hidden rounded-full" aria-hidden="true">
                     {slices.iter().map(|s| {
                         let style = format!("width: {:.2}%; background: {}", share(s.value.amount), group_color(s.group));
@@ -227,9 +255,27 @@ pub fn AllocationCard(slices: Vec<AllocationSlice>) -> impl IntoView {
                         }
                     }).collect_view()}
                 </ul>
-            </CardContent>
-        </Card>
+            </div>
     }
+}
+
+thread_local! {
+    /// The last refresh report per portfolio. A refresh reloads the
+    /// dashboard, which rebuilds [`Holdings`]; the new one picks it up once.
+    static LAST_REPORT: std::cell::RefCell<Option<(Uuid, String)>> = const { std::cell::RefCell::new(None) };
+}
+
+fn take_report(pid: Uuid) -> Option<String> {
+    LAST_REPORT.with(|r| {
+        let mut r = r.borrow_mut();
+        match r.take() {
+            Some((p, text)) if p == pid => Some(text),
+            other => {
+                *r = other;
+                None
+            }
+        }
+    })
 }
 
 #[component]
@@ -242,7 +288,7 @@ pub fn Holdings(
 ) -> impl IntoView {
     let adding = RwSignal::new(false);
     let refreshing = RwSignal::new(false);
-    let report = RwSignal::new(None::<String>);
+    let report = RwSignal::new(take_report(pid));
     let empty = holdings.is_empty();
     let depot_options = depots(&accounts);
     let refresh = move |_| {
@@ -253,7 +299,9 @@ pub fn Holdings(
             refreshing.set(false);
             match res {
                 Ok(r) => {
-                    report.set(Some(report_text(&r)));
+                    let text = report_text(&r);
+                    report.set(Some(text.clone()));
+                    LAST_REPORT.with(|last| *last.borrow_mut() = Some((pid, text)));
                     reload.run(());
                 }
                 Err(e) => report.set(Some(e.message)),
@@ -369,13 +417,13 @@ fn HoldingRow(
     };
     let no_price = holding.price.is_none();
     let quantity = holding.quantity.normalize().to_string().replace('.', ",");
+    let row_error = RwSignal::new(None::<String>);
     let delete = move |_| {
+        row_error.set(None);
         spawn_local(async move {
-            if api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}"))
-                .await
-                .is_ok()
-            {
-                reload.run(());
+            match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
+                Ok(_) => reload.run(()),
+                Err(e) => row_error.set(Some(e.message)),
             }
         });
     };
@@ -421,6 +469,7 @@ fn HoldingRow(
                     </Show>
                 </div>
             </div>
+            <ErrorAlert message=row_error.into() />
             {
                 let holding = holding.clone();
                 move || editing.get().then(|| view! {
@@ -742,27 +791,33 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
         .flatten()
         .collect::<Vec<_>>()
         .join(" · ");
+    // Weekly rhythms ignore the day of the month.
+    let rhythm = match plan.interval {
+        SavingsInterval::Weekly | SavingsInterval::Biweekly => interval_label(plan.interval).to_owned(),
+        other => format!("{}, am {}.", interval_label(other), plan.day_of_month),
+    };
+    let row_error = RwSignal::new(None::<String>);
     let toggle = move |_| {
+        row_error.set(None);
         spawn_local(async move {
             let req = UpdateSavingsPlan {
                 active: Some(!active),
                 ..Default::default()
             };
-            if api::patch::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}"), &req)
+            match api::patch::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}"), &req)
                 .await
-                .is_ok()
             {
-                reload.run(());
+                Ok(_) => reload.run(()),
+                Err(e) => row_error.set(Some(e.message)),
             }
         });
     };
     let delete = move |_| {
+        row_error.set(None);
         spawn_local(async move {
-            if api::delete(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}"))
-                .await
-                .is_ok()
-            {
-                reload.run(());
+            match api::delete(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}")).await {
+                Ok(_) => reload.run(()),
+                Err(e) => row_error.set(Some(e.message)),
             }
         });
     };
@@ -775,7 +830,7 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
                 </div>
                 <div class="shrink-0 text-right">
                     <div class="font-medium tabular-nums">{money(&plan.amount)}</div>
-                    <div class="text-muted-foreground text-xs">{format!("{}, am {}.", interval_label(plan.interval), plan.day_of_month)}</div>
+                    <div class="text-muted-foreground text-xs">{rhythm}</div>
                     <div class="text-muted-foreground text-xs">{monthly}</div>
                 </div>
             </div>
@@ -789,6 +844,7 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
                     </Button>
                 </div>
             </Show>
+            <ErrorAlert message=row_error.into() />
         </div>
     }
 }
@@ -823,6 +879,14 @@ fn AddPlan(
         );
         list
     });
+    // A holding picked for another depot must not stick when the depot changes.
+    Effect::new(move |prev: Option<String>| {
+        let aid = account.get();
+        if prev.is_some_and(|p| p != aid) {
+            holding.set(String::new());
+        }
+        aid
+    });
     let free_name = move || holding.get().is_empty();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -836,7 +900,13 @@ fn AddPlan(
         };
         let req = CreateSavingsPlan {
             account_id,
-            holding_id: Uuid::parse_str(&holding.get_untracked()).ok(),
+            // Only a position of the chosen depot.
+            holding_id: Uuid::parse_str(&holding.get_untracked()).ok().filter(|h| {
+                holding_options
+                    .get_untracked()
+                    .iter()
+                    .any(|(id, _)| *id == h.to_string())
+            }),
             name: Some(name.get_untracked()).filter(|s| !s.trim().is_empty()),
             isin: None,
             amount: value,

@@ -10,7 +10,9 @@ use chrono::{NaiveDate, TimeZone, Utc};
 use rust_decimal::Decimal;
 use serde::Deserialize;
 
-use crate::{Error, Fetched, Kind, Lookup, Provider, Quote, SearchHit, decimal, looks_like_isin};
+use std::time::Duration;
+
+use crate::{Error, Fetched, Kind, Lookup, Pacer, Provider, Quote, SearchHit, decimal, looks_like_isin};
 
 pub const ID: &str = "yahoo";
 pub const DEFAULT_URL: &str = "https://query1.finance.yahoo.com";
@@ -18,6 +20,7 @@ pub const DEFAULT_URL: &str = "https://query1.finance.yahoo.com";
 pub struct Yahoo {
     http: reqwest::Client,
     base: String,
+    pacer: Pacer,
 }
 
 impl Yahoo {
@@ -25,10 +28,12 @@ impl Yahoo {
         Self {
             http,
             base: base.into().trim_end_matches('/').to_owned(),
+            pacer: Pacer::new(Duration::from_millis(500)),
         }
     }
 
     async fn chart(&self, symbol: &str, query: &[(&str, &str)]) -> Result<ChartResult, Error> {
+        self.pacer.wait().await;
         let res = self
             .http
             .get(format!("{}/v8/finance/chart/{symbol}", self.base))
@@ -47,6 +52,7 @@ impl Yahoo {
     }
 
     async fn raw_search(&self, query: &str) -> Result<Vec<SearchQuote>, Error> {
+        self.pacer.wait().await;
         let text = self
             .http
             .get(format!("{}/v1/finance/search", self.base))
@@ -219,16 +225,23 @@ fn pick(hits: &[SearchQuote], currency: &str) -> Option<String> {
 fn parse_latest(r: &ChartResult) -> Result<Quote, Error> {
     let (currency, scale) = currency_scale(r.meta.currency.as_deref().ok_or(Error::NotFound)?);
     let bars = r.indicators.quote.first();
-    let last_close = bars.and_then(|b| b.close.iter().rev().find_map(|c| *c));
-    let price = r
-        .meta
-        .regular_market_price
-        .or(last_close)
-        .ok_or(Error::NotFound)?;
-    let time = r
-        .meta
-        .regular_market_time
-        .or_else(|| r.timestamp.last().copied())
+    // The newest bar with a close, as (timestamp, close) of the same index.
+    let last_bar = bars.and_then(|b| {
+        b.close
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, c)| c.map(|c| (r.timestamp.get(i).copied(), c)))
+    });
+    let (price, stamp) = match (r.meta.regular_market_price, last_bar) {
+        (Some(price), _) => (
+            price,
+            r.meta.regular_market_time.or_else(|| r.timestamp.last().copied()),
+        ),
+        (None, Some((stamp, close))) => (close, stamp),
+        (None, None) => return Err(Error::NotFound),
+    };
+    let time = stamp
         .and_then(|t| Utc.timestamp_opt(t, 0).single())
         .unwrap_or_else(Utc::now);
     Ok(Quote {
@@ -281,10 +294,6 @@ impl Provider for Yahoo {
 
     fn supports(&self, lookup: &Lookup) -> bool {
         lookup.provider_symbols.contains_key(ID) || lookup.isin.is_some() || lookup.symbol.is_some()
-    }
-
-    fn min_delay(&self) -> std::time::Duration {
-        std::time::Duration::from_millis(500)
     }
 
     async fn latest(&self, lookup: &Lookup) -> Result<Fetched, Error> {
@@ -386,6 +395,18 @@ mod tests {
         let q = parse_latest(&r).unwrap();
         assert_eq!(q.currency, "GBP");
         assert_eq!(q.close, dec!(112.5));
+    }
+
+    #[test]
+    fn fallback_close_keeps_its_own_date() {
+        // 2024-12-16 and 2024-12-18; the newer bar has no close yet.
+        let r = chart(
+            r#"{"chart":{"result":[{"meta":{"currency":"EUR","symbol":"X"},
+            "timestamp":[1734343200,1734516000],"indicators":{"quote":[{"close":[42.0,null]}]}}]}}"#,
+        );
+        let q = parse_latest(&r).unwrap();
+        assert_eq!(q.close, dec!(42));
+        assert_eq!(q.day.to_string(), "2024-12-16");
     }
 
     #[test]

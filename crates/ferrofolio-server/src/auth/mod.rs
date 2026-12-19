@@ -214,16 +214,16 @@ pub async fn start_session(
     start_session_checked(state, user_id, headers, status, None).await
 }
 
-/// Like [`start_session`], but only if the password credential `(id, hash)`
-/// that was just verified is still current. The check and the insert are one
-/// statement, so a password change either revokes this session or makes the
-/// login fail.
+/// Like [`start_session`], but only if the credential that was just used to
+/// sign in still exists (and, for a password, still has the verified hash).
+/// The check and the insert are one statement, so removing the credential or
+/// changing the password either revokes this session or makes the login fail.
 pub async fn start_session_checked(
     state: &AppState,
     user_id: Uuid,
     headers: &HeaderMap,
     status: StatusCode,
-    verified: Option<(&str, &str)>,
+    verified: Option<(&str, Option<&str>)>,
 ) -> ApiResult<Response> {
     let token = new_token()?;
     let now = now();
@@ -236,7 +236,8 @@ pub async fn start_session_checked(
     let inserted = sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at, user_agent)
          SELECT ?, ?, ?, ?, ?, ?
-         WHERE ? IS NULL OR EXISTS (SELECT 1 FROM credentials WHERE id = ? AND password_hash = ?)",
+         WHERE ? IS NULL OR EXISTS (
+             SELECT 1 FROM credentials WHERE id = ? AND user_id = ? AND (? IS NULL OR password_hash = ?))",
     )
     .bind(hash_token(&token))
     .bind(user_id.to_string())
@@ -246,7 +247,9 @@ pub async fn start_session_checked(
     .bind(user_agent)
     .bind(cred_id)
     .bind(cred_id)
-    .bind(cred_hash)
+    .bind(user_id.to_string())
+    .bind(cred_hash.flatten())
+    .bind(cred_hash.flatten())
     .execute(&state.db)
     .await?;
     if inserted.rows_affected() == 0 {
@@ -290,6 +293,9 @@ async fn load_user(db: &sqlx::SqlitePool, state: &AppState, id: Uuid) -> ApiResu
     })
 }
 
+/// Longest username [`validate_username`] accepts.
+const MAX_USERNAME_CHARS: usize = 32;
+
 pub fn validate_username(username: &str) -> ApiResult<String> {
     let username = username.trim();
     let len = username.chars().count();
@@ -297,7 +303,7 @@ pub fn validate_username(username: &str) -> ApiResult<String> {
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
     let starts_alnum = username.chars().next().is_some_and(|c| c.is_ascii_alphanumeric());
-    if !(3..=32).contains(&len) || !valid_chars || !starts_alnum {
+    if !(3..=MAX_USERNAME_CHARS).contains(&len) || !valid_chars || !starts_alnum {
         return Err(AppError::invalid(
             "username must be 3 to 32 characters: letters, digits, '.', '_' or '-', starting with a letter or digit",
         ));
@@ -477,6 +483,10 @@ pub async fn login(
         return Err(AppError::forbidden("password sign-in is disabled"));
     }
     let username = req.username.trim();
+    if username.chars().count() > MAX_USERNAME_CHARS {
+        // No account can have such a name; don't hash or track it.
+        return Err(AppError::BadCredentials);
+    }
     if state.auth.limiter.is_blocked(username) {
         return Err(AppError::TooManyAttempts);
     }
@@ -510,7 +520,7 @@ pub async fn login(
         parse_uuid(&user_id)?,
         &headers,
         StatusCode::OK,
-        Some((&cred_id, &hash)),
+        Some((&cred_id, Some(&hash))),
     )
     .await
 }

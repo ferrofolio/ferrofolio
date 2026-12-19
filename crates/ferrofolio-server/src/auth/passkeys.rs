@@ -1,8 +1,10 @@
 //! Passkeys (WebAuthn): sign up without a password, add passkeys to an
 //! account, and log in with or without a username.
 //!
-//! The relying party is `FERROFOLIO_PUBLIC_URL`; web UIs on the origins in
-//! `FERROFOLIO_CORS_ORIGINS` may use it too. Without a public URL, passkeys
+//! The relying party ID is the host of `FERROFOLIO_PUBLIC_URL`, so browsers
+//! allow these passkeys only on that host and its subdomains. Origins in
+//! `FERROFOLIO_CORS_ORIGINS` pass the server's origin check, but a web UI on
+//! an unrelated domain still cannot use them. Without a public URL, passkeys
 //! are switched off.
 
 use std::time::Duration;
@@ -27,7 +29,10 @@ use webauthn_rs::prelude::{
 };
 
 use super::pending::Pending;
-use super::{CurrentUser, admission, begin_immediate, insert_user, start_session, validate_username};
+use super::{
+    CurrentUser, admission, begin_immediate, insert_user, start_session, start_session_checked,
+    validate_username,
+};
 use crate::Config;
 use crate::app::AppState;
 use crate::error::{ApiResult, AppError, JsonBody};
@@ -142,7 +147,8 @@ fn credential_key(passkey: &Passkey) -> String {
     URL_SAFE_NO_PAD.encode::<&[u8]>(passkey.cred_id().as_ref())
 }
 
-async fn user_passkeys(db: &sqlx::SqlitePool, user_id: Uuid) -> ApiResult<Vec<(String, Passkey)>> {
+/// A user's passkeys as `(credential id, passkey, stored JSON)`.
+async fn user_passkeys(db: &sqlx::SqlitePool, user_id: Uuid) -> ApiResult<Vec<(String, Passkey, String)>> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT id, passkey FROM credentials WHERE user_id = ? AND kind = 'passkey'")
             .bind(user_id.to_string())
@@ -152,7 +158,7 @@ async fn user_passkeys(db: &sqlx::SqlitePool, user_id: Uuid) -> ApiResult<Vec<(S
         .map(|(id, json)| {
             let pk =
                 serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("stored passkey is invalid: {e}"))?;
-            Ok((id, pk))
+            Ok((id, pk, json))
         })
         .collect()
 }
@@ -294,19 +300,22 @@ pub async fn register_start(
     let webauthn_id = match existing {
         Some(id) => parse_uuid(&id)?,
         None => {
-            let id = Uuid::new_v4();
-            sqlx::query("UPDATE users SET webauthn_id = ? WHERE id = ? AND webauthn_id IS NULL")
-                .bind(id.to_string())
-                .bind(user.id.to_string())
-                .execute(&state.db)
-                .await?;
-            id
+            // A concurrent first registration may win; use whichever handle
+            // was stored, since logins without a username check it.
+            let (stored,): (String,) = sqlx::query_as(
+                "UPDATE users SET webauthn_id = COALESCE(webauthn_id, ?) WHERE id = ? RETURNING webauthn_id",
+            )
+            .bind(Uuid::new_v4().to_string())
+            .bind(user.id.to_string())
+            .fetch_one(&state.db)
+            .await?;
+            parse_uuid(&stored)?
         }
     };
     let exclude = user_passkeys(&state.db, user.id)
         .await?
         .into_iter()
-        .map(|(_, pk)| pk.cred_id().clone())
+        .map(|(_, pk, _)| pk.cred_id().clone())
         .collect::<Vec<_>>();
     let (options, reg) = webauthn
         .start_passkey_registration(webauthn_id, &user.username, &user.display_name, Some(exclude))
@@ -346,18 +355,27 @@ pub async fn register_finish(
         .map_err(verification_failed)?;
     let label = clean_optional("label", req.label.as_deref(), 64)?;
     let mut conn = state.db.acquire().await?;
-    let id = insert_passkey(&mut conn, user.id, &passkey, label)
+    let id = insert_passkey(&mut conn, user.id, &passkey, label.clone())
         .await
         .map_err(|e| match e {
             AppError::Conflict(_) => AppError::Conflict("this passkey is already registered".into()),
             other => other,
         })?;
-    let cred = load_credentials(&state.db, user.id)
-        .await?
-        .into_iter()
-        .find(|c| c.id == id)
-        .ok_or(AppError::NotFound("credential"))?;
-    Ok((StatusCode::CREATED, Json(cred)))
+    // Same connection: a full pool must not fail a registration that worked.
+    let (created_at,): (String,) = sqlx::query_as("SELECT created_at FROM credentials WHERE id = ?")
+        .bind(id.to_string())
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(Credential {
+            id,
+            kind: CredentialKind::Passkey,
+            label,
+            created_at,
+            last_used_at: None,
+        }),
+    ))
 }
 
 /// Start a passkey login.
@@ -397,7 +415,7 @@ pub async fn login_start(
         return challenge(id, options);
     }
     let user_id = parse_uuid(&user.expect("passkeys imply a user").0)?;
-    let keys: Vec<Passkey> = passkeys.into_iter().map(|(_, pk)| pk).collect();
+    let keys: Vec<Passkey> = passkeys.into_iter().map(|(_, pk, _)| pk).collect();
     let (options, auth) = webauthn
         .start_passkey_authentication(&keys)
         .map_err(|e| AppError::Internal(anyhow::anyhow!("cannot start passkey login: {e}")))?;
@@ -433,7 +451,7 @@ pub async fn login_finish(
         .take(req.challenge_id)
         .ok_or_else(expired)?;
     let credential: PublicKeyCredential = parse(req.credential)?;
-    let (user_id, cred_id, mut passkey, result) = match login {
+    let (user_id, cred_id, mut passkey, stored, result) = match login {
         Login::Discoverable(auth) => {
             let (handle, raw_id) = webauthn
                 .identify_discoverable_authentication(&credential)
@@ -452,33 +470,42 @@ pub async fn login_finish(
             let result = webauthn
                 .finish_discoverable_authentication_v2(&credential, auth, &passkey)
                 .map_err(verification_failed)?;
-            (parse_uuid(&user_id)?, cred_id, passkey, result)
+            (parse_uuid(&user_id)?, cred_id, passkey, json, result)
         }
         Login::User { user_id, state: auth } => {
             let result = webauthn
                 .finish_passkey_authentication(&credential, &auth)
                 .map_err(verification_failed)?;
-            let (cred_id, passkey) = user_passkeys(&state.db, user_id)
+            let (cred_id, passkey, json) = user_passkeys(&state.db, user_id)
                 .await?
                 .into_iter()
-                .find(|(_, pk)| pk.cred_id() == result.cred_id())
+                .find(|(_, pk, _)| pk.cred_id() == result.cred_id())
                 .ok_or_else(|| verification_failed("passkey was removed"))?;
-            (user_id, cred_id, passkey, result)
+            (user_id, cred_id, passkey, json, result)
         }
     };
-    // Store the new signature counter and backup state.
+    // Store the new signature counter and backup state, but only over the
+    // exact value this login checked: if a concurrent login wrote first, its
+    // counter must not be rolled back, and this assertion is not trusted.
     let changed = passkey.update_credential(&result).unwrap_or(false);
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
             passkey = CASE WHEN ? THEN ? ELSE passkey END
-         WHERE id = ?",
+         WHERE id = ? AND passkey = ?",
     )
     .bind(changed)
     .bind(serde_json::to_string(&passkey).map_err(anyhow::Error::from)?)
     .bind(&cred_id)
+    .bind(&stored)
     .execute(&state.db)
     .await?;
-    start_session(&state, user_id, &headers, StatusCode::OK).await
+    if updated.rows_affected() == 0 {
+        return Err(verification_failed(
+            "passkey was used or removed concurrently; try again",
+        ));
+    }
+    // The insert checks again that the passkey still exists.
+    start_session_checked(&state, user_id, &headers, StatusCode::OK, Some((&cred_id, None))).await
 }
 
 pub async fn load_credentials(db: &sqlx::SqlitePool, user_id: Uuid) -> ApiResult<Vec<Credential>> {

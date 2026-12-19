@@ -9,7 +9,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use super::login::device_label;
-use super::shell::{CreatePortfolioCard, role_badge};
+use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Select,
@@ -169,9 +169,16 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
             }
         });
     };
+    let portfolios = expect_context::<Portfolios>();
     let remove = move |uid: uuid::Uuid| {
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/members/{uid}")).await {
+                Ok(()) if Some(uid) == me => {
+                    // Left it: it is gone from the switcher, show another one.
+                    portfolios.list.update(|l| l.retain(|p| p.id != pid));
+                    let next = portfolios.list.with_untracked(|l| l.first().map(|p| p.id));
+                    portfolios.selected.set(next);
+                }
                 Ok(()) => members.update(|m| m.retain(|x| x.user.id != uid)),
                 Err(e) => error.set(Some(e.message)),
             }
