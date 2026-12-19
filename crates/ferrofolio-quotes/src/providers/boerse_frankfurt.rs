@@ -9,7 +9,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use serde::Deserialize;
 
-use crate::{Error, Fetched, Kind, Lookup, Provider, Quote, SearchHit, decimal, looks_like_isin};
+use std::time::Duration;
+
+use crate::{Error, Fetched, Kind, Lookup, Pacer, Provider, Quote, SearchHit, decimal, looks_like_isin};
 
 pub const ID: &str = "boerse_frankfurt";
 pub const DEFAULT_URL: &str = "https://api.live.deutsche-boerse.com/v1";
@@ -19,6 +21,7 @@ const VENUES: [&str; 2] = ["XETR", "XFRA"];
 pub struct BoerseFrankfurt {
     http: reqwest::Client,
     base: String,
+    pacer: Pacer,
 }
 
 impl BoerseFrankfurt {
@@ -26,6 +29,7 @@ impl BoerseFrankfurt {
         Self {
             http,
             base: base.into().trim_end_matches('/').to_owned(),
+            pacer: Pacer::new(Duration::from_millis(250)),
         }
     }
 
@@ -34,6 +38,7 @@ impl BoerseFrankfurt {
         path: &str,
         query: &[(&str, &str)],
     ) -> Result<T, Error> {
+        self.pacer.wait().await;
         let res = self
             .http
             .get(format!("{}{path}", self.base))

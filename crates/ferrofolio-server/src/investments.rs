@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::{Datelike, Duration, NaiveDate};
-use ferrofolio_core::investment::valid_isin;
+use ferrofolio_core::investment::{AssetClass, valid_isin};
 use ferrofolio_core::{Action, Currency, Money, SavingsInterval};
 use ferrofolio_types::portfolio::{
     CreateHolding, CreateSavingsPlan, Holding, PriceMode, SavingsPlan, UpdateHolding, UpdateSavingsPlan,
@@ -71,9 +71,14 @@ fn clean_isin(isin: Option<&str>) -> ApiResult<Option<String>> {
     Ok(Some(isin))
 }
 
+/// Largest quantity, price or cost a position may have (10^14): beyond any
+/// real holding, and small enough that quantity × price always fits.
+const MAX_FIGURE: Decimal = Decimal::from_parts(276_447_232, 23_283, 0, false, 0);
+
 fn non_negative(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v < Decimal::ZERO => Err(AppError::invalid(format!("{field} must not be negative"))),
+        Some(v) if v > MAX_FIGURE => Err(AppError::invalid(format!("{field} is too large"))),
         other => Ok(other.map(|v| v.normalize())),
     }
 }
@@ -164,7 +169,9 @@ pub async fn load_holdings(
                         ferrofolio_quotes::fx::convert(q.close, &q.currency, cur.as_str(), |c| {
                             rates.get(c).copied()
                         })?;
-                    Some((q, converted.round_dp(6).normalize()))
+                    // Full precision: rounding here first could turn a tiny
+                    // unit price into a visibly wrong position value.
+                    Some((q, converted))
                 });
             let (price, price_day, price_source, price_time, quoted_price) = match quote {
                 Some((q, converted)) => (
@@ -189,11 +196,15 @@ pub async fn load_holdings(
                     None,
                 ),
             };
-            let value = price.map(|p| (p * quantity).round_dp(2));
+            // Checked: a market price can grow after the inputs were
+            // validated; an unrepresentable value counts as unpriced.
+            let value = price.and_then(|p| p.checked_mul(quantity)).map(|v| v.round_dp(2));
             let gain = match (value, cost_basis) {
-                (Some(v), Some(c)) => Some(v - c),
+                (Some(v), Some(c)) => v.checked_sub(c),
                 _ => None,
             };
+            // Shown price: enough digits for tiny prices, without float noise.
+            let price = price.map(|p| p.round_sf(12).unwrap_or(p).normalize());
             Ok(Holding {
                 id: parse_uuid(&id)?,
                 account_id: parse_uuid(&account_id)?,
@@ -340,9 +351,10 @@ pub async fn update_holding(
     JsonBody(req): JsonBody<UpdateHolding>,
 ) -> ApiResult<Json<Holding>> {
     authorize(&state.db, id, &user, Action::EditData).await?;
-    if load_holdings(&state.db, id, Some(holding_id)).await?.is_empty() {
-        return Err(AppError::NotFound("holding"));
-    }
+    let current = load_holdings(&state.db, id, Some(holding_id))
+        .await?
+        .pop()
+        .ok_or(AppError::NotFound("holding"))?;
     let name = req
         .name
         .as_deref()
@@ -353,8 +365,25 @@ pub async fn update_holding(
     let ledger_fields = quantity.is_some() || cost.is_some();
     let price = non_negative("price", req.price)?;
     let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
+    // Crypto and securities are looked up differently (BTC vs. BTC-EUR), so
+    // crossing that line moves the position to the matching instrument. The
+    // shared instrument itself stays as it is for everyone else.
+    let rebound = match req.asset_class {
+        Some(class) if (class == AssetClass::Crypto) != (current.asset_class == AssetClass::Crypto) => {
+            crate::market::ensure_instrument(
+                &state.db,
+                current.isin.as_deref(),
+                current.symbol.as_deref(),
+                class,
+                name.as_deref().unwrap_or(&current.name),
+            )
+            .await?
+        }
+        _ => None,
+    };
     let updated = sqlx::query(
         "UPDATE holdings SET
+            instrument_id = COALESCE(?, instrument_id),
             name = COALESCE(?, name),
             asset_class = COALESCE(?, asset_class),
             quantity = COALESCE(?, quantity),
@@ -367,6 +396,7 @@ pub async fn update_holding(
            -- meanwhile cannot be overwritten.
            AND (? = 0 OR NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id))",
     )
+    .bind(rebound.map(|i| i.to_string()))
     .bind(name)
     .bind(req.asset_class.map(|c| to_db(&c)))
     .bind(quantity.map(|q| q.to_string()))
@@ -382,6 +412,11 @@ pub async fn update_holding(
         return Err(AppError::invalid(
             "quantity and cost basis follow from the transactions of this position",
         ));
+    }
+    if let Some(i) = rebound
+        && req.price_mode.unwrap_or(current.price_mode) == PriceMode::Auto
+    {
+        crate::market::refresh_instrument(&state.db, &state.market, i).await;
     }
     load_holdings(&state.db, id, Some(holding_id))
         .await?
@@ -504,7 +539,13 @@ pub async fn load_plans(
                 interval,
                 day_of_month: day,
                 active,
-                monthly: Money::new(interval.monthly(amount).normalize(), cur),
+                monthly: Money::new(
+                    interval
+                        .monthly(amount)
+                        .ok_or_else(|| anyhow::anyhow!("savings plan amount out of range"))?
+                        .normalize(),
+                    cur,
+                ),
                 next_execution: active
                     .then(|| next_execution(date(&start).unwrap_or(today), interval, day, today)),
             })
@@ -537,9 +578,16 @@ fn check_day(day: Option<u8>) -> ApiResult<Option<u8>> {
     }
 }
 
+/// Largest savings plan amount: far beyond any real plan, and small enough
+/// that monthly and yearly figures can never overflow.
+const MAX_PLAN_AMOUNT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0); // 10^16
+
 fn positive_amount(v: Decimal) -> ApiResult<Decimal> {
     if v <= Decimal::ZERO {
         return Err(AppError::invalid("the amount must be positive"));
+    }
+    if v > MAX_PLAN_AMOUNT {
+        return Err(AppError::invalid("the amount is too large"));
     }
     Ok(v.normalize())
 }

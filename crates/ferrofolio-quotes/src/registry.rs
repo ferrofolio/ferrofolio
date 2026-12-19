@@ -1,4 +1,5 @@
-//! Tries providers in order, with fallback, a circuit breaker and pacing.
+//! Tries providers in order, with fallback and a circuit breaker. Pacing
+//! is per request, inside each provider (see [`crate::Pacer`]).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -55,20 +56,14 @@ impl Failure {
 pub struct Registry {
     providers: Vec<Arc<dyn Provider>>,
     breakers: Mutex<HashMap<&'static str, Breaker>>,
-    pacing: HashMap<&'static str, tokio::sync::Mutex<Option<Instant>>>,
 }
 
 impl Registry {
     /// Providers in priority order, first is tried first.
     pub fn new(providers: Vec<Arc<dyn Provider>>) -> Self {
-        let pacing = providers
-            .iter()
-            .map(|p| (p.id(), tokio::sync::Mutex::new(None)))
-            .collect();
         Self {
             providers,
             breakers: Mutex::new(HashMap::new()),
-            pacing,
         }
     }
 
@@ -82,13 +77,20 @@ impl Registry {
 
     /// Latest price from the first provider that has a plausible one.
     pub async fn latest(&self, lookup: &Lookup) -> Result<Fetched, Failure> {
-        self.first(lookup, |p, l| Box::pin(async move { p.latest(l).await }))
+        self.first(lookup, None, |p, l| Box::pin(async move { p.latest(l).await }))
             .await
     }
 
-    /// Daily history from the first provider that has any.
-    pub async fn history(&self, lookup: &Lookup, from: NaiveDate, to: NaiveDate) -> Result<Fetched, Failure> {
-        self.first(lookup, move |p, l| {
+    /// Daily history from the first provider that has any; `preferred` (a
+    /// provider id) is asked first.
+    pub async fn history(
+        &self,
+        lookup: &Lookup,
+        from: NaiveDate,
+        to: NaiveDate,
+        preferred: Option<&str>,
+    ) -> Result<Fetched, Failure> {
+        self.first(lookup, preferred, move |p, l| {
             Box::pin(async move { p.history(l, from, to).await })
         })
         .await
@@ -102,7 +104,6 @@ impl Registry {
             if !self.allowed(p.id()) {
                 continue;
             }
-            self.pace(p.as_ref()).await;
             match p.search(query).await {
                 Ok(found) => {
                     self.record(p.id(), None);
@@ -125,7 +126,7 @@ impl Registry {
         hits
     }
 
-    async fn first<F>(&self, lookup: &Lookup, call: F) -> Result<Fetched, Failure>
+    async fn first<F>(&self, lookup: &Lookup, preferred: Option<&str>, call: F) -> Result<Fetched, Failure>
     where
         F: for<'a> Fn(
             &'a dyn Provider,
@@ -133,7 +134,12 @@ impl Registry {
         ) -> std::pin::Pin<Box<dyn Future<Output = Result<Fetched, Error>> + Send + 'a>>,
     {
         let mut attempts = Vec::new();
-        for p in &self.providers {
+        let mut order: Vec<&Arc<dyn Provider>> = self.providers.iter().collect();
+        if let Some(id) = preferred {
+            // Stable: the others keep their priority order.
+            order.sort_by_key(|p| p.id() != id);
+        }
+        for p in order {
             if !p.supports(lookup) {
                 continue;
             }
@@ -141,7 +147,6 @@ impl Registry {
                 debug!(provider = p.id(), "skipped: circuit open");
                 continue;
             }
-            self.pace(p.as_ref()).await;
             let result = call(p.as_ref(), lookup).await.and_then(|mut f| {
                 f.quotes.retain(|q| match validate(q) {
                     Ok(()) => true,
@@ -204,20 +209,6 @@ impl Registry {
             Some(_) => {}
         }
     }
-
-    async fn pace(&self, p: &dyn Provider) {
-        let Some(slot) = self.pacing.get(p.id()) else {
-            return;
-        };
-        let mut last = slot.lock().await;
-        if let Some(prev) = *last {
-            let wait = p.min_delay().saturating_sub(prev.elapsed());
-            if !wait.is_zero() {
-                tokio::time::sleep(wait).await;
-            }
-        }
-        *last = Some(Instant::now());
-    }
 }
 
 #[cfg(test)]
@@ -245,9 +236,6 @@ mod tests {
         }
         fn supports(&self, l: &Lookup) -> bool {
             l.kind == Kind::Security
-        }
-        fn min_delay(&self) -> Duration {
-            Duration::ZERO
         }
         async fn latest(&self, _: &Lookup) -> Result<Fetched, Error> {
             self.calls.fetch_add(1, Ordering::SeqCst);
@@ -296,6 +284,19 @@ mod tests {
         };
         let err = r.latest(&crypto).await.unwrap_err();
         assert!(err.attempts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn preferred_provider_is_asked_first() {
+        let a = fake("a", Ok(Decimal::ONE));
+        let b = fake("b", Ok(Decimal::TWO));
+        let r = Registry::new(vec![a.clone(), b.clone()]);
+        let day = Utc::now().date_naive();
+        let f = r.history(&Lookup::default(), day, day, Some("b")).await.unwrap();
+        assert_eq!(f.source, "b");
+        assert_eq!(a.calls.load(Ordering::SeqCst), 0);
+        let f = r.history(&Lookup::default(), day, day, None).await.unwrap();
+        assert_eq!(f.source, "a");
     }
 
     #[tokio::test]

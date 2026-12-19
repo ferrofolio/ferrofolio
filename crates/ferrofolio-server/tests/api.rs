@@ -11,8 +11,8 @@ use ferrofolio_server::{Config, app, db};
 
 struct TestServer {
     app: Router,
-    pool: sqlx::SqlitePool,
     dir: std::path::PathBuf,
+    db: sqlx::SqlitePool,
 }
 
 impl Drop for TestServer {
@@ -44,8 +44,8 @@ impl TestServer {
         let pool = db::connect(&config).await.unwrap();
         TestServer {
             app: app::router(config, pool.clone()).unwrap(),
-            pool,
             dir,
+            db: pool,
         }
     }
 
@@ -613,6 +613,53 @@ async fn holdings_savings_plans_and_the_investment_summary() {
     assert_eq!(world.body["gain"]["amount"], "2000");
     let world_id = world.body["id"].as_str().unwrap().to_owned();
 
+    // quantity × price would not fit a Decimal: refused before anything is stored.
+    let huge = s
+        .post(
+            &holdings,
+            Some(&t),
+            json!({"name": "Huge", "asset_class": "other", "quantity": "100000000000000000000", "price": "1000000000"}),
+        )
+        .await;
+    assert_eq!(huge.status, 422, "{}", huge.body);
+
+    // A symbol-only position that turns out to be crypto moves to a crypto instrument.
+    let btc = s
+        .post(
+            &holdings,
+            Some(&t),
+            json!({"name": "Bitcoin", "symbol": "BTC", "asset_class": "stock", "quantity": "0", "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(btc.status, 201, "{}", btc.body);
+    let btc_id = btc.body["id"].as_str().unwrap().to_owned();
+    let moved = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/holdings/{btc_id}"),
+            Some(&t),
+            Some(json!({"asset_class": "crypto"})),
+        )
+        .await;
+    assert_eq!(moved.status, 200, "{}", moved.body);
+    let kind: String = sqlx::query_scalar(
+        "SELECT i.kind FROM holdings h JOIN instruments i ON i.id = h.instrument_id WHERE h.id = ?",
+    )
+    .bind(&btc_id)
+    .fetch_one(&s.db)
+    .await
+    .unwrap();
+    assert_eq!(kind, "crypto");
+    let gone = s
+        .send(
+            Method::DELETE,
+            &format!("{base}/holdings/{btc_id}"),
+            Some(&t),
+            None,
+        )
+        .await;
+    assert_eq!(gone.status, 204, "{}", gone.body);
+
     let bad = s
         .post(
             &holdings,
@@ -709,7 +756,8 @@ async fn holdings_savings_plans_and_the_investment_summary() {
     // Depot 11000 (ETF) + 1500 (stock at cost) + 2000 cash.
     assert_eq!(summary["net_worth"][0]["amount"], "14500");
     assert_eq!(summary["investments"][0]["amount"], "12500");
-    assert_eq!(summary["invested"][0]["amount"], "8000");
+    // Both known costs: 8000 (priced ETF) + 1500 (unpriced stock).
+    assert_eq!(summary["invested"][0]["amount"], "9500");
     assert_eq!(summary["gain"][0]["amount"], "3000");
     assert_eq!(summary["savings_per_month"][0]["amount"], "300");
     assert_eq!(summary["cash"][0]["amount"], "2000");
@@ -990,7 +1038,7 @@ async fn a_newer_manual_price_ends_the_quote_history() {
     let hid = holding.body["id"].as_str().unwrap().to_owned();
     // Older cached quotes for the instrument.
     sqlx::query("INSERT INTO instruments (id, key, isin) VALUES ('i1', 'US0378331005', 'US0378331005')")
-        .execute(&s.pool)
+        .execute(&s.db)
         .await
         .unwrap();
     for (day, close) in [("2026-12-10", "100"), ("2026-12-11", "110")] {
@@ -1001,13 +1049,13 @@ async fn a_newer_manual_price_ends_the_quote_history() {
         .bind(day)
         .bind(close)
         .bind(format!("{day}T17:30:00Z"))
-        .execute(&s.pool)
+        .execute(&s.db)
         .await
         .unwrap();
     }
     sqlx::query("UPDATE holdings SET instrument_id = 'i1' WHERE id = ?")
         .bind(&hid)
-        .execute(&s.pool)
+        .execute(&s.db)
         .await
         .unwrap();
 

@@ -45,9 +45,16 @@ impl SavingsInterval {
         })
     }
 
-    /// The amount per month that a plan with this interval saves on average.
-    pub fn monthly(self, amount: Decimal) -> Decimal {
-        (amount * self.per_year() / Decimal::from(12)).round_dp(2)
+    /// The amount per month that a plan with this interval saves on average;
+    /// `None` if it does not fit a `Decimal`.
+    pub fn monthly(self, amount: Decimal) -> Option<Decimal> {
+        let twelve = Decimal::from(12);
+        let monthly = match amount.checked_mul(self.per_year()) {
+            Some(yearly) => yearly / twelve,
+            // Divide first so the intermediate value stays in range.
+            None => (amount / twelve).checked_mul(self.per_year())?,
+        };
+        Some(monthly.round_dp(2))
     }
 }
 
@@ -104,8 +111,12 @@ mod tests {
 
     #[test]
     fn monthly_rate_of_a_plan() {
-        assert_eq!(SavingsInterval::Monthly.monthly(dec!(250)), dec!(250));
-        assert_eq!(SavingsInterval::Quarterly.monthly(dec!(300)), dec!(100));
-        assert_eq!(SavingsInterval::Weekly.monthly(dec!(25)), dec!(108.33));
+        assert_eq!(SavingsInterval::Monthly.monthly(dec!(250)), Some(dec!(250)));
+        assert_eq!(SavingsInterval::Quarterly.monthly(dec!(300)), Some(dec!(100)));
+        assert_eq!(SavingsInterval::Weekly.monthly(dec!(25)), Some(dec!(108.33)));
+        // Would overflow as amount * 12 first.
+        let huge = Decimal::from_str_exact("10000000000000000000000000000").unwrap();
+        assert_eq!(SavingsInterval::Monthly.monthly(huge), Some(huge));
+        assert_eq!(SavingsInterval::Weekly.monthly(Decimal::MAX), None);
     }
 }

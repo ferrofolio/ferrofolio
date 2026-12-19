@@ -87,7 +87,10 @@ Login methods:
 
 - **Passkeys** are the preferred way in. An account can be created with a
   passkey alone, and more passkeys can be added later. They need
-  `FERROFOLIO_PUBLIC_URL`; web UIs on `FERROFOLIO_CORS_ORIGINS` may use them too.
+  `FERROFOLIO_PUBLIC_URL`, whose host is the relying party ID: a web UI can
+  use them only on that host or one of its subdomains. Listing another
+  domain in `FERROFOLIO_CORS_ORIGINS` passes the server's origin check, but
+  browsers still refuse those passkeys there.
 - **Single sign-on** with any OpenID Connect provider, tested against the
   flow Pocket-ID uses (authorization code with PKCE). Register
   `<FERROFOLIO_PUBLIC_URL>/api/v1/auth/oidc/callback` as redirect URI. The first
