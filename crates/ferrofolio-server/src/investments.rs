@@ -109,7 +109,8 @@ const STALE_DAYS: i64 = 5;
 ///
 /// In `auto` mode the newest market quote is used when it is at least as
 /// recent as the manual price, converted into the account's currency with
-/// ECB rates; otherwise the manual price.
+/// ECB rates; otherwise the manual price. Each value is also given in the
+/// portfolio's base currency.
 pub async fn load_holdings(
     db: &SqlitePool,
     portfolio_id: Uuid,
@@ -129,11 +130,13 @@ pub async fn load_holdings(
     .await?;
     let instruments: Vec<String> = rows.iter().filter_map(|r| r.12.clone()).collect();
     let quotes = crate::market::latest_quotes(db, &instruments).await?;
-    let rates = if quotes.is_empty() {
+    // Rates convert quotes and give every value in the base currency.
+    let rates = if rows.is_empty() {
         Default::default()
     } else {
         crate::market::latest_rates(db).await?
     };
+    let base = crate::portfolios::base_currency(db, portfolio_id).await?;
     let today = today();
     rows.into_iter()
         .map(|r| {
@@ -203,6 +206,10 @@ pub async fn load_holdings(
                 (Some(v), Some(c)) => v.checked_sub(c),
                 _ => None,
             };
+            let value_base = value.and_then(|v| {
+                ferrofolio_quotes::fx::convert(v, cur.as_str(), base.as_str(), |c| rates.get(c).copied())
+                    .map(|b| b.round_dp(2))
+            });
             // Shown price: enough digits for tiny prices, without float noise.
             let price = price.map(|p| p.round_sf(12).unwrap_or(p).normalize());
             Ok(Holding {
@@ -222,6 +229,7 @@ pub async fn load_holdings(
                 quoted_price,
                 price_stale: price_day.is_some_and(|d| (today - d).num_days() > STALE_DAYS),
                 value: value.map(|v| Money::new(v.normalize(), cur)),
+                value_base: value_base.map(|v| Money::new(v.normalize(), base)),
                 gain: gain.map(|g| Money::new(g.normalize(), cur)),
                 source,
             })

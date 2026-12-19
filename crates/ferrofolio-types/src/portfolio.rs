@@ -225,6 +225,10 @@ pub struct Holding {
     pub price_stale: bool,
     /// quantity × price.
     pub value: Option<Money>,
+    /// `value` in the portfolio's base currency, converted with the latest
+    /// ECB rates. Lets clients rank positions across currencies; missing
+    /// when the position is unpriced or a rate is unknown.
+    pub value_base: Option<Money>,
     /// value − cost basis.
     pub gain: Option<Money>,
     /// `manual` or the plugin that keeps it in sync.
