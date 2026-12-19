@@ -117,14 +117,21 @@ impl FromRequestParts<AppState> for CurrentUser {
         .await?;
         let (id, username, display_name, is_admin, last_seen) = row.ok_or(AppError::Unauthorized)?;
 
-        // Sliding expiry; at most one write per minute and session.
-        if now - last_seen >= 60 {
+        // Sliding expiry. Long sessions write at most once a minute; short
+        // ones renew after a quarter of their lifetime so they never lapse
+        // while in use.
+        let ttl = session_ttl_secs(state);
+        if now - last_seen >= (ttl / 4).clamp(1, 60) {
             sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?")
                 .bind(now)
-                .bind(now + state.config.session_ttl.as_secs() as i64)
+                .bind(now.saturating_add(ttl))
                 .bind(&token_hash)
                 .execute(&state.db)
                 .await?;
+            // The browser drops the cookie at its original Max-Age; send a new one.
+            if via_cookie && let Some(slot) = parts.extensions.get::<CookieRenewal>() {
+                *slot.0.lock().expect("cookie slot") = Some(session_cookie(state, &token, ttl));
+            }
         }
 
         let is_admin = is_admin || state.config.is_admin_user(&username);
@@ -136,6 +143,30 @@ impl FromRequestParts<AppState> for CurrentUser {
             token_hash,
         })
     }
+}
+
+/// Session lifetime in seconds; the config caps it, so this cannot overflow.
+fn session_ttl_secs(state: &AppState) -> i64 {
+    i64::try_from(state.config.session_ttl.as_secs()).unwrap_or(i64::MAX / 4)
+}
+
+/// Slot a middleware puts into each request so that the session extractor
+/// can hand back a renewed cookie; see [`renew_cookie`].
+#[derive(Clone, Default)]
+pub struct CookieRenewal(std::sync::Arc<std::sync::Mutex<Option<HeaderValue>>>);
+
+/// Adds the renewed session cookie, if any, to the response.
+pub async fn renew_cookie(mut req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let slot = CookieRenewal::default();
+    req.extensions_mut().insert(slot.clone());
+    let mut res = next.run(req).await;
+    let cookie = slot.0.lock().expect("cookie slot").take();
+    if let Some(cookie) = cookie
+        && !res.headers().contains_key(header::SET_COOKIE)
+    {
+        res.headers_mut().append(header::SET_COOKIE, cookie);
+    }
+    res
 }
 
 fn bearer_token(headers: &HeaderMap) -> Option<String> {
@@ -180,31 +211,53 @@ pub async fn start_session(
     headers: &HeaderMap,
     status: StatusCode,
 ) -> ApiResult<Response> {
+    start_session_checked(state, user_id, headers, status, None).await
+}
+
+/// Like [`start_session`], but only if the password credential `(id, hash)`
+/// that was just verified is still current. The check and the insert are one
+/// statement, so a password change either revokes this session or makes the
+/// login fail.
+pub async fn start_session_checked(
+    state: &AppState,
+    user_id: Uuid,
+    headers: &HeaderMap,
+    status: StatusCode,
+    verified: Option<(&str, &str)>,
+) -> ApiResult<Response> {
     let token = new_token()?;
     let now = now();
-    let ttl = state.config.session_ttl.as_secs() as i64;
+    let ttl = session_ttl_secs(state);
     let user_agent = headers
         .get(header::USER_AGENT)
         .and_then(|v| v.to_str().ok())
         .map(|v| v.chars().take(200).collect::<String>());
-    sqlx::query(
+    let (cred_id, cred_hash) = verified.unzip();
+    let inserted = sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at, user_agent)
-         VALUES (?, ?, ?, ?, ?, ?)",
+         SELECT ?, ?, ?, ?, ?, ?
+         WHERE ? IS NULL OR EXISTS (SELECT 1 FROM credentials WHERE id = ? AND password_hash = ?)",
     )
     .bind(hash_token(&token))
     .bind(user_id.to_string())
     .bind(now)
     .bind(now)
-    .bind(now + ttl)
+    .bind(now.saturating_add(ttl))
     .bind(user_agent)
+    .bind(cred_id)
+    .bind(cred_id)
+    .bind(cred_hash)
     .execute(&state.db)
     .await?;
+    if inserted.rows_affected() == 0 {
+        return Err(AppError::BadCredentials);
+    }
 
     let user = load_user(&state.db, state, user_id).await?;
     let cookie = session_cookie(state, &token, ttl);
     let body = Session {
         token,
-        expires_at: DateTime::<Utc>::from_timestamp(now + ttl, 0).unwrap_or_default(),
+        expires_at: DateTime::<Utc>::from_timestamp(now.saturating_add(ttl), 0).unwrap_or_default(),
         user,
     };
     Ok((status, [(header::SET_COOKIE, cookie)], Json(body)).into_response())
@@ -266,11 +319,8 @@ pub async fn admission(
         .fetch_one(&mut *conn)
         .await?;
     if users == 0 {
-        if config.signup == SignupMode::OidcOnly && !via_oidc {
-            return Err(AppError::forbidden(
-                "sign-up is only possible with single sign-on",
-            ));
-        }
+        // The first account bootstraps the server whatever the sign-up mode,
+        // as documented; FERROFOLIO_ADMIN_USERS restricts who that may be.
         if !config.admin_users.is_empty() && !config.is_admin_user(username) {
             return Err(AppError::forbidden(
                 "on a new server the first account must be one of FERROFOLIO_ADMIN_USERS",
@@ -442,20 +492,27 @@ pub async fn login(
     .fetch_optional(&state.db)
     .await?;
     let (stored, ids) = match row {
-        Some((user_id, cred_id, hash)) => (Some(hash), Some((user_id, cred_id))),
+        Some((user_id, cred_id, hash)) => (Some(hash.clone()), Some((user_id, cred_id, hash))),
         None => (None, None),
     };
     if !password::verify(stored, req.password).await? {
         state.auth.limiter.failed(username);
         return Err(AppError::BadCredentials);
     }
-    let (user_id, cred_id) = ids.ok_or(AppError::BadCredentials)?;
+    let (user_id, cred_id, hash) = ids.ok_or(AppError::BadCredentials)?;
     state.auth.limiter.succeeded(username);
     sqlx::query("UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
         .bind(&cred_id)
         .execute(&state.db)
         .await?;
-    start_session(&state, parse_uuid(&user_id)?, &headers, StatusCode::OK).await
+    start_session_checked(
+        &state,
+        parse_uuid(&user_id)?,
+        &headers,
+        StatusCode::OK,
+        Some((&cred_id, &hash)),
+    )
+    .await
 }
 
 /// End the current session.
@@ -466,13 +523,23 @@ pub async fn login(
     responses((status = 204, description = "Signed out")),
     security(("session" = []))
 )]
-pub async fn logout(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Response> {
+pub async fn logout(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    user: CurrentUser,
+) -> ApiResult<Response> {
     sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
         .bind(&user.token_hash)
         .execute(&state.db)
         .await?;
-    let cookie = session_cookie(&state, "", 0);
-    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
+    // Clear the cookie only if it belongs to the session that just ended.
+    let own_cookie = cookie_token(&headers).is_some_and(|t| hash_token(&t) == user.token_hash);
+    if own_cookie {
+        let cookie = session_cookie(&state, "", 0);
+        Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]).into_response())
+    } else {
+        Ok(StatusCode::NO_CONTENT.into_response())
+    }
 }
 
 /// The signed-in user.
@@ -516,6 +583,7 @@ pub async fn change_password(
     let Some((stored,)) = stored else {
         return Err(AppError::forbidden("this account has no password"));
     };
+    let verified_hash = stored.clone();
     if req.current_password.len() > password::MAX_LENGTH
         || !password::verify(Some(stored), req.current_password).await?
     {
@@ -523,11 +591,18 @@ pub async fn change_password(
     }
     let hash = password::hash(req.new_password).await?;
     let mut tx = state.db.begin().await?;
-    sqlx::query("UPDATE credentials SET password_hash = ? WHERE user_id = ? AND kind = 'password'")
-        .bind(hash)
-        .bind(user.id.to_string())
-        .execute(&mut *tx)
-        .await?;
+    // Only replace the password that was verified; a concurrent change wins.
+    let updated = sqlx::query(
+        "UPDATE credentials SET password_hash = ? WHERE user_id = ? AND kind = 'password' AND password_hash = ?",
+    )
+    .bind(hash)
+    .bind(user.id.to_string())
+    .bind(&verified_hash)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(AppError::BadCredentials);
+    }
     sqlx::query("DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?")
         .bind(user.id.to_string())
         .bind(&user.token_hash)
