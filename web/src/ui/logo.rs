@@ -9,13 +9,15 @@ const TILE_F: &str = "M211.6 419.3L211.6 164.2Q211.6 130.9 230.0 111.8Q248.4 92.
 /// Logo tile followed by the word "ferrofolio".
 #[component]
 pub fn Logo() -> impl IntoView {
+    // The word is nudged down so its ascender-to-baseline height, not its
+    // line box, is centred on the tile.
     view! {
         <span class="flex items-center gap-2">
             <svg viewBox="0 0 512 512" class="size-7 shrink-0" aria-hidden="true">
                 <rect width="512" height="512" rx="112" class="fill-foreground" />
                 <path d=TILE_F class="fill-background" />
             </svg>
-            <span class="text-lg font-semibold tracking-tight">"ferrofolio"</span>
+            <span class="translate-y-[0.1em] text-lg font-semibold tracking-tight">"ferrofolio"</span>
         </span>
     }
 }
