@@ -1,19 +1,12 @@
 name: Cloudflare demo
 
-# Public, read-only demo on Cloudflare Workers (free plan), see
-# deploy/cloudflare. Pull requests only check that it builds; main deploys,
-# and a weekly run refreshes the prices in the snapshot.
-#
-# Deploying needs two repository secrets:
-#   CLOUDFLARE_API_TOKEN   API token with the "Edit Cloudflare Workers" template
-#   CLOUDFLARE_ACCOUNT_ID  the account's ID (Workers & Pages overview)
+# Checks that the Cloudflare demo (deploy/cloudflare) still builds. Deploying
+# is done by Cloudflare Workers Builds, connected to this repository in the
+# Cloudflare dashboard; see deploy/cloudflare/README.md.
 on:
   push:
     branches: [main]
   pull_request:
-  schedule:
-    - cron: "17 5 * * 1"
-  workflow_dispatch:
 
 permissions:
   contents: read
@@ -27,7 +20,7 @@ env:
 
 jobs:
   demo:
-    name: Build and deploy
+    name: Build
     runs-on: ubuntu-latest
     steps:
       # This repository uses SHA-256 object IDs, which actions/checkout cannot
@@ -46,13 +39,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Install Trunk
-        run: curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
-      - name: Build web UI
-        run: trunk build --release --locked
-        working-directory: web
-      - name: Record demo snapshot with the real backend
-        run: cargo run --release --locked -p ferrofolio-server -- demo-snapshot --out deploy/cloudflare/snapshot.json
+      # The same build command Workers Builds runs.
+      - name: Build web UI and record demo snapshot
+        run: bash deploy/cloudflare/build.sh
       - name: Install Worker dependencies
         run: npm ci
         working-directory: deploy/cloudflare
@@ -60,13 +49,5 @@ jobs:
         run: npm run check
         working-directory: deploy/cloudflare
       - name: Dry run
-        if: github.event_name == 'pull_request'
         run: npx wrangler deploy --dry-run --outdir dist
         working-directory: deploy/cloudflare
-      - name: Deploy
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        run: npx wrangler deploy
-        working-directory: deploy/cloudflare
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
