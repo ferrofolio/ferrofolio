@@ -12,7 +12,9 @@ pub mod auth;
 pub mod portfolio;
 
 pub use chrono::NaiveDate;
-pub use ferrofolio_core::{AccountKind, Allocation, Currency, Money, PortfolioRole, ReserveKind};
+pub use ferrofolio_core::{
+    AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
+};
 
 /// Response of `GET /healthz`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

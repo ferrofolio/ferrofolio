@@ -1,8 +1,8 @@
-//! Overview of one portfolio: totals, reserves, accounts.
+//! Overview of one portfolio: totals, depot, savings plans, cash and reserves.
 
 use ferrofolio_types::portfolio::{
-    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, Portfolio, RecordBalance, Reserve,
-    Summary,
+    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, Holding, Portfolio, RecordBalance,
+    Reserve, SavingsPlan, Summary,
 };
 use ferrofolio_types::{AccountKind, Allocation, Money, PortfolioRole, ReserveKind};
 use leptos::prelude::*;
@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
+use super::investments::{AllocationCard, Holdings, SavingsPlans, percent, signed};
 use super::shell::role_badge;
 use crate::format::{money, parse_amount, totals};
 use crate::ui::{
@@ -24,6 +25,8 @@ struct Data {
     summary: Summary,
     accounts: Vec<Account>,
     reserves: Vec<Reserve>,
+    holdings: Vec<Holding>,
+    plans: Vec<SavingsPlan>,
 }
 
 pub fn account_kind_label(kind: AccountKind) -> &'static str {
@@ -67,14 +70,14 @@ const RESERVE_KINDS: [ReserveKind; 5] = [
 ];
 
 /// The snake_case name serde uses, for <select> values.
-fn key<T: serde::Serialize>(v: &T) -> String {
+pub fn key<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_value(v)
         .ok()
         .and_then(|v| v.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn from_key<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
+pub fn from_key<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s.to_owned())).ok()
 }
 
@@ -83,10 +86,14 @@ async fn load(pid: Uuid) -> Result<Data, api::Error> {
     let summary = api::get(&format!("{base}/summary")).await?;
     let accounts = api::get(&format!("{base}/accounts")).await?;
     let reserves = api::get(&format!("{base}/reserves")).await?;
+    let holdings = api::get(&format!("{base}/holdings")).await?;
+    let plans = api::get(&format!("{base}/savings-plans")).await?;
     Ok(Data {
         summary,
         accounts,
         reserves,
+        holdings,
+        plans,
     })
 }
 
@@ -121,7 +128,20 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                 view! { <ErrorAlert message=Signal::derive(move || Some(e.message.clone())) /> }.into_any()
             }
             Some(Ok(d)) => view! {
-                <Kpis summary=d.summary.clone() />
+                <Kpis summary=d.summary.clone() plans=d.plans.clone() />
+                <div class="grid gap-6 lg:grid-cols-5">
+                    <div class="grid content-start gap-6 lg:col-span-2">
+                        <AllocationCard slices=d.summary.allocation.clone() />
+                    </div>
+                    <div class="grid content-start gap-6 lg:col-span-3">
+                        <SavingsPlans pid plans=d.plans.clone() holdings=d.holdings.clone() accounts=d.accounts.clone() can_edit reload />
+                    </div>
+                </div>
+                <Holdings pid holdings=d.holdings.clone() accounts=d.accounts.clone() can_edit reload />
+                <div class="pt-2">
+                    <h2 class="text-lg font-semibold tracking-tight">"Konten, Cash und Rücklagen"</h2>
+                    <p class="text-muted-foreground text-sm">"Girokonto, Tagesgeld, Festgeld und Depots mit ihrem Stand."</p>
+                </div>
                 <div class="grid gap-6 lg:grid-cols-5">
                     <div class="grid content-start gap-6 lg:col-span-3">
                         <Accounts pid accounts=d.accounts.clone() reserves=d.reserves.clone() can_edit reload />
@@ -142,8 +162,8 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
 }
 
 #[component]
-fn Kpis(summary: Summary) -> impl IntoView {
-    let tile = |label: &'static str, value: String, hint: &'static str| {
+fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
+    let tile = |label: &'static str, value: String, hint: AnyView| {
         view! {
             <Card class="gap-2">
                 <CardHeader>
@@ -154,11 +174,42 @@ fn Kpis(summary: Summary) -> impl IntoView {
             </Card>
         }
     };
+    let gain = summary.gain.first().copied();
+    let invested = summary.invested.first().map_or(Decimal::ZERO, |m| m.amount);
+    let gain_hint = match gain {
+        Some(g) => {
+            let (text, class) = signed(&g);
+            let pct = percent(g.amount, invested)
+                .map(|p| format!(" ({p})"))
+                .unwrap_or_default();
+            view! { <span class=format!("font-medium {class}")>{format!("{text}{pct}")}</span>" seit Kauf" }
+                .into_any()
+        }
+        None => "Noch keine Kurse eingetragen".into_any(),
+    };
+    let active = plans.iter().filter(|p| p.active).count();
+    let plans_hint = match active {
+        0 => "Kein aktiver Sparplan".to_owned(),
+        1 => "1 aktiver Sparplan".to_owned(),
+        n => format!("{n} aktive Sparpläne"),
+    };
+    let unallocated = summary
+        .unallocated_cash
+        .iter()
+        .filter(|m| !m.amount.is_zero())
+        .cloned()
+        .collect::<Vec<_>>();
+    let cash_hint = if unallocated.is_empty() {
+        "Vollständig auf Rücklagen verteilt".to_owned()
+    } else {
+        format!("{} ohne Rücklage", totals(&unallocated))
+    };
     view! {
-        <div class="grid gap-4 sm:grid-cols-3">
-            {tile("Gesamtvermögen", totals(&summary.net_worth), "Letzter Stand aller aktiven Konten")}
-            {tile("Davon Cash", totals(&summary.cash), "Girokonto, Tagesgeld, Festgeld, Bargeld")}
-            {tile("Keiner Rücklage zugeordnet", totals(&summary.unallocated_cash), "Cash ohne Rücklage")}
+        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {tile("Gesamtvermögen", totals(&summary.net_worth), "Depots und Konten zusammen".into_any())}
+            {tile("Depotwert", totals(&summary.investments), gain_hint)}
+            {tile("Sparrate pro Monat", totals(&summary.savings_per_month), plans_hint.into_any())}
+            {tile("Cash", totals(&summary.cash), cash_hint.into_any())}
         </div>
     }
 }
@@ -242,11 +293,7 @@ fn AccountRow(
     reload: Callback<()>,
 ) -> impl IntoView {
     let open = RwSignal::new(None::<Panel>);
-    let balance_text = account
-        .balance
-        .as_ref()
-        .map(|b| money(&b.amount))
-        .unwrap_or_else(|| "–".into());
+    let balance_text = account.value.as_ref().map(money).unwrap_or_else(|| "–".into());
     let as_of = account
         .balance
         .as_ref()
@@ -347,7 +394,7 @@ fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView
     }
 }
 
-fn chrono_date(s: &str) -> Option<ferrofolio_types::NaiveDate> {
+pub fn chrono_date(s: &str) -> Option<ferrofolio_types::NaiveDate> {
     ferrofolio_types::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
