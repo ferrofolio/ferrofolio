@@ -143,7 +143,7 @@ pub async fn holding_history(
     Path((id, holding_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<History>> {
     authorize(&state.db, id, &user, Action::Read).await?;
-    let holding = load_holdings(&state.db, id, Some(holding_id))
+    let holding = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
         .await?
         .pop()
         .ok_or(AppError::NotFound("position"))?;
