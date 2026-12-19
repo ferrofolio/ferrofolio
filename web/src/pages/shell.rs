@@ -7,7 +7,7 @@ use uuid::Uuid;
 
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input,
+    CardTitle, ErrorAlert, Field, Input, Logo,
 };
 use crate::{Session, ThemeToggle, api};
 
@@ -309,7 +309,7 @@ pub fn Shell() -> impl IntoView {
         })}
         <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
             <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2">
-                <span class="text-lg font-semibold tracking-tight">"ferrofolio"</span>
+                <Logo />
                 <PortfolioSwitcher />
                 <nav class="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
                     {move || Section::ALL.into_iter().map(nav).collect_view()}
