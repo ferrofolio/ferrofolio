@@ -12,13 +12,18 @@ macro_rules! slot {
     };
 }
 
+// Narrower padding on phones leaves room for amounts and buttons.
 slot!(
     Card,
     div,
-    "bg-card text-card-foreground flex flex-col gap-6 rounded-xl border py-6 shadow-sm"
+    "bg-card text-card-foreground flex flex-col gap-6 rounded-xl border py-5 shadow-sm sm:py-6"
 );
-slot!(CardHeader, div, "grid auto-rows-min items-start gap-1.5 px-6");
+slot!(
+    CardHeader,
+    div,
+    "grid auto-rows-min items-start gap-1.5 px-4 sm:px-6"
+);
 slot!(CardTitle, div, "leading-none font-semibold");
 slot!(CardDescription, div, "text-muted-foreground text-sm");
-slot!(CardContent, div, "px-6");
-slot!(CardFooter, div, "flex items-center px-6");
+slot!(CardContent, div, "px-4 sm:px-6");
+slot!(CardFooter, div, "flex items-center px-4 sm:px-6");

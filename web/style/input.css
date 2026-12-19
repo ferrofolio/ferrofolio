@@ -98,4 +98,12 @@
   body {
     @apply bg-background text-foreground antialiased;
   }
+  /* A grid item may shrink below its content's width (the default is its
+     min-content width). Otherwise one long row, e.g. an account with its
+     buttons, widens the whole column and the page no longer fits a phone
+     in portrait; Safari then zooms out. Rows that must not shrink say so
+     with min-w-*. */
+  .grid > * {
+    min-width: 0;
+  }
 }

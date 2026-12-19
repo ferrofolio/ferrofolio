@@ -300,7 +300,7 @@ fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
         <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
             {rows.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| view! {
                 <dt class="text-muted-foreground">{k.into()}</dt>
-                <dd class="text-right font-medium tabular-nums">{v}</dd>
+                <dd class="text-right font-medium tabular-nums wrap-anywhere">{v}</dd>
             }).collect_view()}
         </dl>
     }
@@ -697,8 +697,8 @@ fn Transactions(
     view! {
         <Card>
             <CardHeader>
-                <div class="flex items-start justify-between gap-3">
-                    <div class="grid gap-1.5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                         <CardTitle>"Transaktionen"</CardTitle>
                         <CardDescription>"Käufe, Verkäufe und Dividenden. Stück und Einstand ergeben sich daraus."</CardDescription>
                     </div>
@@ -1115,8 +1115,8 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                 })}
                 <Card>
                     <CardHeader>
-                        <div class="flex items-start justify-between gap-3">
-                            <div class="grid gap-1.5">
+                        <div class="flex flex-wrap items-start justify-between gap-3">
+                            <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                                 <CardTitle>"Kontostände"</CardTitle>
                                 <CardDescription>
                                     {if brokerage { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
@@ -1150,11 +1150,14 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                                 view! { <span class=format!("text-xs tabular-nums {class}")>{text}</span> }
                             });
                             view! {
-                                <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2">
+                                <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-2 sm:gap-3">
                                     <div class="text-sm tabular-nums">{b.as_of.format("%d.%m.%Y").to_string()}</div>
-                                    <div class="flex items-center gap-3">
-                                        {change}
-                                        <span class="font-medium tabular-nums">{money(&b.amount)}</span>
+                                    <div class="flex shrink-0 items-center gap-1 sm:gap-3">
+                                        // Change under the balance on a phone, beside it from sm up.
+                                        <div class="flex flex-col items-end sm:flex-row-reverse sm:items-center sm:gap-3">
+                                            <span class="font-medium tabular-nums">{money(&b.amount)}</span>
+                                            {change}
+                                        </div>
                                         <Show when=move || can_edit>
                                             <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
                                         </Show>

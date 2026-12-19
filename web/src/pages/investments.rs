@@ -323,13 +323,13 @@ pub fn Holdings(
     view! {
         <Card>
             <CardHeader>
-                <div class="flex items-start justify-between gap-3">
-                <div class="grid gap-1.5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                     <CardTitle>"Positionen"</CardTitle>
                     <CardDescription>"Aktien, ETFs und mehr. Kurse kommen automatisch über die ISIN."</CardDescription>
                 </div>
                 <Show when=move || can_edit>
-                    <div class="flex shrink-0 flex-wrap justify-end gap-2">
+                    <div class="flex flex-wrap justify-end gap-2">
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=Signal::derive(move || refreshing.get()) on_click=Callback::new(refresh)>
                             {move || if refreshing.get() { "Aktualisiere …" } else { "Kurse aktualisieren" }}
                         </Button>
@@ -354,7 +354,7 @@ pub fn Holdings(
                     </p>
                 </Show>
                 <Show when=move || !empty>
-                    <div class="text-muted-foreground hidden grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem] gap-3 border-b pb-2 text-xs font-medium md:grid">
+                    <div class="text-muted-foreground hidden grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem] gap-3 border-b pb-2 text-xs font-medium lg:grid">
                         <span>"Name"</span>
                         <span class="text-right">"Stück"</span>
                         <span class="text-right">"Kurs"</span>
@@ -430,8 +430,8 @@ fn HoldingRow(
     };
     view! {
         <div class="grid gap-2 border-b pb-3 last:border-b-0 last:pb-0">
-            <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem]">
-                <div class="col-span-2 min-w-0 md:col-span-1">
+            <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 lg:grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem]">
+                <div class="col-span-2 min-w-0 lg:col-span-1">
                     <div class="flex items-center gap-2 font-medium">
                         <button
                             type="button"
@@ -452,20 +452,20 @@ fn HoldingRow(
                     </div>
                     <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
                 </div>
-                <div class="text-muted-foreground text-sm tabular-nums md:text-right md:text-foreground">
-                    <span class="md:hidden">"Stück: "</span>{quantity}
+                <div class="text-muted-foreground text-sm tabular-nums lg:text-right lg:text-foreground">
+                    <span class="lg:hidden">"Stück: "</span>{quantity}
                 </div>
                 <div class="text-right text-sm tabular-nums">
                     <div>{price}</div>
                     {quoted.map(|q| view! { <div class="text-muted-foreground text-xs">{q}</div> })}
                     <div class="text-muted-foreground text-xs leading-tight">{price_note}</div>
                 </div>
-                <div class="font-medium tabular-nums md:text-right">{value}</div>
+                <div class="font-medium tabular-nums lg:text-right">{value}</div>
                 <div class=format!("text-right text-sm tabular-nums {gain_class}")>
                     <div>{gain}</div>
                     <div class="text-xs">{gain_pct}</div>
                 </div>
-                <div class="col-span-2 flex justify-end gap-1 md:col-span-1">
+                <div class="col-span-2 flex justify-end gap-1 lg:col-span-1">
                     <Show when=move || can_edit>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| editing.update(|e| *e = !*e))>
                             "Kurs"
@@ -758,8 +758,8 @@ pub fn SavingsPlans(
     view! {
         <Card>
             <CardHeader>
-                <div class="flex items-start justify-between gap-3">
-                <div class="grid gap-1.5">
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                     <CardTitle>"Sparpläne"</CardTitle>
                     <CardDescription>"Was regelmäßig ins Depot fließt."</CardDescription>
                 </div>
