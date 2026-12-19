@@ -1,0 +1,901 @@
+//! Detail pages of one position and one account: value over time, key
+//! figures, metadata and history (transactions or balances).
+
+use ferrofolio_types::portfolio::PriceMode;
+use ferrofolio_types::portfolio::{
+    Account, Balance, CreateTransaction, History, HistorySource, Holding, Portfolio, SavingsPlan, Summary,
+    Transaction, TransactionKind, TransactionLedger,
+};
+use ferrofolio_types::{AccountKind, Money, PortfolioRole};
+use leptos::prelude::*;
+use leptos::task::spawn_local;
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+use super::chart::{LineChart, Range, RangePicker, in_range};
+use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, key};
+use super::depot::error_view;
+use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
+use super::shell::{Nav, Page};
+use crate::api;
+use crate::format::{amount, money, parse_amount, totals};
+use crate::ui::{
+    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
+    CardTitle, ErrorAlert, Field, Input, Select,
+};
+
+fn quantity_text(q: Decimal) -> String {
+    q.normalize().to_string().replace('.', ",")
+}
+
+/// Back link, title, subtitle line and badges.
+#[component]
+fn DetailHeader(
+    back: Page,
+    #[prop(into)] back_label: String,
+    #[prop(into)] title: String,
+    children: Children,
+) -> impl IntoView {
+    let nav = Nav::get();
+    view! {
+        <div class="grid gap-2">
+            <button
+                type="button"
+                class="text-muted-foreground hover:text-foreground w-fit text-sm"
+                on:click=move |_| nav.go(back)
+            >
+                {format!("← {back_label}")}
+            </button>
+            <h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
+            <div class="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">{children()}</div>
+        </div>
+    }
+}
+
+/// Big number with its change over the chosen range, the range picker and
+/// the chart.
+#[component]
+fn ValueCard(
+    #[prop(into)] title: String,
+    /// Current value, shown big.
+    #[prop(into)]
+    headline: String,
+    series: Signal<Vec<(ferrofolio_types::NaiveDate, Decimal)>>,
+    #[prop(into)] unit: String,
+    #[prop(optional)] note: Option<String>,
+    #[prop(optional)] toggle: Option<AnyView>,
+    /// The series the change over the range is computed from, if not the
+    /// one shown (for a position: the price, so buys don't count as gains).
+    #[prop(optional)]
+    change_of: Option<Signal<Vec<(ferrofolio_types::NaiveDate, Decimal)>>>,
+    #[prop(optional, into)] change_label: Option<String>,
+) -> impl IntoView {
+    let range = RwSignal::new(Range::Year);
+    let unit_chart = unit.clone();
+    let shown = Signal::derive(move || in_range(&series.get(), range.get()));
+    let change_label = change_label.unwrap_or_else(|| " im Zeitraum".into());
+    let change = move || {
+        let pts = match change_of {
+            Some(c) => in_range(&c.get(), range.get()),
+            None => shown.get(),
+        };
+        let (first, last) = (pts.first()?.1, pts.last()?.1);
+        let diff = last - first;
+        let pct = percent(diff, first).unwrap_or_default();
+        let class = if diff.is_sign_negative() && !diff.is_zero() {
+            "text-red-600 dark:text-red-400"
+        } else {
+            "text-emerald-600 dark:text-emerald-400"
+        };
+        let sign = if diff.is_sign_negative() { "" } else { "+" };
+        let text = if change_of.is_some() {
+            pct
+        } else {
+            format!("{sign}{} {unit} ({pct})", amount(diff))
+        };
+        Some(view! {
+            <span class=format!("text-sm font-medium tabular-nums {class}")>{text}</span>
+            <span class="text-muted-foreground text-sm">{change_label.clone()}</span>
+        })
+    };
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="grid gap-1">
+                        <CardDescription>{title}</CardDescription>
+                        <div class="text-3xl font-semibold tracking-tight tabular-nums">{headline}</div>
+                        <div>{change}</div>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        {toggle}
+                        <RangePicker range />
+                    </div>
+                </div>
+            </CardHeader>
+            <CardContent class="grid gap-2">
+                <LineChart points=shown unit=unit_chart />
+                {note.map(|n| view! { <p class="text-muted-foreground text-xs">{n}</p> })}
+            </CardContent>
+        </Card>
+    }
+}
+
+/// Label/value rows.
+fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
+    view! {
+        <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
+            {rows.into_iter().filter(|(_, v)| !v.is_empty()).map(|(k, v)| view! {
+                <dt class="text-muted-foreground">{k.into()}</dt>
+                <dd class="text-right font-medium tabular-nums">{v}</dd>
+            }).collect_view()}
+        </dl>
+    }
+}
+
+fn stat(label: &'static str, value: String, class: &'static str) -> impl IntoView {
+    view! {
+        <div class="grid gap-1 rounded-lg border p-3">
+            <div class="text-muted-foreground text-xs">{label}</div>
+            <div class=format!("font-semibold tabular-nums {class}")>{value}</div>
+        </div>
+    }
+}
+
+fn gain_class(m: &Money) -> &'static str {
+    signed(m).1
+}
+
+// ------------------------------------------------------------------ position
+
+#[derive(Clone)]
+struct HoldingData {
+    holding: Holding,
+    history: History,
+    ledger: TransactionLedger,
+    accounts: Vec<Account>,
+    plans: Vec<SavingsPlan>,
+}
+
+async fn load_holding(pid: Uuid, id: Uuid) -> Result<Option<HoldingData>, api::Error> {
+    let base = format!("/api/v1/portfolios/{pid}");
+    let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
+    let Some(holding) = holdings.into_iter().find(|h| h.id == id) else {
+        return Ok(None);
+    };
+    Ok(Some(HoldingData {
+        history: api::get(&format!("{base}/holdings/{id}/history")).await?,
+        ledger: api::get(&format!("{base}/holdings/{id}/transactions")).await?,
+        accounts: api::get(&format!("{base}/accounts")).await?,
+        plans: api::get(&format!("{base}/savings-plans")).await?,
+        holding,
+    }))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Measure {
+    Value,
+    Price,
+}
+
+#[component]
+pub fn HoldingDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
+    let pid = portfolio.id;
+    let can_edit = portfolio.role >= PortfolioRole::Editor;
+    let version = RwSignal::new(0u32);
+    let data = LocalResource::new(move || {
+        version.track();
+        load_holding(pid, id)
+    });
+    let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    view! {
+        {move || match data.get() {
+            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            Some(Err(e)) => error_view(e),
+            Some(Ok(None)) => view! {
+                <DetailHeader back=Page::Holdings back_label="Depot" title="Position nicht gefunden">
+                    "Sie wurde gelöscht oder gehört zu einem anderen Portfolio."
+                </DetailHeader>
+            }.into_any(),
+            Some(Ok(Some(d))) => view! { <HoldingView pid data=d can_edit reload /> }.into_any(),
+        }}
+    }
+}
+
+/// Units held on each day of `prices`: from the transactions if there are
+/// any, else the current quantity.
+fn value_series(
+    prices: &[(ferrofolio_types::NaiveDate, Decimal)],
+    transactions: &[Transaction],
+    current: Decimal,
+) -> Vec<(ferrofolio_types::NaiveDate, Decimal)> {
+    let mut moves: Vec<_> = transactions
+        .iter()
+        .filter_map(|t| {
+            let q = t.quantity?;
+            match t.kind {
+                TransactionKind::Buy => Some((t.day, q)),
+                TransactionKind::Sell => Some((t.day, -q)),
+                TransactionKind::Dividend => None,
+            }
+        })
+        .collect();
+    moves.sort_by_key(|m| m.0);
+    if moves.is_empty() {
+        return prices
+            .iter()
+            .map(|(d, p)| (*d, (p * current).round_dp(2)))
+            .collect();
+    }
+    let first = moves[0].0;
+    let mut held = Decimal::ZERO;
+    let mut i = 0;
+    prices
+        .iter()
+        .filter(|(d, _)| *d >= first)
+        .map(|(d, p)| {
+            while i < moves.len() && moves[i].0 <= *d {
+                held += moves[i].1;
+                i += 1;
+            }
+            (*d, (p * held).round_dp(2))
+        })
+        .collect()
+}
+
+#[component]
+fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()>) -> impl IntoView {
+    let nav = Nav::get();
+    let HoldingData {
+        holding: h,
+        history,
+        ledger,
+        accounts,
+        plans,
+    } = data;
+    let unit = crate::format::money(&Money::new(Decimal::ZERO, history.currency))
+        .trim_start_matches("0,00 ")
+        .to_owned();
+    let prices: Vec<_> = history.points.iter().map(|p| (p.day, p.value)).collect();
+    let values = value_series(&prices, &ledger.transactions, h.quantity);
+    let measure = RwSignal::new(Measure::Value);
+    let price_series = Signal::derive({
+        let prices = prices.clone();
+        move || prices.clone()
+    });
+    let series = Signal::derive({
+        let prices = prices.clone();
+        move || match measure.get() {
+            Measure::Value => values.clone(),
+            Measure::Price => prices.clone(),
+        }
+    });
+    let toggle = view! {
+        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Kennzahl">
+            {[(Measure::Value, "Wert"), (Measure::Price, "Kurs")].into_iter().map(|(m, label)| view! {
+                <button
+                    type="button"
+                    aria-pressed=move || (measure.get() == m).to_string()
+                    class=move || format!(
+                        "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
+                        if measure.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
+                    )
+                    on:click=move |_| measure.set(m)
+                >{label}</button>
+            }).collect_view()}
+        </div>
+    }
+    .into_any();
+    let note = match history.source {
+        HistorySource::Manual => {
+            Some("Keine Börsenkurse vorhanden; der Verlauf zeigt nur den manuellen Kurs.".to_owned())
+        }
+        _ => None,
+    };
+
+    let account = accounts.iter().find(|a| a.id == h.account_id).cloned();
+    let plan = plans.iter().find(|p| p.holding_id == Some(h.id)).cloned();
+    let headline = h.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+    let avg_price = match (h.cost_basis, h.quantity.is_zero()) {
+        (Some(c), false) => money(&Money::new((c.amount / h.quantity).round_dp(2), c.currency)),
+        _ => "–".into(),
+    };
+    let (gain_text, gain_cls) = h.gain.as_ref().map(signed).unwrap_or(("–".into(), ""));
+    let gain_pct = match (h.gain, h.cost_basis) {
+        (Some(g), Some(c)) => percent(g.amount, c.amount)
+            .map(|p| format!(" ({p})"))
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let total_return = h.gain.map(|g| {
+        Money::new(
+            g.amount + ledger.realized_gain.amount + ledger.dividends.amount,
+            g.currency,
+        )
+    });
+    let price_note = match (&h.price_source, &h.price_time, h.price_as_of) {
+        (Some(src), Some(t), _) => format!("{}, {}", source_label(src), local_time(t)),
+        (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format("%d.%m.%Y")),
+        _ => String::new(),
+    };
+    let meta = vec![
+        ("Anlageklasse", asset_class_label(h.asset_class).to_owned()),
+        ("ISIN", h.isin.clone().unwrap_or_default()),
+        ("Symbol", h.symbol.clone().unwrap_or_default()),
+        (
+            "Depot",
+            account.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
+        ),
+        ("Kurs", h.price.as_ref().map(money).unwrap_or_else(|| "–".into())),
+        (
+            "Börsenkurs",
+            h.quoted_price.as_ref().map(money).unwrap_or_default(),
+        ),
+        ("Kursquelle", price_note),
+        (
+            "Kursmodus",
+            if h.price_mode == PriceMode::Manual {
+                "manuell"
+            } else {
+                "automatisch"
+            }
+            .to_owned(),
+        ),
+        (
+            "Sparplan",
+            plan.as_ref()
+                .map(|p| {
+                    let next = p
+                        .next_execution
+                        .map(|d| format!(", nächste {}", d.format("%d.%m.%Y")))
+                        .unwrap_or_default();
+                    format!(
+                        "{} {}{}{}",
+                        money(&p.amount),
+                        interval_label(p.interval),
+                        next,
+                        if p.active { "" } else { " (pausiert)" }
+                    )
+                })
+                .unwrap_or_default(),
+        ),
+    ];
+    let hid = h.id;
+    let delete = move |_| {
+        spawn_local(async move {
+            if api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}"))
+                .await
+                .is_ok()
+            {
+                nav.go(Page::Holdings);
+            }
+        });
+    };
+    let stale = h.price_stale;
+    let currency = history.currency;
+    let has_transactions = !ledger.transactions.is_empty();
+
+    view! {
+        <DetailHeader back=Page::Holdings back_label="Depot" title=h.name.clone()>
+            <Badge variant=BadgeVariant::Secondary>{asset_class_label(h.asset_class)}</Badge>
+            {h.isin.clone().map(|i| view! { <span>{i}</span> })}
+            {account.as_ref().map(|a| {
+                let aid = a.id;
+                view! {
+                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account(aid))>
+                        {a.name.clone()}
+                    </button>
+                }
+            })}
+            <Show when=move || stale><Badge variant=BadgeVariant::Outline>"Kurs veraltet"</Badge></Show>
+        </DetailHeader>
+        <ValueCard
+            title="Positionswert"
+            headline
+            series
+            unit=unit.clone()
+            note=note.unwrap_or_default()
+            toggle
+            change_of=price_series
+            change_label=" Kursentwicklung im Zeitraum"
+        />
+        <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
+            {stat("Stück", quantity_text(h.quantity), "")}
+            {stat("Ø Kaufkurs", avg_price, "")}
+            {stat("Einstand", h.cost_basis.as_ref().map(money).unwrap_or_else(|| "–".into()), "")}
+            {stat("Kursgewinn", format!("{gain_text}{gain_pct}"), gain_cls)}
+            {stat("Realisiert", signed(&ledger.realized_gain).0, gain_class(&ledger.realized_gain))}
+            {stat("Dividenden", money(&ledger.dividends), "")}
+            {stat("Gebühren und Steuern", money(&Money::new(ledger.fees.amount + ledger.taxes.amount, ledger.fees.currency)), "")}
+            {stat(
+                "Gesamtrendite",
+                total_return.as_ref().map(|m| signed(m).0).unwrap_or_else(|| "–".into()),
+                total_return.as_ref().map(gain_class).unwrap_or(""),
+            )}
+        </div>
+        <div class="grid gap-6 lg:grid-cols-5">
+            <div class="grid content-start gap-6 lg:col-span-3">
+                <Transactions pid hid=h.id ledger=ledger.transactions currency can_edit reload />
+            </div>
+            <div class="grid content-start gap-6 lg:col-span-2">
+                <Card>
+                    <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
+                    <CardContent>{facts(meta)}</CardContent>
+                </Card>
+                <Show when=move || can_edit>
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>"Position löschen"</CardTitle>
+                            <CardDescription>
+                                {if has_transactions { "Löscht die Position mit allen Transaktionen." } else { "Löscht die Position." }}
+                            </CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(delete)>"Position löschen"</Button>
+                        </CardContent>
+                    </Card>
+                </Show>
+            </div>
+        </div>
+    }
+}
+
+fn kind_label(kind: TransactionKind) -> &'static str {
+    match kind {
+        TransactionKind::Buy => "Kauf",
+        TransactionKind::Sell => "Verkauf",
+        TransactionKind::Dividend => "Dividende",
+    }
+}
+
+#[component]
+fn Transactions(
+    pid: Uuid,
+    hid: Uuid,
+    ledger: Vec<Transaction>,
+    currency: ferrofolio_types::Currency,
+    can_edit: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let adding = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let empty = ledger.is_empty();
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="flex items-start justify-between gap-3">
+                    <div class="grid gap-1.5">
+                        <CardTitle>"Transaktionen"</CardTitle>
+                        <CardDescription>"Käufe, Verkäufe und Dividenden. Stück und Einstand ergeben sich daraus."</CardDescription>
+                    </div>
+                    <Show when=move || can_edit>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                            {move || if adding.get() { "Abbrechen" } else { "Transaktion hinzufügen" }}
+                        </Button>
+                    </Show>
+                </div>
+            </CardHeader>
+            <CardContent class="grid gap-1">
+                {move || adding.get().then(|| view! {
+                    <AddTransaction pid hid currency done=Callback::new(move |_| { adding.set(false); reload.run(()); }) />
+                })}
+                <ErrorAlert message=error.into() />
+                <Show when=move || empty>
+                    <p class="text-muted-foreground text-sm">
+                        "Noch keine Transaktionen. Mit der ersten wird der bisherige Bestand als Anfangsbestand übernommen."
+                    </p>
+                </Show>
+                {ledger.into_iter().map(|t| {
+                    let tid = t.id;
+                    let detail = match (t.quantity, t.price) {
+                        (Some(q), Some(p)) => format!("{} × {}", quantity_text(q), money(&p)),
+                        _ => String::new(),
+                    };
+                    let extras = [
+                        t.fees.map(|f| format!("Gebühren {}", money(&f))),
+                        t.taxes.map(|x| format!("Steuern {}", money(&x))),
+                        t.note.clone(),
+                    ]
+                    .into_iter()
+                    .flatten()
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                    let (sign, class) = match t.kind {
+                        TransactionKind::Buy => ("−", ""),
+                        TransactionKind::Sell | TransactionKind::Dividend => ("+", "text-emerald-600 dark:text-emerald-400"),
+                    };
+                    let variant = match t.kind {
+                        TransactionKind::Buy => BadgeVariant::Secondary,
+                        TransactionKind::Sell => BadgeVariant::Outline,
+                        TransactionKind::Dividend => BadgeVariant::Default,
+                    };
+                    let delete = move |_| {
+                        spawn_local(async move {
+                            match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions/{tid}")).await {
+                                Ok(()) => reload.run(()),
+                                Err(e) => error.set(Some(e.message)),
+                            }
+                        });
+                    };
+                    view! {
+                        <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5">
+                            <div class="flex min-w-0 items-center gap-3">
+                                <div class="text-muted-foreground hidden w-20 shrink-0 text-xs tabular-nums sm:block">{t.day.format("%d.%m.%Y").to_string()}</div>
+                                <div class="min-w-0">
+                                    <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium">
+                                        <Badge variant=variant>{kind_label(t.kind)}</Badge>
+                                        <span class="text-muted-foreground font-normal tabular-nums">{detail}</span>
+                                    </div>
+                                    <div class="text-muted-foreground text-xs">
+                                        <span class="sm:hidden">{t.day.format("%d.%m.%Y").to_string()}{if extras.is_empty() { "" } else { " · " }}</span>
+                                        {extras.clone()}
+                                    </div>
+                                </div>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-1">
+                                <span class=format!("text-sm font-medium tabular-nums {class}")>{format!("{sign}{}", money(&t.amount))}</span>
+                                <Show when=move || can_edit>
+                                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                                </Show>
+                            </div>
+                        </div>
+                    }
+                }).collect_view()}
+            </CardContent>
+        </Card>
+    }
+}
+
+#[component]
+fn AddTransaction(
+    pid: Uuid,
+    hid: Uuid,
+    currency: ferrofolio_types::Currency,
+    done: Callback<()>,
+) -> impl IntoView {
+    let kind = RwSignal::new("buy".to_owned());
+    let date = RwSignal::new(String::new());
+    let quantity = RwSignal::new(String::new());
+    let price = RwSignal::new(String::new());
+    let total = RwSignal::new(String::new());
+    let fees = RwSignal::new(String::new());
+    let taxes = RwSignal::new(String::new());
+    let note = RwSignal::new(String::new());
+    let error = RwSignal::new(None::<String>);
+    let options = [
+        TransactionKind::Buy,
+        TransactionKind::Sell,
+        TransactionKind::Dividend,
+    ]
+    .iter()
+    .map(|k| (key(k), kind_label(*k).to_owned()))
+    .collect::<Vec<_>>();
+    let is_trade = move || kind.get() != "dividend";
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        let Some(k) = from_key::<TransactionKind>(&kind.get_untracked()) else {
+            return;
+        };
+        let opt = |s: RwSignal<String>| -> Result<Option<Decimal>, ()> {
+            let s = s.get_untracked();
+            if s.trim().is_empty() {
+                Ok(None)
+            } else {
+                parse_amount(&s).map(Some).ok_or(())
+            }
+        };
+        let (Ok(q), Ok(p), Ok(a), Ok(f), Ok(t)) =
+            (opt(quantity), opt(price), opt(total), opt(fees), opt(taxes))
+        else {
+            error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
+            return;
+        };
+        let trade = k != TransactionKind::Dividend;
+        let req = CreateTransaction {
+            kind: k,
+            day: chrono_date(&date.get_untracked()),
+            quantity: if trade { q } else { None },
+            price: if trade { p } else { None },
+            amount: a,
+            fees: f,
+            taxes: t,
+            note: Some(note.get_untracked()).filter(|n| !n.trim().is_empty()),
+        };
+        spawn_local(async move {
+            match api::post::<_, Transaction>(
+                &format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions"),
+                &req,
+            )
+            .await
+            {
+                Ok(_) => done.run(()),
+                Err(e) => error.set(Some(e.message)),
+            }
+        });
+    };
+    view! {
+        <form class="bg-muted/40 mb-2 grid gap-3 rounded-md border p-3 sm:grid-cols-4 sm:items-end" on:submit=submit>
+            <Field label="Art" r#for="tx_kind"><Select id="tx_kind" value=kind options=options /></Field>
+            <Field label="Datum (leer = heute)" r#for="tx_date"><Input id="tx_date" kind="date" value=date /></Field>
+            <Show when=is_trade>
+                <Field label="Stück" r#for="tx_qty"><Input id="tx_qty" value=quantity placeholder="10" /></Field>
+                <Field label=format!("Kurs je Stück ({currency})") r#for="tx_price"><Input id="tx_price" value=price placeholder="131,40" /></Field>
+            </Show>
+            <Show
+                when=is_trade
+                fallback=move || view! {
+                    <Field label=format!("Dividende brutto ({currency})") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="12,50" /></Field>
+                }
+            >
+                <Field label=format!("Betrag ({currency}, optional)") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="statt Kurs" /></Field>
+            </Show>
+            <Field label="Gebühren" r#for="tx_fees"><Input id="tx_fees" value=fees placeholder="0" /></Field>
+            <Field label="Steuern" r#for="tx_taxes"><Input id="tx_taxes" value=taxes placeholder="0" /></Field>
+            <Field label="Notiz" r#for="tx_note"><Input id="tx_note" value=note /></Field>
+            <div class="sm:col-span-4"><ErrorAlert message=error.into() /></div>
+            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm>"Speichern"</Button></div>
+        </form>
+    }
+}
+
+// ------------------------------------------------------------------- account
+
+#[derive(Clone)]
+struct AccountData {
+    account: Account,
+    history: History,
+    balances: Vec<Balance>,
+    holdings: Vec<Holding>,
+    plans: Vec<SavingsPlan>,
+    summary: Summary,
+}
+
+async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
+    let base = format!("/api/v1/portfolios/{pid}");
+    let accounts: Vec<Account> = api::get(&format!("{base}/accounts")).await?;
+    let Some(account) = accounts.into_iter().find(|a| a.id == id) else {
+        return Ok(None);
+    };
+    let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
+    let plans: Vec<SavingsPlan> = api::get(&format!("{base}/savings-plans")).await?;
+    Ok(Some(AccountData {
+        history: api::get(&format!("{base}/accounts/{id}/history")).await?,
+        balances: api::get(&format!("{base}/accounts/{id}/balances")).await?,
+        holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
+        plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
+        summary: api::get(&format!("{base}/summary")).await?,
+        account,
+    }))
+}
+
+#[component]
+pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
+    let pid = portfolio.id;
+    let can_edit = portfolio.role >= PortfolioRole::Editor;
+    let version = RwSignal::new(0u32);
+    let data = LocalResource::new(move || {
+        version.track();
+        load_account(pid, id)
+    });
+    let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    view! {
+        {move || match data.get() {
+            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            Some(Err(e)) => error_view(e),
+            Some(Ok(None)) => view! {
+                <DetailHeader back=Page::Accounts back_label="Konten" title="Konto nicht gefunden">
+                    "Es wurde gelöscht oder gehört zu einem anderen Portfolio."
+                </DetailHeader>
+            }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit reload /> }.into_any(),
+        }}
+    }
+}
+
+#[component]
+fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()>) -> impl IntoView {
+    let nav = Nav::get();
+    let AccountData {
+        account: a,
+        history,
+        balances,
+        holdings,
+        plans,
+        summary,
+    } = data;
+    let unit = money(&Money::new(Decimal::ZERO, a.currency))
+        .trim_start_matches("0,00 ")
+        .to_owned();
+    let series: Vec<_> = history.points.iter().map(|p| (p.day, p.value)).collect();
+    let series = Signal::derive(move || series.clone());
+    let note = match history.source {
+        HistorySource::Positions => {
+            "Wert der Positionen mit den Börsenkursen und den Stückzahlen laut Transaktionen."
+        }
+        HistorySource::Balances => "Aus den eingetragenen Kontoständen.",
+        _ => "",
+    }
+    .to_owned();
+    let headline = a.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+    let brokerage = a.kind == AccountKind::Brokerage;
+    let reserves: Vec<(String, Vec<Money>)> = summary
+        .reserves
+        .iter()
+        .filter_map(|r| {
+            let share: Vec<Money> = r
+                .accounts
+                .iter()
+                .filter(|s| s.account_id == a.id)
+                .map(|s| s.amount)
+                .collect();
+            (!share.is_empty()).then(|| (r.reserve.name.clone(), share))
+        })
+        .collect();
+    let meta = vec![
+        ("Art", account_kind_label(a.kind).to_owned()),
+        ("Bank", a.institution.clone().unwrap_or_default()),
+        ("IBAN", a.iban.clone().unwrap_or_default()),
+        ("Währung", a.currency.to_string()),
+        (
+            "Letzter Stand",
+            a.balance
+                .as_ref()
+                .map(|b| b.as_of.format("%d.%m.%Y").to_string())
+                .unwrap_or_default(),
+        ),
+        (
+            "Status",
+            if a.archived {
+                "archiviert".to_owned()
+            } else {
+                String::new()
+            },
+        ),
+    ];
+    let adding = RwSignal::new(false);
+    let account_for_form = a.clone();
+    let error = RwSignal::new(None::<String>);
+    let aid = a.id;
+    let no_balances = balances.is_empty();
+    // Change against the previous (older) balance.
+    let rows: Vec<(Balance, Option<Decimal>)> = balances
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            (
+                b.clone(),
+                balances
+                    .get(i + 1)
+                    .map(|prev| b.amount.amount - prev.amount.amount),
+            )
+        })
+        .collect();
+
+    view! {
+        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
+            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
+            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
+            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
+        </DetailHeader>
+        <ValueCard title=if brokerage { "Depotwert" } else { "Kontostand" } headline series unit note />
+        <div class="grid gap-6 lg:grid-cols-5">
+            <div class="grid content-start gap-6 lg:col-span-3">
+                {brokerage.then(|| {
+                    let empty = holdings.is_empty();
+                    view! {
+                        <Card>
+                            <CardHeader>
+                                <CardTitle>"Positionen"</CardTitle>
+                                <CardDescription>"In diesem Depot"</CardDescription>
+                            </CardHeader>
+                            <CardContent class="grid gap-1">
+                                <Show when=move || empty><p class="text-muted-foreground text-sm">"Noch keine Positionen."</p></Show>
+                                {holdings.iter().map(|h| {
+                                    let id = h.id;
+                                    let gain = h.gain.as_ref().map(|g| {
+                                        let (text, class) = signed(g);
+                                        let pct = h.cost_basis.and_then(|c| percent(g.amount, c.amount)).unwrap_or(text);
+                                        view! { <span class=format!("text-xs font-medium {class}")>{pct}</span> }
+                                    });
+                                    view! {
+                                        <button type="button" class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left" on:click=move |_| nav.go(Page::Holding(id))>
+                                            <div class="min-w-0">
+                                                <div class="truncate font-medium">{h.name.clone()}</div>
+                                                <div class="text-muted-foreground text-xs">{format!("{} Stück", quantity_text(h.quantity))}</div>
+                                            </div>
+                                            <div class="shrink-0 text-right">
+                                                <div class="font-medium tabular-nums">{h.value.as_ref().map(money).unwrap_or_else(|| "–".into())}</div>
+                                                {gain}
+                                            </div>
+                                        </button>
+                                    }
+                                }).collect_view()}
+                            </CardContent>
+                        </Card>
+                    }
+                })}
+                <Card>
+                    <CardHeader>
+                        <div class="flex items-start justify-between gap-3">
+                            <div class="grid gap-1.5">
+                                <CardTitle>"Kontostände"</CardTitle>
+                                <CardDescription>
+                                    {if brokerage { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
+                                </CardDescription>
+                            </div>
+                            <Show when=move || can_edit>
+                                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|x| *x = !*x))>
+                                    {move || if adding.get() { "Abbrechen" } else { "Stand eintragen" }}
+                                </Button>
+                            </Show>
+                        </div>
+                    </CardHeader>
+                    <CardContent class="grid gap-1">
+                        {move || adding.get().then(|| view! {
+                            <BalanceForm pid account=account_for_form.clone() done=Callback::new(move |_| { adding.set(false); reload.run(()); }) />
+                        })}
+                        <ErrorAlert message=error.into() />
+                        <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
+                        {rows.into_iter().map(|(b, change)| {
+                            let bid = b.id;
+                            let delete = move |_| {
+                                spawn_local(async move {
+                                    match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/balances/{bid}")).await {
+                                        Ok(()) => reload.run(()),
+                                        Err(e) => error.set(Some(e.message)),
+                                    }
+                                });
+                            };
+                            let change = change.map(|c| {
+                                let (text, class) = signed(&Money::new(c, b.amount.currency));
+                                view! { <span class=format!("text-xs tabular-nums {class}")>{text}</span> }
+                            });
+                            view! {
+                                <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2">
+                                    <div class="text-sm tabular-nums">{b.as_of.format("%d.%m.%Y").to_string()}</div>
+                                    <div class="flex items-center gap-3">
+                                        {change}
+                                        <span class="font-medium tabular-nums">{money(&b.amount)}</span>
+                                        <Show when=move || can_edit>
+                                            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                                        </Show>
+                                    </div>
+                                </div>
+                            }
+                        }).collect_view()}
+                    </CardContent>
+                </Card>
+            </div>
+            <div class="grid content-start gap-6 lg:col-span-2">
+                <Card>
+                    <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
+                    <CardContent>{facts(meta)}</CardContent>
+                </Card>
+                {(!reserves.is_empty()).then(|| view! {
+                    <Card>
+                        <CardHeader>
+                            <CardTitle>"Rücklagen"</CardTitle>
+                            <CardDescription>"Wofür das Geld auf diesem Konto gedacht ist"</CardDescription>
+                        </CardHeader>
+                        <CardContent>
+                            {facts(reserves.iter().map(|(n, m)| (n.clone(), totals(m))).collect())}
+                        </CardContent>
+                    </Card>
+                })}
+                {(!plans.is_empty()).then(|| view! {
+                    <Card>
+                        <CardHeader><CardTitle>"Sparpläne"</CardTitle></CardHeader>
+                        <CardContent class="grid gap-2 text-sm">
+                            {plans.iter().map(|p| view! {
+                                <div class="flex items-baseline justify-between gap-2">
+                                    <span class="truncate">{p.name.clone()}</span>
+                                    <span class="tabular-nums">{format!("{} {}", money(&p.amount), interval_label(p.interval))}</span>
+                                </div>
+                            }).collect_view()}
+                        </CardContent>
+                    </Card>
+                })}
+            </div>
+        </div>
+    }
+}

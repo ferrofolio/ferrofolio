@@ -113,7 +113,7 @@ pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
     })
 }
 
-fn source_label(source: &str) -> &str {
+pub fn source_label(source: &str) -> &str {
     match source {
         "boerse_frankfurt" => "Börse Frankfurt",
         "yahoo" => "Yahoo",
@@ -123,7 +123,7 @@ fn source_label(source: &str) -> &str {
 }
 
 /// `18.12. 17:35` in the browser's time zone.
-fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+pub fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t.timestamp_millis() as f64));
     format!(
         "{:02}.{:02}. {:02}:{:02}",
@@ -333,6 +333,7 @@ fn HoldingRow(
     reload: Callback<()>,
 ) -> impl IntoView {
     let editing = RwSignal::new(false);
+    let nav = super::shell::Nav::get();
     let hid = holding.id;
     let subtitle = [
         Some(asset_class_label(holding.asset_class).to_owned()),
@@ -384,7 +385,13 @@ fn HoldingRow(
             <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem]">
                 <div class="col-span-2 min-w-0 md:col-span-1">
                     <div class="flex items-center gap-2 font-medium">
-                        <span class="truncate">{holding.name.clone()}</span>
+                        <button
+                            type="button"
+                            class="truncate text-left underline-offset-4 hover:underline"
+                            on:click=move |_| nav.go(super::shell::Page::Holding(hid))
+                        >
+                            {holding.name.clone()}
+                        </button>
                         <Show when=move || no_price>
                             <Badge variant=BadgeVariant::Outline>"Kurs fehlt"</Badge>
                         </Show>

@@ -21,6 +21,10 @@ pub enum Page {
     Accounts,
     Reserves,
     Settings,
+    /// Detail page of one position.
+    Holding(Uuid),
+    /// Detail page of one account.
+    Account(Uuid),
 }
 
 /// A top-level section and the sub-pages in it.
@@ -42,18 +46,27 @@ impl Page {
         Page::Settings,
     ];
 
-    fn hash(self) -> &'static str {
+    fn hash(self) -> String {
         match self {
-            Page::Overview => "#/",
-            Page::Holdings => "#/depot",
-            Page::Plans => "#/depot/sparplaene",
-            Page::Accounts => "#/konten",
-            Page::Reserves => "#/konten/ruecklagen",
-            Page::Settings => "#/einstellungen",
+            Page::Overview => "#/".into(),
+            Page::Holdings => "#/depot".into(),
+            Page::Plans => "#/depot/sparplaene".into(),
+            Page::Accounts => "#/konten".into(),
+            Page::Reserves => "#/konten/ruecklagen".into(),
+            Page::Settings => "#/einstellungen".into(),
+            Page::Holding(id) => format!("#/depot/position/{id}"),
+            Page::Account(id) => format!("#/konten/konto/{id}"),
         }
     }
 
     fn from_hash(hash: &str) -> Page {
+        let id = |prefix: &str| hash.strip_prefix(prefix).and_then(|s| Uuid::parse_str(s).ok());
+        if let Some(id) = id("#/depot/position/") {
+            return Page::Holding(id);
+        }
+        if let Some(id) = id("#/konten/konto/") {
+            return Page::Account(id);
+        }
         Page::ALL
             .into_iter()
             .find(|p| p.hash() == hash)
@@ -63,8 +76,8 @@ impl Page {
     pub fn section(self) -> Section {
         match self {
             Page::Overview => Section::Overview,
-            Page::Holdings | Page::Plans => Section::Depot,
-            Page::Accounts | Page::Reserves => Section::Cash,
+            Page::Holdings | Page::Plans | Page::Holding(_) => Section::Depot,
+            Page::Accounts | Page::Reserves | Page::Account(_) => Section::Cash,
             Page::Settings => Section::Settings,
         }
     }
@@ -77,6 +90,8 @@ impl Page {
             Page::Accounts => "Konten",
             Page::Reserves => "Rücklagen",
             Page::Settings => "Einstellungen",
+            Page::Holding(_) => "Position",
+            Page::Account(_) => "Konto",
         }
     }
 }
@@ -129,7 +144,7 @@ impl Nav {
 
     pub fn go(&self, page: Page) {
         if self.0.get_untracked() != page {
-            let _ = window().location().set_hash(page.hash());
+            let _ = window().location().set_hash(&page.hash());
             self.0.set(page);
         }
         window().scroll_to_with_x_and_y(0.0, 0.0);
@@ -173,6 +188,9 @@ pub fn Shell() -> impl IntoView {
     });
     on_cleanup(move || hash_listener.remove());
     let section = Memo::new(move |_| page.get().section());
+    // Detail pages replace their section's list.
+    let detail =
+        Memo::new(move |_| Some(page.get()).filter(|p| matches!(p, Page::Holding(_) | Page::Account(_))));
     let portfolios = Portfolios {
         list: RwSignal::new(Vec::new()),
         selected: RwSignal::new(None),
@@ -250,8 +268,14 @@ pub fn Shell() -> impl IntoView {
                     (Section::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),
                     (_, None) => view! { <CreatePortfolioCard first=true /> }.into_any(),
                     (Section::Overview, Some(p)) => view! { <super::dashboard::Dashboard portfolio=p /> }.into_any(),
-                    (Section::Depot, Some(p)) => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
-                    (Section::Cash, Some(p)) => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
+                    (Section::Depot, Some(p)) => match detail.get() {
+                        Some(Page::Holding(id)) => view! { <super::detail::HoldingDetail portfolio=p id /> }.into_any(),
+                        _ => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
+                    },
+                    (Section::Cash, Some(p)) => match detail.get() {
+                        Some(Page::Account(id)) => view! { <super::detail::AccountDetail portfolio=p id /> }.into_any(),
+                        _ => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
+                    },
                 }}
             </Show>
         </main>

@@ -245,6 +245,7 @@ fn TopHoldings(holdings: Vec<Holding>) -> impl IntoView {
                     <p class="text-muted-foreground text-sm">"Noch keine Positionen."</p>
                 </Show>
                 {top.into_iter().map(|h| {
+                    let id = h.id;
                     let value = h.value.as_ref().map(money).unwrap_or_else(|| "–".into());
                     let gain = h.gain.map(|g| {
                         let (text, class) = signed(&g);
@@ -258,7 +259,7 @@ fn TopHoldings(holdings: Vec<Holding>) -> impl IntoView {
                         <button
                             type="button"
                             class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left"
-                            on:click=move |_| nav.go(Page::Holdings)
+                            on:click=move |_| nav.go(Page::Holding(id))
                         >
                             <div class="min-w-0">
                                 <div class="truncate font-medium">{h.name.clone()}</div>
@@ -413,6 +414,8 @@ fn AccountRow(
     .collect::<Vec<_>>()
     .join(" · ");
     let archived = account.archived;
+    let nav = Nav::get();
+    let account_id = account.id;
     let toggle = move |p: Panel| open.update(|o| *o = if *o == Some(p) { None } else { Some(p) });
     let account_for_panel = account.clone();
 
@@ -421,7 +424,13 @@ fn AccountRow(
             <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                     <div class="flex items-center gap-2 font-medium">
-                        <span class="truncate">{account.name.clone()}</span>
+                        <button
+                            type="button"
+                            class="truncate text-left underline-offset-4 hover:underline"
+                            on:click=move |_| nav.go(Page::Account(account_id))
+                        >
+                            {account.name.clone()}
+                        </button>
                         <Show when=move || archived>
                             <Badge variant=BadgeVariant::Outline>"archiviert"</Badge>
                         </Show>
@@ -460,7 +469,7 @@ enum Panel {
 }
 
 #[component]
-fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView {
+pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView {
     let amount = RwSignal::new(String::new());
     let date = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);

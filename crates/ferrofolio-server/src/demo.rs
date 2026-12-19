@@ -369,7 +369,11 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
 
     // Positions. The prices are fallbacks: with market data on, the latest
     // quotes replace them.
-    let price_date = today.to_string();
+    // A week old, so market quotes win as soon as there are any.
+    let price_date = today
+        .checked_sub_days(chrono::Days::new(7))
+        .unwrap_or(today)
+        .to_string();
     let holdings = format!("{base}/accounts/{depot}/holdings");
     let holding = |body: Value| {
         let mut body = body;
