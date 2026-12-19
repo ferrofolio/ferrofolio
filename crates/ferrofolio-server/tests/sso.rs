@@ -98,6 +98,7 @@ async fn mock_provider() -> Provider {
 }
 
 struct Server {
+    db: sqlx::SqlitePool,
     app: Router,
     dir: std::path::PathBuf,
 }
@@ -118,7 +119,8 @@ async fn server(vars: &[(&str, &str)]) -> Server {
     let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
     let pool = db::connect(&config).await.unwrap();
     Server {
-        app: app::router(config, pool).unwrap(),
+        app: app::router(config, pool.clone()).unwrap(),
+        db: pool,
         dir,
     }
 }
@@ -416,8 +418,29 @@ async fn signed_in_users_can_link_their_provider_identity() {
         .collect();
     assert_eq!(kinds, vec![json!("password"), json!("oidc")]);
 
-    // Now the password can go; the single sign-on link remains.
     let pw = creds.body[0]["id"].as_str().unwrap();
+    let delete_pw = || {
+        s.send(
+            Request::delete(format!("/api/v1/auth/credentials/{pw}"))
+                .header(header::COOKIE, &cookie)
+                .header("x-ferrofolio-csrf", "1"),
+            None,
+        )
+    };
+
+    // A link whose issuer differs (even by a trailing slash) can't sign in,
+    // so it doesn't count as another way to log in.
+    sqlx::query("UPDATE credentials SET oidc_issuer = oidc_issuer || '/' WHERE kind = 'oidc'")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(delete_pw().await.status, 422);
+    sqlx::query("UPDATE credentials SET oidc_issuer = rtrim(oidc_issuer, '/') WHERE kind = 'oidc'")
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    // Now the password can go; the single sign-on link remains.
     let res = s
         .send(
             Request::delete(format!("/api/v1/auth/credentials/{pw}"))
