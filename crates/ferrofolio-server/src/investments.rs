@@ -105,14 +105,13 @@ type HoldingRow = (
 /// Days after which a price counts as stale.
 const STALE_DAYS: i64 = 5;
 
-/// Positions of a portfolio, or of one holding when `only` is set.
+/// Positions of a portfolio, or of one holding when `only` is set. Takes a
+/// connection, so a caller can read the positions in the same database
+/// transaction as related data.
 ///
 /// In `auto` mode the newest market quote is used when it is at least as
 /// recent as the manual price, converted into the account's currency with
 /// ECB rates; otherwise the manual price.
-///
-/// Takes a connection, so a caller can read the positions in the same
-/// database transaction as related data.
 pub async fn load_holdings(
     db: &mut sqlx::SqliteConnection,
     portfolio_id: Uuid,
