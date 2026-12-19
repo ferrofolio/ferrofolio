@@ -807,6 +807,229 @@ async fn holdings_savings_plans_and_the_investment_summary() {
 }
 
 #[tokio::test]
+async fn transactions_drive_quantity_and_cost_and_the_histories() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let code = s.invite(&t).await;
+    let bob = s.user("bob", Some(&code)).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "10", "cost_basis": "1000",
+                   "price": "150", "price_as_of": "2026-12-15", "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(holding.status, 201, "{}", holding.body);
+    let hid = holding.body["id"].as_str().unwrap().to_owned();
+    let txs = format!("{base}/holdings/{hid}/transactions");
+
+    // The first transaction takes over the 10 units as an opening buy.
+    let sell = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "sell", "day": "2026-12-16", "quantity": "4", "price": "150", "fees": "1"}),
+        )
+        .await;
+    assert_eq!(sell.status, 201, "{}", sell.body);
+    assert_eq!(sell.body["amount"]["amount"], "600");
+    let div = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "dividend", "day": "2026-12-17", "amount": "5", "taxes": "1.32", "fees": "0.5"}),
+        )
+        .await;
+    assert_eq!(div.status, 201, "{}", div.body);
+    let ledger = s.get(&txs, &t).await.body;
+    assert_eq!(ledger["transactions"].as_array().unwrap().len(), 3, "{ledger}");
+    assert_eq!(ledger["transactions"][2]["source"], "opening");
+    // 600 − 1 fee − 400 average cost.
+    assert_eq!(ledger["realized_gain"]["amount"], "199");
+    // Net of taxes and fees.
+    assert_eq!(ledger["dividends"]["amount"], "3.18");
+    let h = s.get(&format!("{base}/holdings"), &t).await.body;
+    assert_eq!(h[0]["quantity"], "6");
+    assert_eq!(h[0]["cost_basis"]["amount"], "600");
+
+    // Price and gross amount that contradict each other are refused.
+    let conflicting = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "buy", "quantity": "10", "price": "100", "amount": "500"}),
+        )
+        .await;
+    assert_eq!(conflicting.status, 422, "{}", conflicting.body);
+
+    // Selling more than held is refused and changes nothing.
+    let too_much = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "sell", "quantity": "7", "price": "150"}),
+        )
+        .await;
+    assert_eq!(too_much.status, 422, "{}", too_much.body);
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t).await.body[0]["quantity"],
+        "6"
+    );
+    // Quantity can no longer be set by hand.
+    let patch = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/holdings/{hid}"),
+            Some(&t),
+            Some(json!({"quantity": "1"})),
+        )
+        .await;
+    assert_eq!(patch.status, 422, "{}", patch.body);
+    // The price still can.
+    let patch = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/holdings/{hid}"),
+            Some(&t),
+            Some(json!({"price": "150", "price_mode": "manual"})),
+        )
+        .await;
+    assert_eq!(patch.status, 200, "{}", patch.body);
+    // A position whose purchase cost is unknown needs it before its first
+    // transaction; it would otherwise count as bought for nothing.
+    let unknown = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Gift", "asset_class": "stock", "quantity": "3"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = s
+        .post(
+            &format!("{base}/holdings/{unknown}/transactions"),
+            Some(&t),
+            json!({"kind": "dividend", "amount": "1"}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    // Trades too large to represent are refused, not a crash.
+    let res = s
+        .post(
+            &txs,
+            Some(&t),
+            json!({"kind": "buy", "quantity": "100000000000000000000", "price": "1000000000"}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    assert_eq!(
+        s.send(
+            Method::DELETE,
+            &format!("{base}/holdings/{unknown}"),
+            Some(&t),
+            None
+        )
+        .await
+        .status,
+        204
+    );
+    // Deleting the opening buy would leave the sell uncovered.
+    let opening = ledger["transactions"][2]["id"].as_str().unwrap();
+    let res = s
+        .send(Method::DELETE, &format!("{txs}/{opening}"), Some(&t), None)
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    let sell_id = sell.body["id"].as_str().unwrap();
+    let res = s
+        .send(Method::DELETE, &format!("{txs}/{sell_id}"), Some(&t), None)
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t).await.body[0]["quantity"],
+        "10"
+    );
+
+    // Without quotes the history is the manual price.
+    let history = s.get(&format!("{base}/holdings/{hid}/history"), &t).await;
+    assert_eq!(history.status, 200, "{}", history.body);
+    assert_eq!(history.body["source"], "manual");
+    assert_eq!(history.body["points"][0]["value"], "150");
+    let account = s.get(&format!("{base}/accounts/{depot}/history"), &t).await;
+    assert_eq!(account.status, 200, "{}", account.body);
+    let net_worth = s.get(&format!("{base}/history"), &t).await;
+    assert_eq!(net_worth.status, 200, "{}", net_worth.body);
+    assert_eq!(net_worth.body["source"], "net_worth");
+    // 10 units at the manual 150, bought for 1000.
+    let last = net_worth.body["points"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(last["value"], "1500", "{last}");
+    assert_eq!(last["invested"], "1000", "{last}");
+    assert_eq!(last["cost"], "1000", "{last}");
+    assert_eq!(s.get(&format!("{base}/history"), &bob).await.status, 404);
+
+    // A position with only a purchase cost still shows up in the history,
+    // at cost, from the day it was added; also outside a brokerage account.
+    let other = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Giro", "kind": "checking"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let res = s
+        .post(
+            &format!("{base}/accounts/{other}/holdings"),
+            Some(&t),
+            json!({"name": "Fonds", "asset_class": "fund", "quantity": "10", "cost_basis": "1500"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s.get(&format!("{base}/accounts/{other}/history"), &t).await;
+    assert_eq!(res.body["source"], "positions", "{}", res.body);
+    assert_eq!(res.body["points"][0]["value"], "1500", "{}", res.body);
+
+    // Others see nothing.
+    assert_eq!(s.get(&txs, &bob).await.status, 404);
+    assert_eq!(
+        s.get(&format!("{base}/holdings/{hid}/history"), &bob)
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
 async fn openapi_lists_every_route_and_the_session_scheme() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
@@ -819,6 +1042,10 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         "/api/v1/portfolios/{id}/summary",
         "/api/v1/portfolios/{id}/accounts/{account_id}/holdings",
         "/api/v1/portfolios/{id}/savings-plans/{plan_id}",
+        "/api/v1/portfolios/{id}/holdings/{holding_id}/transactions",
+        "/api/v1/portfolios/{id}/holdings/{holding_id}/history",
+        "/api/v1/portfolios/{id}/accounts/{account_id}/history",
+        "/api/v1/portfolios/{id}/history",
         "/api/v1/admin/invitations",
     ] {
         assert!(doc["paths"][path].is_object(), "missing {path}");
@@ -851,4 +1078,75 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
     assert!(res.set_cookie.is_none());
     assert_eq!(s.get("/api/v1/auth/me", &other_token).await.status, 200);
     assert!(doc["components"]["schemas"]["Allocation"].is_object());
+}
+
+#[tokio::test]
+async fn a_newer_manual_price_ends_the_quote_history() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "10", "cost_basis": "1000",
+                   "price": "150", "price_as_of": "2026-12-15", "price_mode": "auto"}),
+        )
+        .await;
+    assert_eq!(holding.status, 201, "{}", holding.body);
+    let hid = holding.body["id"].as_str().unwrap().to_owned();
+    // Older cached quotes for the instrument.
+    sqlx::query("INSERT INTO instruments (id, key, isin) VALUES ('i1', 'US0378331005', 'US0378331005')")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    for (day, close) in [("2026-12-10", "100"), ("2026-12-11", "110")] {
+        sqlx::query(
+            "INSERT INTO quotes (instrument_id, day, source, close, currency, time)
+             VALUES ('i1', ?, 'test', ?, 'EUR', ?)",
+        )
+        .bind(day)
+        .bind(close)
+        .bind(format!("{day}T17:30:00Z"))
+        .execute(&s.db)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE holdings SET instrument_id = 'i1' WHERE id = ?")
+        .bind(&hid)
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    let h = s.get(&format!("{base}/holdings/{hid}/history"), &t).await;
+    assert_eq!(h.status, 200, "{}", h.body);
+    assert_eq!(h.body["source"], "quotes");
+    let points = h.body["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3, "{}", h.body);
+    assert_eq!(points[2]["day"], "2026-12-15");
+    assert_eq!(points[2]["value"], "150");
+
+    let a = s.get(&format!("{base}/accounts/{depot}/history"), &t).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let last = a.body["points"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["day"], "2026-12-15", "{last}");
+    assert_eq!(last["value"], "1500", "{last}");
 }

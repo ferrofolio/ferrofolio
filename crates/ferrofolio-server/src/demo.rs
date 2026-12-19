@@ -116,16 +116,23 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             "/members",
             "/summary",
             "/reserves",
-            "/holdings",
             "/savings-plans",
+            "/history",
         ] {
             record(format!("{base}{sub}")).await?;
+        }
+        let holdings = record(format!("{base}/holdings")).await?;
+        for h in holdings.as_array().into_iter().flatten() {
+            let holding = format!("{base}/holdings/{}", h["id"].as_str().unwrap_or_default());
+            record(format!("{holding}/history")).await?;
+            record(format!("{holding}/transactions")).await?;
         }
         let accounts = record(format!("{base}/accounts")).await?;
         for a in accounts.as_array().into_iter().flatten() {
             let account = format!("{base}/accounts/{}", a["id"].as_str().unwrap_or_default());
             record(account.clone()).await?;
             record(format!("{account}/balances")).await?;
+            record(format!("{account}/history")).await?;
         }
     }
     responses.insert(
@@ -286,7 +293,10 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &base,
         &giro,
         today,
-        &["2840.12", "3120.55", "2655.80", "3410.27", "2980.64", "3245.18"],
+        &[
+            "2610.40", "2955.10", "3020.75", "2730.20", "3180.90", "2890.33", "3050.12", "2840.12",
+            "3120.55", "2655.80", "3410.27", "2980.64", "3245.18",
+        ],
     )
     .await?;
     let tagesgeld = s
@@ -300,7 +310,10 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &base,
         &tagesgeld,
         today,
-        &["16200", "16750", "17280", "17820", "18240", "18615.42"],
+        &[
+            "13100", "13550", "13980", "14420", "14900", "15350", "15780", "16200", "16750", "17280",
+            "17820", "18240", "18615.42",
+        ],
     )
     .await?;
     let festgeld = s
@@ -309,14 +322,7 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
             json!({ "name": "Festgeld 12 Monate", "kind": "fixed_term", "institution": "Demo Direktbank" }),
         )
         .await?;
-    balances(
-        &s,
-        &base,
-        &festgeld,
-        today,
-        &["10000", "10000", "10000", "10000", "10000", "10000"],
-    )
-    .await?;
+    balances(&s, &base, &festgeld, today, &["10000"; 13]).await?;
     let karte = s
         .id(
             &accounts,
@@ -328,13 +334,16 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &base,
         &karte,
         today,
-        &["-312.40", "-528.10", "-205.99", "-640.00", "-389.75", "-420.37"],
+        &[
+            "-280.15", "-455.60", "-198.30", "-512.45", "-366.20", "-301.80", "-430.55", "-312.40",
+            "-528.10", "-205.99", "-640.00", "-389.75", "-420.37",
+        ],
     )
     .await?;
     let bargeld = s
         .id(&accounts, json!({ "name": "Bargeld", "kind": "cash" }))
         .await?;
-    balances(&s, &base, &bargeld, today, &["180"]).await?;
+    balances(&s, &base, &bargeld, today, &["150", "210", "180"]).await?;
     let depot = s
         .id(
             &accounts,
@@ -369,34 +378,151 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
 
     // Positions. The prices are fallbacks: with market data on, the latest
     // quotes replace them.
-    let price_date = today.to_string();
+    // A week old, so market quotes win as soon as there are any.
+    let price_date = today
+        .checked_sub_days(chrono::Days::new(7))
+        .unwrap_or(today)
+        .to_string();
     let holdings = format!("{base}/accounts/{depot}/holdings");
     let holding = |body: Value| {
         let mut body = body;
         body["price_as_of"] = json!(price_date);
         s.id(&holdings, body)
     };
+    // Positions start empty; their transactions below build them up.
     let world = holding(json!({ "name": "iShares Core MSCI World", "isin": "IE00B4L5Y983",
-        "asset_class": "etf", "quantity": "182.4", "cost_basis": "17800", "price": "130" }))
+        "asset_class": "etf", "quantity": "0", "price": "130" }))
     .await?;
     let em = holding(
         json!({ "name": "iShares Core MSCI EM IMI", "isin": "IE00BKM4GZ66",
-        "asset_class": "etf", "quantity": "210", "cost_basis": "7600", "price": "44.50" }),
+        "asset_class": "etf", "quantity": "0", "price": "44.50" }),
     )
     .await?;
-    holding(
+    let allianz = holding(
         json!({ "name": "Allianz", "isin": "DE0008404005", "asset_class": "stock",
-        "quantity": "20", "cost_basis": "6200", "price": "460" }),
+        "quantity": "0", "price": "460" }),
     )
     .await?;
-    holding(
+    let apple = holding(
         json!({ "name": "Apple", "isin": "US0378331005", "asset_class": "stock",
-        "quantity": "15", "cost_basis": "3300", "price": "315" }),
+        "quantity": "0", "price": "315" }),
     )
     .await?;
     let btc = holding(
         json!({ "name": "Bitcoin", "symbol": "BTC-EUR", "asset_class": "crypto",
-        "quantity": "0.12", "cost_basis": "4800", "price": "43000" }),
+        "quantity": "0", "price": "43000" }),
+    )
+    .await?;
+
+    // Buys and sells use the market close of their day when there are
+    // quotes, so the charts tell the truth; the prices given are fallbacks.
+    let trade = |holding: &str, months_back: u32, body: Value| {
+        let uri = format!("{base}/holdings/{holding}/transactions");
+        let history = format!("{base}/holdings/{holding}/history");
+        let day = today
+            .checked_sub_months(Months::new(months_back))
+            .unwrap_or(today);
+        let s = &s;
+        async move {
+            let mut body = body;
+            body["day"] = json!(day);
+            if body["kind"] != "dividend"
+                && let Some(price) = market_price(s, &history, day).await?
+            {
+                match body["amount"].as_str().and_then(|a| a.parse::<f64>().ok()) {
+                    // A savings plan run: fixed amount, the units follow and
+                    // the server derives the exact unit price.
+                    Some(amount) => {
+                        body["quantity"] = json!(format!("{:.4}", amount / price));
+                        body.as_object_mut().map(|o| o.remove("price"));
+                    }
+                    None => body["price"] = json!(format!("{price:.2}")),
+                }
+            }
+            s.post(&uri, body).await
+        }
+    };
+    // A lump sum a year ago, then the monthly savings plans.
+    trade(
+        &world,
+        12,
+        json!({ "kind": "buy", "quantity": "120", "price": "105", "fees": "1" }),
+    )
+    .await?;
+    trade(
+        &em,
+        10,
+        json!({ "kind": "buy", "quantity": "150", "price": "34", "fees": "1" }),
+    )
+    .await?;
+    for i in 1..12u32 {
+        let price = 105.0 + 25.0 * f64::from(i) / 12.0;
+        trade(
+            &world,
+            12 - i,
+            json!({ "kind": "buy", "amount": "400",
+            "quantity": format!("{:.4}", 400.0 / price), "note": "Sparplan" }),
+        )
+        .await?;
+        if i >= 3 {
+            let price = 34.0 + 10.0 * f64::from(i) / 12.0;
+            trade(
+                &em,
+                12 - i,
+                json!({ "kind": "buy", "amount": "100",
+                "quantity": format!("{:.4}", 100.0 / price), "note": "Sparplan" }),
+            )
+            .await?;
+        }
+    }
+    trade(
+        &allianz,
+        11,
+        json!({ "kind": "buy", "quantity": "20", "price": "310", "fees": "4.90" }),
+    )
+    .await?;
+    trade(
+        &allianz,
+        7,
+        json!({ "kind": "dividend", "amount": "308", "taxes": "81.23" }),
+    )
+    .await?;
+    trade(
+        &apple,
+        9,
+        json!({ "kind": "buy", "quantity": "20", "price": "205", "fees": "4.90" }),
+    )
+    .await?;
+    for m in [8, 5, 2] {
+        trade(
+            &apple,
+            m,
+            json!({ "kind": "dividend", "amount": "4.40", "taxes": "1.16" }),
+        )
+        .await?;
+    }
+    trade(
+        &apple,
+        2,
+        json!({ "kind": "sell", "quantity": "5", "price": "290", "fees": "4.90", "taxes": "52.10" }),
+    )
+    .await?;
+    trade(
+        &btc,
+        8,
+        json!({ "kind": "buy", "quantity": "0.08", "price": "40000", "fees": "2" }),
+    )
+    .await?;
+    trade(
+        &btc,
+        4,
+        json!({ "kind": "buy", "quantity": "0.02", "price": "52000", "fees": "1" }),
+    )
+    .await?;
+    trade(
+        &btc,
+        1,
+        json!({ "kind": "buy", "quantity": "0.02", "price": "47000", "fees": "1" }),
     )
     .await?;
 
@@ -422,6 +548,22 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
 
     tracing::info!(username = USERNAME, "demo data seeded");
     Ok(())
+}
+
+/// The last close on or before `day` from a position's price history, if
+/// it comes from market quotes.
+async fn market_price(s: &Seeder, history: &str, day: NaiveDate) -> anyhow::Result<Option<f64>> {
+    let (status, body) = s.get(history).await?;
+    if status != 200 || body["source"] != "quotes" {
+        return Ok(None);
+    }
+    let day = day.to_string();
+    Ok(body["points"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .rfind(|p| p["day"].as_str().is_some_and(|d| d <= day.as_str()))
+        .and_then(|p| p["value"].as_str()?.parse().ok()))
 }
 
 /// Records month-end balances, the last one for today.
@@ -512,5 +654,26 @@ mod tests {
         // 6 accounts, each with itself and its balances.
         let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();
         assert_eq!(balances, 6);
+        // And the charts: net worth, 6 account and 5 position histories.
+        let histories = responses.keys().filter(|k| k.ends_with("/history")).count();
+        assert_eq!(histories, 12);
+        let net_worth = &responses[&format!("GET /api/v1/portfolios/{pid}/history")]["body"];
+        // Balances and trades over a year; quotes add days when there are any.
+        let points = net_worth["points"].as_array().unwrap();
+        assert!(points.len() >= 12, "{net_worth}");
+        let last = points.last().unwrap();
+        assert_ne!(last["value"], last["invested"], "the depot has gains");
+        let apple = holdings
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == "Apple")
+            .unwrap();
+        assert_eq!(apple["quantity"], "15");
+        let ledger = &responses[&format!(
+            "GET /api/v1/portfolios/{pid}/holdings/{}/transactions",
+            apple["id"].as_str().unwrap()
+        )]["body"];
+        assert_eq!(ledger["transactions"].as_array().unwrap().len(), 5);
     }
 }

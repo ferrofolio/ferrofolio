@@ -113,7 +113,7 @@ pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
     })
 }
 
-fn source_label(source: &str) -> &str {
+pub fn source_label(source: &str) -> &str {
     match source {
         "boerse_frankfurt" => "Börse Frankfurt",
         "yahoo" => "Yahoo",
@@ -123,7 +123,7 @@ fn source_label(source: &str) -> &str {
 }
 
 /// `18.12. 17:35` in the browser's time zone.
-fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+pub fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
     let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t.timestamp_millis() as f64));
     format!(
         "{:02}.{:02}. {:02}:{:02}",
@@ -381,6 +381,7 @@ fn HoldingRow(
     reload: Callback<()>,
 ) -> impl IntoView {
     let editing = RwSignal::new(false);
+    let nav = super::shell::Nav::get();
     let hid = holding.id;
     let subtitle = [
         Some(asset_class_label(holding.asset_class).to_owned()),
@@ -432,7 +433,13 @@ fn HoldingRow(
             <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 md:grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem]">
                 <div class="col-span-2 min-w-0 md:col-span-1">
                     <div class="flex items-center gap-2 font-medium">
-                        <span class="truncate">{holding.name.clone()}</span>
+                        <button
+                            type="button"
+                            class="truncate text-left underline-offset-4 hover:underline"
+                            on:click=move |_| nav.go(super::shell::Page::Holding(hid))
+                        >
+                            {holding.name.clone()}
+                        </button>
                         <Show when=move || no_price>
                             <Badge variant=BadgeVariant::Outline>"Kurs fehlt"</Badge>
                         </Show>
@@ -491,7 +498,8 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         .map(|c| edit_amount(c.amount))
         .unwrap_or_default();
     let price = RwSignal::new(initial_price.clone());
-    let quantity = RwSignal::new(edit_amount(holding.quantity));
+    let initial_quantity = edit_amount(holding.quantity);
+    let quantity = RwSignal::new(initial_quantity.clone());
     let cost = RwSignal::new(initial_cost.clone());
     let date = RwSignal::new(String::new());
     let mode = RwSignal::new(key(&holding.price_mode));
@@ -513,13 +521,15 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         };
         let price_text = price.get_untracked();
         let cost_text = cost.get_untracked();
+        let quantity_text = quantity.get_untracked();
+        // Positions with transactions take quantity and cost from them, so
+        // a price edit must not send the prefilled values back.
+        let quantity_changed = quantity_text != initial_quantity;
         let price_changed = price_text != initial_price;
         let cost_changed = cost_text != initial_cost;
-        let (Ok(price), Ok(quantity), Ok(cost_basis)) = (
-            optional(price_text),
-            optional(quantity.get_untracked()),
-            optional(cost_text),
-        ) else {
+        let (Ok(price), Ok(quantity), Ok(cost_basis)) =
+            (optional(price_text), optional(quantity_text), optional(cost_text))
+        else {
             error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
             return;
         };
@@ -530,6 +540,7 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         let to_manual = was_auto && matches!(price_mode, Some(PriceMode::Manual));
         let price = price.filter(|_| price_changed || price_as_of.is_some() || to_manual);
         let cost_basis = cost_basis.filter(|_| cost_changed);
+        let quantity = quantity.filter(|_| quantity_changed);
         let req = UpdateHolding {
             price,
             quantity,

@@ -8,9 +8,11 @@ pub mod config;
 pub mod db;
 pub mod demo;
 pub mod error;
+pub mod history;
 pub mod investments;
 pub mod market;
 pub mod portfolios;
+pub mod transactions;
 pub mod util;
 
 pub use config::Config;

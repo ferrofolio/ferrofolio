@@ -362,6 +362,7 @@ pub async fn update_holding(
         .transpose()?;
     let quantity = non_negative("quantity", req.quantity)?;
     let cost = non_negative("cost_basis", req.cost_basis)?;
+    let ledger_fields = quantity.is_some() || cost.is_some();
     let price = non_negative("price", req.price)?;
     let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
     // Crypto and securities are looked up differently (BTC vs. BTC-EUR), so
@@ -380,7 +381,7 @@ pub async fn update_holding(
         }
         _ => None,
     };
-    sqlx::query(
+    let updated = sqlx::query(
         "UPDATE holdings SET
             instrument_id = COALESCE(?, instrument_id),
             name = COALESCE(?, name),
@@ -390,7 +391,10 @@ pub async fn update_holding(
             price = COALESCE(?, price),
             price_as_of = COALESCE(?, price_as_of),
             price_mode = COALESCE(?, price_mode)
-         WHERE id = ?",
+         WHERE id = ?
+           -- Checked in the same statement, so a transaction recorded
+           -- meanwhile cannot be overwritten.
+           AND (? = 0 OR NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id))",
     )
     .bind(rebound.map(|i| i.to_string()))
     .bind(name)
@@ -401,8 +405,21 @@ pub async fn update_holding(
     .bind(as_of.map(|d| d.format("%Y-%m-%d").to_string()))
     .bind(req.price_mode.map(|m| to_db(&m)))
     .bind(holding_id.to_string())
+    .bind(ledger_fields)
     .execute(&state.db)
     .await?;
+    if updated.rows_affected() == 0 {
+        // Either the position is gone, or its ledger blocked the fields.
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM holdings WHERE id = ?)")
+            .bind(holding_id.to_string())
+            .fetch_one(&state.db)
+            .await?;
+        return Err(if exists {
+            AppError::invalid("quantity and cost basis follow from the transactions of this position")
+        } else {
+            AppError::NotFound("holding")
+        });
+    }
     if let Some(i) = rebound
         && req.price_mode.unwrap_or(current.price_mode) == PriceMode::Auto
     {

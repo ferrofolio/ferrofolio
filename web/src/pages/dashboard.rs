@@ -1,32 +1,37 @@
-//! Overview of one portfolio: totals, depot, savings plans, cash and reserves.
+//! Start page of one portfolio: only the totals, the allocation, the largest
+//! positions and the reserves at a glance. Everything else lives on the Depot
+//! and Konten pages, which the cards here link to.
 
 use ferrofolio_types::portfolio::{
-    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, Holding, Portfolio, RecordBalance,
-    Reserve, SavingsPlan, Summary,
+    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, History, Holding, Portfolio,
+    RecordBalance, Reserve, SavingsPlan, Summary,
 };
-use ferrofolio_types::{AccountKind, Allocation, Money, PortfolioRole, ReserveKind};
+use ferrofolio_types::{AccountKind, Allocation, Money, ReserveKind};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
-use super::investments::{AllocationCard, Holdings, SavingsPlans, percent, signed};
-use super::shell::role_badge;
+use super::chart::{Point, Range};
+use super::depot::error_view;
+use super::detail::{ValueCard, percent_headline, return_series, segmented};
+use super::investments::{AllocationCard, asset_class_label, percent, signed};
+use super::shell::{Nav, Page, role_badge};
+use crate::api;
 use crate::format::{money, parse_amount, totals};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Progress, Select,
 };
-use crate::{Session, api};
 
 #[derive(Clone)]
-struct Data {
-    summary: Summary,
-    accounts: Vec<Account>,
-    reserves: Vec<Reserve>,
-    holdings: Vec<Holding>,
-    plans: Vec<SavingsPlan>,
+pub struct Data {
+    pub summary: Summary,
+    pub accounts: Vec<Account>,
+    pub reserves: Vec<Reserve>,
+    pub holdings: Vec<Holding>,
+    pub plans: Vec<SavingsPlan>,
 }
 
 pub fn account_kind_label(kind: AccountKind) -> &'static str {
@@ -81,7 +86,7 @@ pub fn from_key<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(s.to_owned())).ok()
 }
 
-async fn load(pid: Uuid) -> Result<Data, api::Error> {
+pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
     let summary = api::get(&format!("{base}/summary")).await?;
     let accounts = api::get(&format!("{base}/accounts")).await?;
@@ -100,14 +105,10 @@ async fn load(pid: Uuid) -> Result<Data, api::Error> {
 #[component]
 pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
-    let can_edit = portfolio.role >= PortfolioRole::Editor;
-    let version = RwSignal::new(0u32);
-    let data = LocalResource::new(move || {
-        version.track();
-        load(pid)
+    let data = LocalResource::new(move || load(pid));
+    let history = LocalResource::new(move || async move {
+        api::get::<History>(&format!("/api/v1/portfolios/{pid}/history")).await
     });
-    let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
-    let base_currency = portfolio.base_currency;
 
     view! {
         <div class="flex flex-wrap items-end justify-between gap-2">
@@ -121,39 +122,19 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
         </div>
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
-            Some(Err(e)) => {
-                if e.is_unauthorized() {
-                    Session::get().signed_out();
-                }
-                view! { <ErrorAlert message=Signal::derive(move || Some(e.message.clone())) /> }.into_any()
-            }
+            Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
                 <Kpis summary=d.summary.clone() plans=d.plans.clone() />
+                <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
-                    <div class="grid content-start gap-6 lg:col-span-2">
+                    // Both columns stretch to the taller one; the last card in
+                    // each takes the leftover height so no gap remains.
+                    <div class="flex flex-col gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
+                        <ReservesGlance summary=d.summary.clone() />
                     </div>
-                    <div class="grid content-start gap-6 lg:col-span-3">
-                        <SavingsPlans pid plans=d.plans.clone() holdings=d.holdings.clone() accounts=d.accounts.clone() can_edit reload />
-                    </div>
-                </div>
-                <Holdings pid holdings=d.holdings.clone() accounts=d.accounts.clone() can_edit reload />
-                <div class="pt-2">
-                    <h2 class="text-lg font-semibold tracking-tight">"Konten, Cash und Rücklagen"</h2>
-                    <p class="text-muted-foreground text-sm">"Girokonto, Tagesgeld, Festgeld und Depots mit ihrem Stand."</p>
-                </div>
-                <div class="grid gap-6 lg:grid-cols-5">
-                    <div class="grid content-start gap-6 lg:col-span-3">
-                        <Accounts pid accounts=d.accounts.clone() reserves=d.reserves.clone() can_edit reload />
-                        <Show when=move || can_edit>
-                            <AddAccount pid reload />
-                        </Show>
-                    </div>
-                    <div class="grid content-start gap-6 lg:col-span-2">
-                        <Reserves summary=d.summary.clone() />
-                        <Show when=move || can_edit>
-                            <AddReserve pid base_currency reload />
-                        </Show>
+                    <div class="flex flex-col gap-6 lg:col-span-3">
+                        <TopHoldings holdings=d.holdings.clone() />
                     </div>
                 </div>
             }.into_any(),
@@ -161,17 +142,113 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum NetWorthView {
+    Sum,
+    Return,
+}
+
+/// Net worth over time, or the return of the positions in percent.
+#[component]
+fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Error>>) -> impl IntoView {
+    let view_mode = RwSignal::new(NetWorthView::Sum);
+    let range = RwSignal::new(Range::Year);
+    move || {
+        let h = match history.get()? {
+            Ok(h) => h,
+            // The other cards stay; this one says what went wrong.
+            Err(e) => return Some(error_view(e)),
+        };
+        let mode = view_mode.get();
+        let toggle = segmented(
+            view_mode,
+            vec![
+                (NetWorthView::Sum, "Vermögen"),
+                (NetWorthView::Return, "Rendite %"),
+            ],
+        );
+        Some(match mode {
+            NetWorthView::Sum => {
+                let points: Vec<Point> = h
+                    .points
+                    .iter()
+                    .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
+                    .collect();
+                let unit = money(&Money::new(Decimal::ZERO, h.currency))
+                    .trim_start_matches("0,00 ")
+                    .to_owned();
+                view! {
+                    <ValueCard
+                        title="Vermögensverlauf"
+                        headline=headline.clone()
+                        series=Signal::derive(move || points.clone())
+                        unit
+                        note="Alle Konten und Depots zusammen. Grün liegt über, rot unter dem eingesetzten Geld (Cash plus Einstand der Positionen).".to_owned()
+                        change_label=" Gewinn im Zeitraum (ohne Einzahlungen)"
+                        gain_change=true
+                        toggle
+                        range
+                    />
+                }
+                .into_any()
+            }
+            NetWorthView::Return => {
+                // Unrealized gain (value minus cash and cost) over the
+                // purchase cost of the positions.
+                let base: Vec<Point> = h
+                    .points
+                    .iter()
+                    .filter_map(|p| {
+                        let cost = p.cost?;
+                        Some((p.day, cost + p.value - p.invested.unwrap_or(p.value), cost))
+                    })
+                    .collect();
+                let points = return_series(&base);
+                let current = percent_headline(&base);
+                view! {
+                    <ValueCard
+                        title="Rendite der Positionen"
+                        headline=current
+                        series=Signal::derive(move || points.clone())
+                        unit="%"
+                        note="Kursgewinn aller Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                        change_label=" Prozentpunkte im Zeitraum"
+                        gain_change=true
+                        toggle
+                        range
+                    />
+                }
+                .into_any()
+            }
+        })
+    }
+}
+
 #[component]
 fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
-    let tile = |label: &'static str, value: String, hint: AnyView| {
-        view! {
-            <Card class="gap-2">
+    let nav = Nav::get();
+    let tile = move |label: &'static str, value: String, hint: AnyView, target: Option<Page>| {
+        let card = view! {
+            <Card class="h-full gap-2">
                 <CardHeader>
                     <CardDescription>{label}</CardDescription>
-                    <CardTitle class="text-2xl tabular-nums">{value}</CardTitle>
+                    <CardTitle class="text-lg tabular-nums sm:text-2xl">{value}</CardTitle>
                 </CardHeader>
                 <CardContent class="text-muted-foreground text-xs">{hint}</CardContent>
             </Card>
+        };
+        match target {
+            Some(page) => view! {
+                <button
+                    type="button"
+                    class="focus-visible:ring-ring/50 rounded-xl text-left transition-shadow outline-none hover:shadow-md focus-visible:ring-[3px]"
+                    title=format!("{} öffnen", page.label())
+                    on:click=move |_| nav.go(page)
+                >
+                    {card}
+                </button>
+            }.into_any(),
+            None => card.into_any(),
         }
     };
     let gain = summary.gain.first().copied();
@@ -188,10 +265,17 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
         None => "Noch keine Kurse eingetragen".into_any(),
     };
     let active = plans.iter().filter(|p| p.active).count();
+    let next = plans
+        .iter()
+        .filter(|p| p.active)
+        .filter_map(|p| p.next_execution)
+        .min()
+        .map(|d| format!(", nächste am {}", d.format("%d.%m.")))
+        .unwrap_or_default();
     let plans_hint = match active {
         0 => "Kein aktiver Sparplan".to_owned(),
-        1 => "1 aktiver Sparplan".to_owned(),
-        n => format!("{n} aktive Sparpläne"),
+        1 => format!("1 aktiver Sparplan{next}"),
+        n => format!("{n} aktive Sparpläne{next}"),
     };
     let unallocated = summary
         .unallocated_cash
@@ -205,17 +289,128 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
         format!("{} ohne Rücklage", totals(&unallocated))
     };
     view! {
-        <div class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-            {tile("Gesamtvermögen", totals(&summary.net_worth), "Depots und Konten zusammen".into_any())}
-            {tile("Depotwert", totals(&summary.investments), gain_hint)}
-            {tile("Sparrate pro Monat", totals(&summary.savings_per_month), plans_hint.into_any())}
-            {tile("Cash", totals(&summary.cash), cash_hint.into_any())}
+        <div class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
+            {tile("Gesamtvermögen", totals(&summary.net_worth), "Depots und Konten zusammen".into_any(), None)}
+            {tile("Depotwert", totals(&summary.investments), gain_hint, Some(Page::Holdings))}
+            {tile("Sparrate pro Monat", totals(&summary.savings_per_month), plans_hint.into_any(), Some(Page::Plans))}
+            {tile("Cash", totals(&summary.cash), cash_hint.into_any(), Some(Page::Accounts))}
         </div>
     }
 }
 
+/// How many positions the start page lists.
+const TOP_HOLDINGS: usize = 5;
+
+/// The largest positions by value, read-only, with a link to all of them.
 #[component]
-fn Reserves(summary: Summary) -> impl IntoView {
+fn TopHoldings(holdings: Vec<Holding>) -> impl IntoView {
+    let nav = Nav::get();
+    let count = holdings.len();
+    let mut top = holdings;
+    top.sort_by(|a, b| {
+        let v = |h: &Holding| h.value.map(|m| m.amount).unwrap_or_default();
+        v(b).cmp(&v(a))
+    });
+    top.truncate(TOP_HOLDINGS);
+    let link_label = match count {
+        0 => "Position hinzufügen".to_owned(),
+        1 => "Zur Position".to_owned(),
+        n => format!("Alle {n} Positionen"),
+    };
+    view! {
+        <Card class="flex-1">
+            <CardHeader>
+                <div class="flex items-start justify-between gap-3">
+                    <div class="grid gap-1.5">
+                        <CardTitle>"Größte Positionen"</CardTitle>
+                        <CardDescription>"Nach aktuellem Wert"</CardDescription>
+                    </div>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| nav.go(Page::Holdings))>
+                        {format!("{link_label} →")}
+                    </Button>
+                </div>
+            </CardHeader>
+            <CardContent class="flex flex-1 flex-col justify-around gap-1">
+                <Show when=move || count == 0>
+                    <p class="text-muted-foreground text-sm">"Noch keine Positionen."</p>
+                </Show>
+                {top.into_iter().map(|h| {
+                    let id = h.id;
+                    let value = h.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+                    let gain = h.gain.map(|g| {
+                        let (text, class) = signed(&g);
+                        let pct = h
+                            .cost_basis
+                            .and_then(|c| percent(g.amount, c.amount))
+                            .unwrap_or(text);
+                        view! { <span class=format!("text-xs font-medium {class}")>{pct}</span> }
+                    });
+                    view! {
+                        <button
+                            type="button"
+                            class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left"
+                            on:click=move |_| nav.go(Page::Holding(id))
+                        >
+                            <div class="min-w-0">
+                                <div class="truncate font-medium">{h.name.clone()}</div>
+                                <div class="text-muted-foreground truncate text-xs">{asset_class_label(h.asset_class)}</div>
+                            </div>
+                            <div class="shrink-0 text-right">
+                                <div class="tabular-nums font-medium">{value}</div>
+                                {gain}
+                            </div>
+                        </button>
+                    }
+                }).collect_view()}
+            </CardContent>
+        </Card>
+    }
+}
+
+/// Reserves in one line each, with a link to the Konten page.
+#[component]
+fn ReservesGlance(summary: Summary) -> impl IntoView {
+    let nav = Nav::get();
+    let empty = summary.reserves.is_empty();
+    view! {
+        <Card class="flex-1">
+            <CardHeader>
+                <div class="flex items-start justify-between gap-3">
+                    <div class="grid gap-1.5">
+                        <CardTitle>"Rücklagen"</CardTitle>
+                        <CardDescription>"Wofür dein Cash gedacht ist"</CardDescription>
+                    </div>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| nav.go(Page::Reserves))>
+                        "Details →"
+                    </Button>
+                </div>
+            </CardHeader>
+            <CardContent class="flex flex-1 flex-col justify-around gap-3">
+                <Show when=move || empty>
+                    <p class="text-muted-foreground text-sm">"Noch keine Rücklagen."</p>
+                </Show>
+                {summary.reserves.into_iter().map(|r| {
+                    let progress = r.reserve.target.and_then(|t| {
+                        let have = r.total.iter().find(|m| m.currency == t.currency).map_or(Decimal::ZERO, |m| m.amount);
+                        (t.amount > Decimal::ZERO).then(|| (have / t.amount * Decimal::ONE_HUNDRED).to_f64().unwrap_or(0.0))
+                    });
+                    view! {
+                        <div class="grid gap-1.5">
+                            <div class="flex items-baseline justify-between gap-2 text-sm">
+                                <span class="truncate">{r.reserve.name.clone()}</span>
+                                <span class="tabular-nums font-medium">{totals(&r.total)}</span>
+                            </div>
+                            {progress.map(|p| view! { <Progress value=p /> })}
+                        </div>
+                    }
+                }).collect_view()}
+            </CardContent>
+        </Card>
+    }
+}
+
+#[component]
+pub fn Reserves(summary: Summary) -> impl IntoView {
     let empty = summary.reserves.is_empty();
     view! {
         <Card>
@@ -258,7 +453,7 @@ fn Reserves(summary: Summary) -> impl IntoView {
 }
 
 #[component]
-fn Accounts(
+pub fn Accounts(
     pid: Uuid,
     accounts: Vec<Account>,
     reserves: Vec<Reserve>,
@@ -309,6 +504,8 @@ fn AccountRow(
     .collect::<Vec<_>>()
     .join(" · ");
     let archived = account.archived;
+    let nav = Nav::get();
+    let account_id = account.id;
     let toggle = move |p: Panel| open.update(|o| *o = if *o == Some(p) { None } else { Some(p) });
     let account_for_panel = account.clone();
 
@@ -317,7 +514,13 @@ fn AccountRow(
             <div class="flex items-center justify-between gap-3">
                 <div class="min-w-0">
                     <div class="flex items-center gap-2 font-medium">
-                        <span class="truncate">{account.name.clone()}</span>
+                        <button
+                            type="button"
+                            class="truncate text-left underline-offset-4 hover:underline"
+                            on:click=move |_| nav.go(Page::Account(account_id))
+                        >
+                            {account.name.clone()}
+                        </button>
                         <Show when=move || archived>
                             <Badge variant=BadgeVariant::Outline>"archiviert"</Badge>
                         </Show>
@@ -338,10 +541,10 @@ fn AccountRow(
             </div>
             {move || match open.get() {
                 Some(Panel::Balance) => view! {
-                    <BalanceForm pid account=account_for_panel.clone() done=Callback::new(move |_| { open.set(None); reload.run(()); }) />
+                    <BalanceForm pid account=account_for_panel.clone() done=Callback::new(move |_| { open.set(None); let _ = reload.try_run(()); }) />
                 }.into_any(),
                 Some(Panel::Allocation) => view! {
-                    <AllocationForm pid account=account_for_panel.clone() reserves=reserves.clone() done=Callback::new(move |_| { open.set(None); reload.run(()); }) />
+                    <AllocationForm pid account=account_for_panel.clone() reserves=reserves.clone() done=Callback::new(move |_| { open.set(None); let _ = reload.try_run(()); }) />
                 }.into_any(),
                 None => ().into_any(),
             }}
@@ -356,7 +559,7 @@ enum Panel {
 }
 
 #[component]
-fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView {
+pub fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView {
     let amount = RwSignal::new(String::new());
     let date = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -375,7 +578,9 @@ fn BalanceForm(pid: Uuid, account: Account, done: Callback<()>) -> impl IntoView
             )
             .await;
             match res {
-                Ok(_) => done.run(()),
+                Ok(_) => {
+                    let _ = done.try_run(());
+                }
                 Err(e) => error.set(Some(e.message)),
             }
         });
@@ -495,7 +700,9 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
             )
             .await
             {
-                Ok(_) => done.run(()),
+                Ok(_) => {
+                    let _ = done.try_run(());
+                }
                 Err(e) => error.set(Some(e.message)),
             }
         });
@@ -541,7 +748,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
 }
 
 #[component]
-fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
+pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let kind = RwSignal::new("checking".to_owned());
     let institution = RwSignal::new(String::new());
@@ -570,7 +777,7 @@ fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
                     institution.set(String::new());
                     iban.set(String::new());
                     error.set(None);
-                    reload.run(());
+                    let _ = reload.try_run(());
                 }
                 Err(e) => error.set(Some(e.message)),
             }
@@ -596,7 +803,11 @@ fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
 }
 
 #[component]
-fn AddReserve(pid: Uuid, base_currency: ferrofolio_types::Currency, reload: Callback<()>) -> impl IntoView {
+pub fn AddReserve(
+    pid: Uuid,
+    base_currency: ferrofolio_types::Currency,
+    reload: Callback<()>,
+) -> impl IntoView {
     let name = RwSignal::new(String::new());
     let kind = RwSignal::new("instant_access".to_owned());
     let target = RwSignal::new(String::new());
@@ -635,7 +846,7 @@ fn AddReserve(pid: Uuid, base_currency: ferrofolio_types::Currency, reload: Call
                     name.set(String::new());
                     target.set(String::new());
                     error.set(None);
-                    reload.run(());
+                    let _ = reload.try_run(());
                 }
                 Err(e) => error.set(Some(e.message)),
             }
