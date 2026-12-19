@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 
 /// A user's role on one portfolio. Every portfolio has exactly one owner.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PortfolioRole {
     Viewer,

@@ -5,6 +5,7 @@ use crate::AccountKind;
 
 /// The purpose of a reserve group (Rücklage).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ReserveKind {
     /// Instant-access reserve (Tagesgeldrücklage).
@@ -34,11 +35,14 @@ impl ReserveKind {
 
 /// How much of an account's balance is allocated to one reserve.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(tag = "type", content = "value", rename_all = "snake_case")]
 pub enum Allocation {
     /// A fixed amount in the account's currency.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     Fixed(#[serde(with = "rust_decimal::serde::str")] Decimal),
     /// A share of the balance, 0 to 100.
+    #[cfg_attr(feature = "openapi", schema(value_type = String))]
     Percent(#[serde(with = "rust_decimal::serde::str")] Decimal),
     /// Whatever is left after the fixed and percentage allocations.
     Remainder,
