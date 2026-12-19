@@ -34,6 +34,11 @@ impl TestServer {
             .map(|(k, v)| (format!("FERROFOLIO_{k}"), (*v).to_owned()))
             .collect();
         map.insert("FERROFOLIO_DATA_DIR".into(), dir.to_string_lossy().into_owned());
+        // No market data from the internet in tests; tests/market.rs mocks it.
+        map.entry("FERROFOLIO_QUOTES_PROVIDERS".into())
+            .or_insert_with(|| "off".into());
+        map.entry("FERROFOLIO_FX_RATES".into())
+            .or_insert_with(|| "off".into());
         let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
         TestServer {
@@ -556,6 +561,200 @@ async fn accounts_balances_reserves_and_summary() {
 }
 
 #[tokio::test]
+async fn holdings_savings_plans_and_the_investment_summary() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let code = s.invite(&t).await;
+    let bob = s.user("bob", Some(&code)).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let account = |name: &str, kind: &str| json!({"name": name, "kind": kind});
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            account("Depot", "brokerage"),
+        )
+        .await;
+    let depot_id = depot.body["id"].as_str().unwrap().to_owned();
+    let giro = s
+        .post(&format!("{base}/accounts"), Some(&t), account("Giro", "checking"))
+        .await;
+    let giro_id = giro.body["id"].as_str().unwrap().to_owned();
+    s.post(
+        &format!("{base}/accounts/{giro_id}/balances"),
+        Some(&t),
+        json!({"amount": "2000", "as_of": "2026-12-01"}),
+    )
+    .await;
+
+    let holdings = format!("{base}/accounts/{depot_id}/holdings");
+    let world = s
+        .post(
+            &holdings,
+            Some(&t),
+            json!({"name": "MSCI World", "isin": "ie00b4l5y983", "asset_class": "etf",
+                   "quantity": "100", "cost_basis": "8000", "price": "100", "price_as_of": "2026-12-15"}),
+        )
+        .await;
+    assert_eq!(world.status, 201, "{}", world.body);
+    assert_eq!(world.body["isin"], "IE00B4L5Y983");
+    assert_eq!(world.body["value"]["amount"], "10000");
+    assert_eq!(world.body["gain"]["amount"], "2000");
+    let world_id = world.body["id"].as_str().unwrap().to_owned();
+
+    let bad = s
+        .post(
+            &holdings,
+            Some(&t),
+            json!({"name": "X", "isin": "IE00B4L5Y984", "asset_class": "etf", "quantity": "1"}),
+        )
+        .await;
+    assert_eq!(bad.status, 422, "{}", bad.body);
+    let dup = s
+        .post(
+            &holdings,
+            Some(&t),
+            json!({"name": "Again", "isin": "IE00B4L5Y983", "asset_class": "etf", "quantity": "1"}),
+        )
+        .await;
+    assert_eq!(dup.status, 409, "{}", dup.body);
+    let stock = s
+        .post(
+            &holdings,
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "10", "cost_basis": "1500"}),
+        )
+        .await;
+    assert_eq!(stock.status, 201, "{}", stock.body);
+    assert!(stock.body["value"].is_null());
+    assert_eq!(
+        s.post(
+            &holdings,
+            Some(&bob),
+            json!({"name": "Nope", "asset_class": "stock", "quantity": "1"})
+        )
+        .await
+        .status,
+        404
+    );
+
+    // A new price updates value and gain.
+    let res = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/holdings/{world_id}"),
+            Some(&t),
+            Some(json!({"price": "110"})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["value"]["amount"], "11000");
+    assert_eq!(res.body["gain"]["amount"], "3000");
+
+    let plans = format!("{base}/savings-plans");
+    let plan = s
+        .post(
+            &plans,
+            Some(&t),
+            json!({"account_id": depot_id, "holding_id": world_id, "amount": "300",
+                   "interval": "monthly", "day_of_month": 15}),
+        )
+        .await;
+    assert_eq!(plan.status, 201, "{}", plan.body);
+    assert_eq!(plan.body["name"], "MSCI World");
+    assert_eq!(plan.body["isin"], "IE00B4L5Y983");
+    assert_eq!(plan.body["monthly"]["amount"], "300");
+    assert!(plan.body["next_execution"].is_string());
+    let quarterly = s
+        .post(
+            &plans,
+            Some(&t),
+            json!({"account_id": depot_id, "name": "Apple", "amount": "150", "interval": "quarterly"}),
+        )
+        .await;
+    assert_eq!(quarterly.status, 201, "{}", quarterly.body);
+    assert_eq!(quarterly.body["monthly"]["amount"], "50");
+    let bad_day = s
+        .post(
+            &plans,
+            Some(&t),
+            json!({"account_id": depot_id, "name": "X", "amount": "1", "interval": "monthly", "day_of_month": 31}),
+        )
+        .await;
+    assert_eq!(bad_day.status, 422, "{}", bad_day.body);
+    let q_id = quarterly.body["id"].as_str().unwrap().to_owned();
+    let paused = s
+        .send(
+            Method::PATCH,
+            &format!("{plans}/{q_id}"),
+            Some(&t),
+            Some(json!({"active": false})),
+        )
+        .await;
+    assert_eq!(paused.status, 200, "{}", paused.body);
+    assert!(paused.body["next_execution"].is_null());
+
+    let summary = s.get(&format!("{base}/summary"), &t).await.body;
+    // Depot 11000 (ETF) + 1500 (stock at cost) + 2000 cash.
+    assert_eq!(summary["net_worth"][0]["amount"], "14500");
+    assert_eq!(summary["investments"][0]["amount"], "12500");
+    assert_eq!(summary["invested"][0]["amount"], "8000");
+    assert_eq!(summary["gain"][0]["amount"], "3000");
+    assert_eq!(summary["savings_per_month"][0]["amount"], "300");
+    assert_eq!(summary["cash"][0]["amount"], "2000");
+    let groups: Vec<&str> = summary["allocation"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["group"].as_str().unwrap())
+        .collect();
+    assert_eq!(groups, ["etf", "cash", "stock"]);
+    let accounts = s.get(&format!("{base}/accounts"), &t).await.body;
+    let depot = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == depot_id)
+        .unwrap();
+    assert_eq!(depot["value"]["amount"], "12500");
+
+    // Deleting a position keeps its plan but unlinks it.
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{base}/holdings/{world_id}"),
+            Some(&t),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    let list = s.get(&plans, &t).await.body;
+    let plan = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "MSCI World")
+        .unwrap();
+    assert!(plan["holding_id"].is_null());
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t)
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn openapi_lists_every_route_and_the_session_scheme() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
@@ -566,6 +765,8 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         "/api/v1/portfolios/{id}/members",
         "/api/v1/portfolios/{id}/accounts/{account_id}/allocations",
         "/api/v1/portfolios/{id}/summary",
+        "/api/v1/portfolios/{id}/accounts/{account_id}/holdings",
+        "/api/v1/portfolios/{id}/savings-plans/{plan_id}",
         "/api/v1/admin/invitations",
     ] {
         assert!(doc["paths"][path].is_object(), "missing {path}");

@@ -4,6 +4,7 @@ members = [
     "crates/ferrofolio-core",
     "crates/ferrofolio-types",
     "crates/ferrofolio-plugin-sdk",
+    "crates/ferrofolio-quotes",
     "crates/ferrofolio-server",
     "web",
 ]
@@ -12,6 +13,7 @@ default-members = [
     "crates/ferrofolio-core",
     "crates/ferrofolio-types",
     "crates/ferrofolio-plugin-sdk",
+    "crates/ferrofolio-quotes",
     "crates/ferrofolio-server",
 ]
 
@@ -27,6 +29,7 @@ homepage = "https://github.com/ferrofolio/ferrofolio"
 ferrofolio-core = { path = "crates/ferrofolio-core" }
 ferrofolio-types = { path = "crates/ferrofolio-types" }
 ferrofolio-plugin-sdk = { path = "crates/ferrofolio-plugin-sdk" }
+ferrofolio-quotes = { path = "crates/ferrofolio-quotes" }
 
 anyhow = "1"
 argon2 = "0.6"
