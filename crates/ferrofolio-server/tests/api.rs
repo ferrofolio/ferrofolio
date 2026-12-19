@@ -11,6 +11,7 @@ use ferrofolio_server::{Config, app, db};
 
 struct TestServer {
     app: Router,
+    pool: sqlx::SqlitePool,
     dir: std::path::PathBuf,
 }
 
@@ -42,7 +43,8 @@ impl TestServer {
         let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
         TestServer {
-            app: app::router(config, pool).unwrap(),
+            app: app::router(config, pool.clone()).unwrap(),
+            pool,
             dir,
         }
     }
@@ -951,4 +953,75 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
     assert!(res.set_cookie.is_none());
     assert_eq!(s.get("/api/v1/auth/me", &other_token).await.status, 200);
     assert!(doc["components"]["schemas"]["Allocation"].is_object());
+}
+
+#[tokio::test]
+async fn a_newer_manual_price_ends_the_quote_history() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "10", "cost_basis": "1000",
+                   "price": "150", "price_as_of": "2026-12-15", "price_mode": "auto"}),
+        )
+        .await;
+    assert_eq!(holding.status, 201, "{}", holding.body);
+    let hid = holding.body["id"].as_str().unwrap().to_owned();
+    // Older cached quotes for the instrument.
+    sqlx::query("INSERT INTO instruments (id, key, isin) VALUES ('i1', 'US0378331005', 'US0378331005')")
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    for (day, close) in [("2026-12-10", "100"), ("2026-12-11", "110")] {
+        sqlx::query(
+            "INSERT INTO quotes (instrument_id, day, source, close, currency, time)
+             VALUES ('i1', ?, 'test', ?, 'EUR', ?)",
+        )
+        .bind(day)
+        .bind(close)
+        .bind(format!("{day}T17:30:00Z"))
+        .execute(&s.pool)
+        .await
+        .unwrap();
+    }
+    sqlx::query("UPDATE holdings SET instrument_id = 'i1' WHERE id = ?")
+        .bind(&hid)
+        .execute(&s.pool)
+        .await
+        .unwrap();
+
+    let h = s.get(&format!("{base}/holdings/{hid}/history"), &t).await;
+    assert_eq!(h.status, 200, "{}", h.body);
+    assert_eq!(h.body["source"], "quotes");
+    let points = h.body["points"].as_array().unwrap();
+    assert_eq!(points.len(), 3, "{}", h.body);
+    assert_eq!(points[2]["day"], "2026-12-15");
+    assert_eq!(points[2]["value"], "150");
+
+    let a = s.get(&format!("{base}/accounts/{depot}/history"), &t).await;
+    assert_eq!(a.status, 200, "{}", a.body);
+    let last = a.body["points"].as_array().unwrap().last().unwrap().clone();
+    assert_eq!(last["day"], "2026-12-15", "{last}");
+    assert_eq!(last["value"], "1500", "{last}");
 }

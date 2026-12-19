@@ -164,6 +164,20 @@ pub async fn holding_history(
         None => Vec::new(),
     };
     if !points.is_empty() {
+        let mut points = points;
+        // A manual price newer than the cached quotes is the current price,
+        // as in the holding itself.
+        if holding.price_source.as_deref() == Some("manual")
+            && let (Some(p), Some(day)) = (holding.price, holding.price_as_of)
+            && points.last().is_some_and(|l| l.day < day)
+        {
+            points.push(HistoryPoint {
+                day,
+                value: p.amount,
+                invested: None,
+                cost: None,
+            });
+        }
         return Ok(Json(History {
             currency,
             source: HistorySource::Quotes,
@@ -400,6 +414,26 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
         let ledger = crate::transactions::load(db, id, currency).await?;
         let auto = from_db::<ferrofolio_types::portfolio::PriceMode>(&mode)?
             == ferrofolio_types::portfolio::PriceMode::Auto;
+        let fallback = manual.as_deref().map(dec).transpose()?;
+        let fallback_day = as_of
+            .as_deref()
+            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+        let mut points = match instrument.as_deref().filter(|_| auto) {
+            Some(i) => price_series(db, &rates, i, currency).await?,
+            None => Vec::new(),
+        };
+        // A manual price newer than the last quote takes over from its day,
+        // as in the current valuation.
+        if let (Some(p), Some(day)) = (fallback, fallback_day)
+            && points.last().is_some_and(|l| l.day < day)
+        {
+            points.push(HistoryPoint {
+                day,
+                value: p,
+                invested: None,
+                cost: None,
+            });
+        }
         series.push(Series {
             quantity: dec(&quantity)?,
             cost: cost.as_deref().map(dec).transpose()?.unwrap_or_default(),
@@ -407,14 +441,9 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
             costs: cost_steps(&ledger),
             // A manually priced position ignores cached quotes, like the
             // current valuation does.
-            points: match instrument.as_deref().filter(|_| auto) {
-                Some(i) => price_series(db, &rates, i, currency).await?,
-                None => Vec::new(),
-            },
-            fallback: manual.as_deref().map(dec).transpose()?,
-            fallback_day: as_of
-                .as_deref()
-                .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+            points,
+            fallback,
+            fallback_day,
         });
     }
     let days: std::collections::BTreeSet<NaiveDate> = series
