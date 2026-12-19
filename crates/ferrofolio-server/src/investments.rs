@@ -130,13 +130,13 @@ pub async fn load_holdings(
     .await?;
     let instruments: Vec<String> = rows.iter().filter_map(|r| r.12.clone()).collect();
     let quotes = crate::market::latest_quotes(db, &instruments).await?;
-    let base = crate::portfolios::base_currency(db, portfolio_id).await?;
-    let foreign = rows.iter().any(|r| r.11 != base.as_str());
-    let rates = if quotes.is_empty() && !foreign {
+    // Rates convert quotes and give every value in the base currency.
+    let rates = if rows.is_empty() {
         Default::default()
     } else {
         crate::market::latest_rates(db).await?
     };
+    let base = crate::portfolios::base_currency(db, portfolio_id).await?;
     let today = today();
     rows.into_iter()
         .map(|r| {
