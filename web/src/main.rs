@@ -11,7 +11,7 @@ use ferrofolio_types::auth::User;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use ui::{Button, ButtonSize, ButtonVariant, Card, CardDescription, CardHeader, CardTitle};
+use ui::{Card, CardDescription, CardHeader, CardTitle};
 
 fn main() {
     console_error_panic_hook::set_once();
@@ -119,20 +119,120 @@ fn Centered(#[prop(into)] title: String, #[prop(optional, into)] detail: String)
     }
 }
 
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    /// Defined in index.html; also runs when the device scheme changes.
+    #[wasm_bindgen(js_name = ferrofolioApplyColorScheme)]
+    fn apply_color_scheme();
+}
+
+/// The user's colour scheme choice. `Auto` follows the device setting.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ColorScheme {
+    Auto,
+    Light,
+    Dark,
+}
+
+impl ColorScheme {
+    const KEY: &str = "colorScheme";
+
+    fn stored() -> Self {
+        let value = window()
+            .local_storage()
+            .ok()
+            .flatten()
+            .and_then(|s| s.get_item(Self::KEY).ok().flatten());
+        match value.as_deref() {
+            Some("light") => Self::Light,
+            Some("dark") => Self::Dark,
+            _ => Self::Auto,
+        }
+    }
+
+    fn store(self) {
+        if let Ok(Some(storage)) = window().local_storage() {
+            let _ = match self {
+                Self::Auto => storage.remove_item(Self::KEY),
+                Self::Light => storage.set_item(Self::KEY, "light"),
+                Self::Dark => storage.set_item(Self::KEY, "dark"),
+            };
+        }
+        apply_color_scheme();
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Auto => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::Auto,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Auto => "Farbschema: automatisch",
+            Self::Light => "Farbschema: hell",
+            Self::Dark => "Farbschema: dunkel",
+        }
+    }
+
+    /// Icon paths (Lucide, ISC licence): monitor, sun, moon.
+    fn icon(self) -> impl IntoView {
+        match self {
+            Self::Auto => view! {
+                <rect width="20" height="14" x="2" y="3" rx="2" />
+                <line x1="8" x2="16" y1="21" y2="21" />
+                <line x1="12" x2="12" y1="17" y2="21" />
+            }
+            .into_any(),
+            Self::Light => view! {
+                <circle cx="12" cy="12" r="4" />
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41" />
+            }
+            .into_any(),
+            Self::Dark => view! { <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z" /> }.into_any(),
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Self::Auto => "Folgt der Einstellung des Geräts. Klicken für Hell.",
+            Self::Light => "Immer hell. Klicken für Dunkel.",
+            Self::Dark => "Immer dunkel. Klicken, um wieder dem Gerät zu folgen.",
+        }
+    }
+}
+
+/// Icon button that cycles Auto → Hell → Dunkel. Auto is the default.
 #[component]
 pub fn ThemeToggle() -> impl IntoView {
+    let scheme = RwSignal::new(ColorScheme::stored());
     let toggle = move |_| {
-        let Some(root) = document().document_element() else {
-            return;
-        };
-        let dark = root.class_list().toggle("dark").unwrap_or(false);
-        if let Ok(Some(storage)) = window().local_storage() {
-            let _ = storage.set_item("theme", if dark { "dark" } else { "light" });
-        }
+        let next = scheme.get_untracked().next();
+        next.store();
+        scheme.set(next);
     };
     view! {
-        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(toggle)>
-            "Hell/Dunkel"
-        </Button>
+        <button
+            type="button"
+            class="hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50 focus-visible:ring-ring/50 inline-flex size-9 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-[3px]"
+            title=move || format!("{} – {}", scheme.get().label(), scheme.get().hint())
+            aria-label=move || scheme.get().label()
+            on:click=toggle
+        >
+            <svg
+                class="size-4"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                {move || scheme.get().icon()}
+            </svg>
+        </button>
     }
 }
