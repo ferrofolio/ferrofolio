@@ -1265,11 +1265,28 @@ async fn interest_on_a_savings_account() {
         ferrofolio_server::bookings::book_due(&s.db, today).await.unwrap(),
         0
     );
-    // Two months later the two periods that ended since are booked once.
+    // The bank credited the running period already (a few days after its
+    // end): the scheduler leaves that period alone.
+    let month_end = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .unwrap()
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap()
+        .pred_opt()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bookings (id, account_id, kind, day, amount, source) VALUES (?, ?, 'interest', ?, '29.5', 'manual')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&aid)
+    .bind((month_end + Days::new(3)).format("%Y-%m-%d").to_string())
+    .execute(&s.db)
+    .await
+    .unwrap();
+    // Two months later only the other period that ended since is booked.
     let later = today.checked_add_months(chrono::Months::new(2)).unwrap();
     assert_eq!(
         ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
-        2
+        1
     );
     assert_eq!(
         ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
@@ -1278,10 +1295,28 @@ async fn interest_on_a_savings_account() {
     let list = s.get(&format!("{account}/bookings"), &token).await.body;
     assert_eq!(list.as_array().unwrap().len(), 3);
     assert_eq!(list[0]["source"], "calculated");
-    // The balance grew by both credits.
+    // The balance grew by the calculated credit.
     let balances = s.get(&format!("{account}/balances"), &token).await.body;
     let latest: f64 = balances[0]["amount"]["amount"].as_str().unwrap().parse().unwrap();
-    assert!(latest > 12_080.0 && latest < 12_090.0, "{latest}");
+    assert!(latest > 12_025.0 && latest < 12_060.0, "{latest}");
+
+    // A new interval keeps what automatic booking has done.
+    let until = || async {
+        sqlx::query_scalar::<_, String>("SELECT interest_booked_until FROM accounts WHERE id = ?")
+            .bind(&aid)
+            .fetch_one(&s.db)
+            .await
+            .unwrap()
+    };
+    let before = until().await;
+    s.send(
+        Method::PATCH,
+        &account,
+        Some(&token),
+        Some(json!({"interest": {"rate": "3", "interval": "quarterly", "auto_book": true}})),
+    )
+    .await;
+    assert_eq!(until().await, before);
 
     // Removing the interest.
     let res = s

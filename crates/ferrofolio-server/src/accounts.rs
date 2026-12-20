@@ -267,16 +267,17 @@ fn check_interest(terms: InterestTerms) -> ApiResult<InterestTerms> {
 }
 
 /// Up to which day automatic interest booking counts as done. Switching it
-/// on (or changing the interval) starts with the running period: earlier
-/// periods are in the recorded balances already. Otherwise it stays.
+/// on starts with the running period: earlier periods are in the recorded
+/// balances already. While it stays on, the cutoff stays too, also when the
+/// interval changes: the next run books from the day after it.
 fn booked_until(
     terms: Option<InterestTerms>,
-    previous_auto_interval: Option<ferrofolio_core::InterestInterval>,
+    was_auto: bool,
     previous_until: Option<NaiveDate>,
 ) -> Option<String> {
     let terms = terms.filter(|t| t.auto_book)?;
     let until = match previous_until {
-        Some(until) if previous_auto_interval == Some(terms.interval) => until,
+        Some(until) if was_auto => until,
         _ => {
             let today = chrono::Utc::now().date_naive();
             terms.interval.period_start(today).pred_opt()?
@@ -342,7 +343,7 @@ pub async fn create_account(
     .bind(interest.map(|t| t.rate.to_string()))
     .bind(interest.map(|t| to_db(&t.interval)))
     .bind(interest.is_some_and(|t| t.auto_book))
-    .bind(booked_until(interest, None, None))
+    .bind(booked_until(interest, false, None))
     .execute(&state.db)
     .await?;
     Ok((
@@ -428,16 +429,11 @@ pub async fn update_account(
     .await?;
     if let Some(interest) = req.interest {
         let interest = interest.map(check_interest).transpose()?;
-        let (old_interval, old_auto, old_until): (Option<String>, bool, Option<String>) = sqlx::query_as(
-            "SELECT interest_interval, interest_auto, interest_booked_until FROM accounts WHERE id = ?",
-        )
-        .bind(account_id.to_string())
-        .fetch_one(&mut *tx)
-        .await?;
-        let previous = match (old_auto, old_interval) {
-            (true, Some(i)) => Some(from_db(&i)?),
-            _ => None,
-        };
+        let (old_auto, old_until): (bool, Option<String>) =
+            sqlx::query_as("SELECT interest_auto, interest_booked_until FROM accounts WHERE id = ?")
+                .bind(account_id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
         let until = old_until.as_deref().map(date).transpose()?;
         sqlx::query(
             "UPDATE accounts SET interest_rate = ?, interest_interval = ?, interest_auto = ?,
@@ -447,7 +443,7 @@ pub async fn update_account(
         .bind(interest.map(|t| t.rate.to_string()))
         .bind(interest.map(|t| to_db(&t.interval)))
         .bind(interest.is_some_and(|t| t.auto_book))
-        .bind(booked_until(interest, previous, until))
+        .bind(booked_until(interest, old_auto, until))
         .bind(account_id.to_string())
         .execute(&mut *tx)
         .await?;

@@ -68,10 +68,14 @@ pub fn balance_on(balances: &BTreeMap<NaiveDate, Decimal>, day: NaiveDate) -> De
 
 /// Sum of the end-of-day balances from `from` to `to`, both included
 /// (balance-days). Negative balances count as zero: an overdraft earns no
-/// credit interest.
-pub fn balance_days(balances: &BTreeMap<NaiveDate, Decimal>, from: NaiveDate, to: NaiveDate) -> Decimal {
+/// credit interest. `None` when the sum is too large for a decimal.
+pub fn balance_days(
+    balances: &BTreeMap<NaiveDate, Decimal>,
+    from: NaiveDate,
+    to: NaiveDate,
+) -> Option<Decimal> {
     if to < from {
-        return Decimal::ZERO;
+        return Some(Decimal::ZERO);
     }
     let mut total = Decimal::ZERO;
     let mut day = from;
@@ -85,24 +89,26 @@ pub fn balance_days(balances: &BTreeMap<NaiveDate, Decimal>, from: NaiveDate, to
     };
     for (&change, &value) in changes {
         let days = (change - day).num_days();
-        total += current * Decimal::from(days);
+        total = total.checked_add(current.checked_mul(Decimal::from(days))?)?;
         day = change;
         current = value.max(Decimal::ZERO);
     }
-    total += current * Decimal::from((to - day).num_days() + 1);
-    total
+    total.checked_add(current.checked_mul(Decimal::from((to - day).num_days() + 1))?)
 }
 
 /// Interest earned from `from` to `to` (both included) at `rate` percent
-/// a year, actual/365, rounded to cents.
+/// a year, actual/365, rounded to cents. `None` when the amounts are too
+/// large to compute.
 pub fn interest(
     balances: &BTreeMap<NaiveDate, Decimal>,
     rate: Decimal,
     from: NaiveDate,
     to: NaiveDate,
-) -> Decimal {
-    let earned = balance_days(balances, from, to) * rate / Decimal::from(36_500);
-    earned.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+) -> Option<Decimal> {
+    let earned = balance_days(balances, from, to)?
+        .checked_mul(rate)?
+        .checked_div(Decimal::from(36_500))?;
+    Some(earned.round_dp_with_strategy(2, rust_decimal::RoundingStrategy::MidpointAwayFromZero))
 }
 
 /// Effective yield in percent a year: `earned` over the average balance from
@@ -118,12 +124,14 @@ pub fn effective_rate(
     if days < 28 {
         return None;
     }
-    let balance_days = balance_days(balances, from, to);
+    let balance_days = balance_days(balances, from, to)?;
     if balance_days <= Decimal::ZERO {
         return None;
     }
     // earned / (balance_days / days) * (365 / days) * 100
-    let rate = earned.checked_mul(Decimal::from(36_500))? / balance_days;
+    let rate = earned
+        .checked_mul(Decimal::from(36_500))?
+        .checked_div(balance_days)?;
     Some(rate.round_dp(2))
 }
 
@@ -163,14 +171,20 @@ mod tests {
         b.insert(d(2026, 1, 10), dec!(1000));
         b.insert(d(2026, 1, 20), dec!(2000));
         // 1–9: nothing, 10–19: 10 × 1000, 20–31: 12 × 2000.
-        assert_eq!(balance_days(&b, d(2026, 1, 1), d(2026, 1, 31)), dec!(34000));
+        assert_eq!(balance_days(&b, d(2026, 1, 1), d(2026, 1, 31)), Some(dec!(34000)));
         // Starting between snapshots uses the one before.
-        assert_eq!(balance_days(&b, d(2026, 1, 15), d(2026, 1, 15)), dec!(1000));
-        assert_eq!(balance_days(&b, d(2026, 1, 20), d(2026, 1, 21)), dec!(4000));
-        assert_eq!(balance_days(&b, d(2026, 2, 1), d(2026, 1, 1)), Decimal::ZERO);
+        assert_eq!(balance_days(&b, d(2026, 1, 15), d(2026, 1, 15)), Some(dec!(1000)));
+        assert_eq!(balance_days(&b, d(2026, 1, 20), d(2026, 1, 21)), Some(dec!(4000)));
+        assert_eq!(
+            balance_days(&b, d(2026, 2, 1), d(2026, 1, 1)),
+            Some(Decimal::ZERO)
+        );
         // An overdraft counts as zero.
         b.insert(d(2026, 2, 1), dec!(-500));
-        assert_eq!(balance_days(&b, d(2026, 2, 1), d(2026, 2, 10)), Decimal::ZERO);
+        assert_eq!(
+            balance_days(&b, d(2026, 2, 1), d(2026, 2, 10)),
+            Some(Decimal::ZERO)
+        );
     }
 
     #[test]
@@ -178,9 +192,29 @@ mod tests {
         let mut b = BTreeMap::new();
         b.insert(d(2025, 12, 31), dec!(10000));
         // 365 days at 3 % on 10,000.
-        assert_eq!(interest(&b, dec!(3), d(2026, 1, 1), d(2026, 12, 31)), dec!(300));
+        assert_eq!(
+            interest(&b, dec!(3), d(2026, 1, 1), d(2026, 12, 31)),
+            Some(dec!(300))
+        );
         // One month: 31 / 365 × 300.
-        assert_eq!(interest(&b, dec!(3), d(2026, 1, 1), d(2026, 1, 31)), dec!(25.48));
+        assert_eq!(
+            interest(&b, dec!(3), d(2026, 1, 1), d(2026, 1, 31)),
+            Some(dec!(25.48))
+        );
+    }
+
+    #[test]
+    fn huge_balances_do_not_panic() {
+        let mut b = BTreeMap::new();
+        b.insert(d(2026, 1, 1), Decimal::MAX);
+        assert_eq!(balance_days(&b, d(2026, 1, 1), d(2026, 1, 31)), None);
+        assert_eq!(interest(&b, dec!(3), d(2026, 1, 1), d(2026, 1, 31)), None);
+        let mut tiny = BTreeMap::new();
+        tiny.insert(d(2026, 1, 1), Decimal::new(1, 28));
+        assert_eq!(
+            effective_rate(&tiny, Decimal::MAX, d(2026, 1, 1), d(2026, 3, 1)),
+            None
+        );
     }
 
     #[test]
