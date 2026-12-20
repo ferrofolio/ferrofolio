@@ -293,6 +293,21 @@ async fn load_user(db: &sqlx::SqlitePool, state: &AppState, id: Uuid) -> ApiResu
     })
 }
 
+/// Whether `username` is the shared login of a demo server.
+fn is_demo_login(state: &AppState, username: &str) -> bool {
+    state.config.demo && username.eq_ignore_ascii_case(crate::demo::USERNAME)
+}
+
+/// On a demo server, visitors share one account: anything that changes how
+/// it signs in (password, passkeys, single sign-on links) would lock the
+/// others out until the next reset, so it is refused.
+pub(crate) fn deny_in_demo(state: &AppState, message: &str) -> ApiResult<()> {
+    if state.config.demo {
+        return Err(AppError::forbidden(message));
+    }
+    Ok(())
+}
+
 /// Longest username [`validate_username`] accepts.
 const MAX_USERNAME_CHARS: usize = 32;
 
@@ -321,6 +336,12 @@ pub async fn admission(
     via_oidc: bool,
 ) -> ApiResult<Admission> {
     let config = &state.config;
+    // A demo's data is reset by deleting every account and seeding again.
+    // In between the server looks new, which must not let a visitor claim
+    // it; only the seeder (which opens sign-up for itself) creates accounts.
+    if config.demo && config.signup == SignupMode::Closed {
+        return Err(AppError::forbidden("sign-up is closed on this demo"));
+    }
     let (users,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
         .fetch_one(&mut *conn)
         .await?;
@@ -487,7 +508,10 @@ pub async fn login(
         // No account can have such a name; don't hash or track it.
         return Err(AppError::BadCredentials);
     }
-    if state.auth.limiter.is_blocked(username) {
+    // The demo login is public: throttling it would only let one visitor
+    // lock everyone else out.
+    let throttled = !is_demo_login(&state, username);
+    if throttled && state.auth.limiter.is_blocked(username) {
         return Err(AppError::TooManyAttempts);
     }
     if req.password.len() > password::MAX_LENGTH {
@@ -506,7 +530,9 @@ pub async fn login(
         None => (None, None),
     };
     if !password::verify(stored, req.password).await? {
-        state.auth.limiter.failed(username);
+        if throttled {
+            state.auth.limiter.failed(username);
+        }
         return Err(AppError::BadCredentials);
     }
     let (user_id, cred_id, hash) = ids.ok_or(AppError::BadCredentials)?;
@@ -584,9 +610,7 @@ pub async fn change_password(
     user: CurrentUser,
     JsonBody(req): JsonBody<ChangePasswordRequest>,
 ) -> ApiResult<StatusCode> {
-    if state.config.demo {
-        return Err(AppError::forbidden("the demo password cannot be changed"));
-    }
+    deny_in_demo(&state, "the demo password cannot be changed")?;
     password::validate(&req.new_password)?;
     let stored: Option<(String,)> =
         sqlx::query_as("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")

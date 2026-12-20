@@ -1305,3 +1305,119 @@ async fn interest_on_a_savings_account() {
         .await;
     assert_eq!(res.status, 204);
 }
+
+/// On a public demo, one visitor must not be able to lock the shared login
+/// for everyone else, neither by failed logins nor by changing its login
+/// methods.
+#[tokio::test]
+async fn demo_login_cannot_be_locked_by_visitors() {
+    let dir = std::env::temp_dir().join(format!("ferrofolio-it-{}", uuid::Uuid::now_v7()));
+    let dir_str = dir.to_string_lossy().into_owned();
+    let map: std::collections::HashMap<String, String> = [
+        ("FERROFOLIO_DATA_DIR", dir_str.as_str()),
+        ("FERROFOLIO_DEMO", "true"),
+        ("FERROFOLIO_PUBLIC_URL", "https://demo.example.org"),
+        ("FERROFOLIO_QUOTES_PROVIDERS", "off"),
+        ("FERROFOLIO_FX_RATES", "off"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+    let pool = db::connect(&config).await.unwrap();
+    let state = app::state(config, pool.clone()).unwrap();
+    ferrofolio_server::demo::ensure_seeded(&state).await.unwrap();
+    let s = TestServer {
+        app: app::router_with(state.clone()),
+        dir,
+        db: pool,
+    };
+    let login = |password: &'static str| {
+        s.post(
+            "/api/v1/auth/login",
+            None,
+            json!({ "username": ferrofolio_server::demo::USERNAME, "password": password }),
+        )
+    };
+
+    // Many more failures than the limiter allows: the right password still works.
+    for _ in 0..12 {
+        assert_eq!(login("wrong").await.status, 401);
+    }
+    let res = login(ferrofolio_server::demo::PASSWORD).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let t = res.body["token"].as_str().unwrap().to_owned();
+
+    // Login methods stay as they are.
+    let creds = s.get("/api/v1/auth/credentials", &t).await;
+    assert_eq!(creds.status, 200, "{}", creds.body);
+    let password_id = creds.body[0]["id"].as_str().unwrap().to_owned();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("/api/v1/auth/credentials/{password_id}"),
+            Some(&t),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+    let res = s
+        .post("/api/v1/auth/passkeys/register/start", Some(&t), json!({}))
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+    let res = s
+        .post(
+            "/api/v1/auth/password",
+            Some(&t),
+            json!({ "current_password": ferrofolio_server::demo::PASSWORD, "new_password": "another long password" }),
+        )
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+
+    // A login method left over from before (as an older server allowed) is
+    // gone after the reset that every demo start runs.
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(ferrofolio_server::demo::USERNAME)
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
+         VALUES (?, ?, 'oidc', 'https://idp.example.org', 'visitor')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&user_id)
+    .execute(&s.db)
+    .await
+    .unwrap();
+    ferrofolio_server::demo::reset(&state).await.unwrap();
+    let t = login(ferrofolio_server::demo::PASSWORD).await.body["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let creds = s.get("/api/v1/auth/credentials", &t).await;
+    assert_eq!(creds.body.as_array().unwrap().len(), 1, "{}", creds.body);
+
+    // Between deleting and seeding during a reset the server is empty; a
+    // visitor's sign-up then must not become the first (admin) account.
+    for statement in ["DELETE FROM portfolios", "DELETE FROM users"] {
+        sqlx::query(statement).execute(&s.db).await.unwrap();
+    }
+    let res = s.signup("intruder", None).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+
+    // The reset at start leaves a database with other accounts alone.
+    ferrofolio_server::demo::reset_at_start(&state).await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, display_name) VALUES (?, 'alice', 'Alice')")
+        .bind(uuid::Uuid::now_v7().to_string())
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let err = ferrofolio_server::demo::reset_at_start(&state).await.unwrap_err();
+    assert!(err.to_string().contains("other account"), "{err}");
+    let alice: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE username = 'alice'")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(alice, 1);
+}

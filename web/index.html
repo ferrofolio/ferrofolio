@@ -20,17 +20,42 @@
       // scheme, and again whenever the device switches (e.g. at sunset).
       (function () {
         var media = matchMedia("(prefers-color-scheme: dark)");
+        // localStorage throws where storage is blocked (e.g. some private
+        // modes); the device setting then applies, and the app still loads.
+        // A choice made in this page wins over storage, so it holds even
+        // when saving it failed (blocked storage, quota).
+        var picked;
+        function stored() {
+          if (picked !== undefined) return picked === "auto" ? undefined : picked;
+          try {
+            return localStorage.colorScheme;
+          } catch (e) {
+            return undefined;
+          }
+        }
         // Before: the toggle pinned the scheme for good. Start everyone on
         // the device setting once.
-        localStorage.removeItem("theme");
-        window.ferrofolioApplyColorScheme = function () {
-          var choice = localStorage.colorScheme;
-          var dark = choice === "dark" || (choice !== "light" && media.matches);
+        try {
+          localStorage.removeItem("theme");
+        } catch (e) {}
+        // The argument comes from the toggle: "light", "dark" or "auto" (device).
+        window.ferrofolioApplyColorScheme = function (choice) {
+          if (typeof choice === "string") picked = choice;
+          var current = stored();
+          var dark = current === "dark" || (current !== "light" && media.matches);
           document.documentElement.classList.toggle("dark", dark);
           document.documentElement.style.colorScheme = dark ? "dark" : "light";
         };
-        media.addEventListener("change", window.ferrofolioApplyColorScheme);
-        window.ferrofolioApplyColorScheme();
+        function follow() {
+          window.ferrofolioApplyColorScheme();
+        }
+        follow();
+        // Older Safari only knows addListener.
+        if (media.addEventListener) {
+          media.addEventListener("change", follow);
+        } else if (media.addListener) {
+          media.addListener(follow);
+        }
       })();
     </script>
   </head>

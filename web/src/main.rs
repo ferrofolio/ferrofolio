@@ -122,8 +122,9 @@ fn Centered(#[prop(into)] title: String, #[prop(optional, into)] detail: String)
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
     /// Defined in index.html; also runs when the device scheme changes.
+    /// Takes the choice too, so it holds where storage is blocked.
     #[wasm_bindgen(js_name = ferrofolioApplyColorScheme)]
-    fn apply_color_scheme();
+    fn apply_color_scheme(choice: &str);
 }
 
 /// The user's colour scheme choice. `Auto` follows the device setting.
@@ -134,10 +135,19 @@ enum ColorScheme {
     Dark,
 }
 
+thread_local! {
+    /// The choice made on this page, which wins over storage: saving it may
+    /// have failed, and toggles mounted later must show the same choice.
+    static PAGE_CHOICE: std::cell::Cell<Option<ColorScheme>> = const { std::cell::Cell::new(None) };
+}
+
 impl ColorScheme {
     const KEY: &str = "colorScheme";
 
     fn stored() -> Self {
+        if let Some(choice) = PAGE_CHOICE.with(|c| c.get()) {
+            return choice;
+        }
         let value = window()
             .local_storage()
             .ok()
@@ -150,15 +160,23 @@ impl ColorScheme {
         }
     }
 
+    fn value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Light => Some("light"),
+            Self::Dark => Some("dark"),
+        }
+    }
+
     fn store(self) {
+        PAGE_CHOICE.with(|c| c.set(Some(self)));
         if let Ok(Some(storage)) = window().local_storage() {
-            let _ = match self {
-                Self::Auto => storage.remove_item(Self::KEY),
-                Self::Light => storage.set_item(Self::KEY, "light"),
-                Self::Dark => storage.set_item(Self::KEY, "dark"),
+            let _ = match self.value() {
+                None => storage.remove_item(Self::KEY),
+                Some(v) => storage.set_item(Self::KEY, v),
             };
         }
-        apply_color_scheme();
+        apply_color_scheme(self.value().unwrap_or("auto"));
     }
 
     fn next(self) -> Self {
