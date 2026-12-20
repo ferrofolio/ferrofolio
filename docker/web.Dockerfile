@@ -11,6 +11,10 @@ RUN case "${BUILDARCH}" in \
     | tar xz -C /usr/local/bin
 WORKDIR /src
 COPY . .
+# Shown in the web UI's footer and settings; see ferrofolio-types/src/version.rs.
+ARG FERROFOLIO_BUILD_CHANNEL=dev
+ARG FERROFOLIO_BUILD_COMMIT=
+ARG FERROFOLIO_BUILD_DATE=
 RUN rustup target add wasm32-unknown-unknown \
  && cd web && trunk build --release --locked
 

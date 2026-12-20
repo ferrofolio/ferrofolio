@@ -21,12 +21,14 @@ pub struct AppState {
     pub db: SqlitePool,
     pub auth: Arc<AuthState>,
     pub market: Arc<Market>,
+    pub updates: Arc<crate::update::Updates>,
 }
 
 pub fn state(config: Config, db: SqlitePool) -> anyhow::Result<AppState> {
     Ok(AppState {
         auth: Arc::new(AuthState::new(&config)?),
         market: Arc::new(Market::new(&config.quotes)?),
+        updates: Arc::default(),
         config: Arc::new(config),
         db,
     })

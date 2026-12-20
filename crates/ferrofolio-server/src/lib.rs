@@ -13,6 +13,7 @@ pub mod investments;
 pub mod market;
 pub mod portfolios;
 pub mod transactions;
+pub mod update;
 pub mod util;
 
 pub use config::Config;

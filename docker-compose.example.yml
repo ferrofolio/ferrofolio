@@ -60,6 +60,10 @@ services:
       # Foreign-currency prices are converted with ECB reference rates: ecb | off
       FERROFOLIO_FX_RATES: ecb
 
+      # Twice a day, ask GitHub for the latest release so the web UI can point
+      # to updates. The request carries nothing but the version (user agent).
+      FERROFOLIO_UPDATE_CHECK: "true"
+
       # Admin area in the web UI (only with the web service)
       FERROFOLIO_ADMIN_DASHBOARD: "false"
 

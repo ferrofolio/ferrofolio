@@ -29,6 +29,10 @@ if ! command -v trunk >/dev/null 2>&1; then
   export PATH="$HOME/.local/bin:$PATH"
 fi
 
+# Footer and settings show which build this is: the commit on main, the
+# pull request on preview branches.
+eval "$(node "$REPO_ROOT/deploy/cloudflare/build-info.mjs")"
+
 echo "Building the web UI"
 (cd "$REPO_ROOT/web" && trunk build --release --locked)
 

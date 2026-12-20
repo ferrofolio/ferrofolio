@@ -36,6 +36,10 @@ plan's 2 vCPUs, within the 20-minute limit. The demo is then at
 be added in the Worker's settings. Prices in the snapshot are those of the
 last build; "Retry build" on the latest deployment refreshes them.
 
+`build-info.mjs` tells the build which version it is: on `main` the
+footer shows the commit, on other branches the pull request (looked up by
+`WORKERS_CI_BRANCH`), with a "PR 26" badge beside the logo.
+
 The GitHub workflow `.github/workflows/demo.yml` only checks that the demo
 still builds; it does not deploy.
 

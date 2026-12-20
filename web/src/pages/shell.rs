@@ -311,7 +311,10 @@ pub fn Shell() -> impl IntoView {
         })}
         <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
             <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2">
-                <Logo />
+                <span class="flex items-center gap-2">
+                    <Logo />
+                    <super::about::PreviewBadge />
+                </span>
                 <PortfolioSwitcher />
                 <nav class="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
                     {move || Section::ALL.into_iter().map(nav).collect_view()}
@@ -358,6 +361,7 @@ pub fn Shell() -> impl IntoView {
                 }}
             </Show>
         </main>
+        <super::about::Footer />
     }
 }
 

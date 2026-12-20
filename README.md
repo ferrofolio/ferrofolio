@@ -171,6 +171,13 @@ new feature, `fix: …` for a bug fix, `feat!: …` for a breaking change, and
 `docs`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `style` or
 `revert` for everything else. A CI check enforces this.
 
+The web UI's footer shows which build is running: the version for releases,
+the commit for `edge` builds and the pull request for previews, each linked
+to GitHub. Settings, "Über ferrofolio", adds the channel and build date of the
+web UI and the backend. Twice a day the backend asks GitHub's API for the
+latest release (`api.github.com`), and the footer points to it when it is
+newer. `FERROFOLIO_UPDATE_CHECK=false` turns that off.
+
 </details>
 
 <details>

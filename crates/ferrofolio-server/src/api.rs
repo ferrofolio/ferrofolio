@@ -6,6 +6,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use axum::{Json, Router};
+use ferrofolio_types::version::BuildInfo;
 use ferrofolio_types::{ApiError, AuthMethods, DemoInfo, Health, HealthStatus, OidcInfo, SystemInfo};
 use utoipa::openapi::security::{
     ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityRequirement, SecurityScheme,
@@ -208,6 +209,9 @@ pub async fn system(State(state): State<AppState>) -> crate::error::ApiResult<Js
             reset_minutes: c.demo_reset.map(|d| d.as_secs() / 60),
             read_only: false,
         }),
+        build: BuildInfo::current(),
+        update_check: c.update_check,
+        latest_release: state.updates.latest(),
     }))
 }
 

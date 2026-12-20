@@ -49,6 +49,10 @@ pub struct Config {
     /// How often the demo data is reset; `None` keeps it until restart.
     #[serde(with = "duration_secs_opt")]
     pub demo_reset: Option<Duration>,
+
+    /// Look up the latest release on GitHub twice a day.
+    pub update_check: bool,
+    pub update_check_url: String,
 }
 
 /// Market data: which providers, how often, where.
@@ -247,6 +251,10 @@ impl Config {
             quotes: quotes_config(&env)?,
             demo,
             demo_reset,
+            update_check: env.bool("UPDATE_CHECK", true)?,
+            update_check_url: env
+                .string("UPDATE_CHECK_URL")?
+                .unwrap_or_else(|| crate::update::GITHUB_LATEST_RELEASE.into()),
         };
         if config.demo {
             config.enable_demo();
@@ -305,6 +313,7 @@ impl Config {
         self.signup = SignupMode::Closed;
         self.auth_password = true;
         self.admin_dashboard = false;
+        self.update_check = false;
     }
 
     /// Whether `FERROFOLIO_ADMIN_USERS` names this user.
@@ -523,6 +532,13 @@ mod tests {
         );
         assert!(config(&[("QUOTES_PROVIDERS", "bloomberg")]).is_err());
         assert!(config(&[("QUOTES_INTERVAL", "1m")]).is_err());
+    }
+
+    #[test]
+    fn update_check_is_on_except_in_demos() {
+        assert!(config(&[]).unwrap().update_check);
+        assert!(!config(&[("UPDATE_CHECK", "false")]).unwrap().update_check);
+        assert!(!config(&[("DEMO", "true")]).unwrap().update_check);
     }
 
     #[test]
