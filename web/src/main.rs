@@ -135,10 +135,19 @@ enum ColorScheme {
     Dark,
 }
 
+thread_local! {
+    /// The choice made on this page, which wins over storage: saving it may
+    /// have failed, and toggles mounted later must show the same choice.
+    static PAGE_CHOICE: std::cell::Cell<Option<ColorScheme>> = const { std::cell::Cell::new(None) };
+}
+
 impl ColorScheme {
     const KEY: &str = "colorScheme";
 
     fn stored() -> Self {
+        if let Some(choice) = PAGE_CHOICE.with(|c| c.get()) {
+            return choice;
+        }
         let value = window()
             .local_storage()
             .ok()
@@ -160,6 +169,7 @@ impl ColorScheme {
     }
 
     fn store(self) {
+        PAGE_CHOICE.with(|c| c.set(Some(self)));
         if let Ok(Some(storage)) = window().local_storage() {
             let _ = match self.value() {
                 None => storage.remove_item(Self::KEY),

@@ -336,6 +336,12 @@ pub async fn admission(
     via_oidc: bool,
 ) -> ApiResult<Admission> {
     let config = &state.config;
+    // A demo's data is reset by deleting every account and seeding again.
+    // In between the server looks new, which must not let a visitor claim
+    // it; only the seeder (which opens sign-up for itself) creates accounts.
+    if config.demo && config.signup == SignupMode::Closed {
+        return Err(AppError::forbidden("sign-up is closed on this demo"));
+    }
     let (users,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users")
         .fetch_one(&mut *conn)
         .await?;

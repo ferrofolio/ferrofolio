@@ -1246,4 +1246,12 @@ async fn demo_login_cannot_be_locked_by_visitors() {
         .to_owned();
     let creds = s.get("/api/v1/auth/credentials", &t).await;
     assert_eq!(creds.body.as_array().unwrap().len(), 1, "{}", creds.body);
+
+    // Between deleting and seeding during a reset the server is empty; a
+    // visitor's sign-up then must not become the first (admin) account.
+    for statement in ["DELETE FROM portfolios", "DELETE FROM users"] {
+        sqlx::query(statement).execute(&s.db).await.unwrap();
+    }
+    let res = s.signup("intruder", None).await;
+    assert_eq!(res.status, 403, "{}", res.body);
 }
