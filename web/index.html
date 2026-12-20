@@ -12,11 +12,26 @@
     <link data-trunk rel="tailwind-css" href="style/input.css" />
     <!-- Replaced at container start with the configured API URL. -->
     <link data-trunk rel="copy-file" href="config.json" />
+    <meta name="color-scheme" content="light dark" />
     <script>
-      // Apply the stored or system colour scheme before the app loads.
-      if (localStorage.theme === "dark" || (!("theme" in localStorage) && matchMedia("(prefers-color-scheme: dark)").matches)) {
-        document.documentElement.classList.add("dark");
-      }
+      // Colour scheme: follows the device setting unless the user picked one.
+      // localStorage.colorScheme is "light", "dark" or absent (= device).
+      // Runs before the app loads so the page never flashes in the wrong
+      // scheme, and again whenever the device switches (e.g. at sunset).
+      (function () {
+        var media = matchMedia("(prefers-color-scheme: dark)");
+        // Before: the toggle pinned the scheme for good. Start everyone on
+        // the device setting once.
+        localStorage.removeItem("theme");
+        window.ferrofolioApplyColorScheme = function () {
+          var choice = localStorage.colorScheme;
+          var dark = choice === "dark" || (choice !== "light" && media.matches);
+          document.documentElement.classList.toggle("dark", dark);
+          document.documentElement.style.colorScheme = dark ? "dark" : "light";
+        };
+        media.addEventListener("change", window.ferrofolioApplyColorScheme);
+        window.ferrofolioApplyColorScheme();
+      })();
     </script>
   </head>
   <body></body>
