@@ -91,8 +91,10 @@ docker compose exec backend ferrofolio invite --admin --days 3
 
 `FERROFOLIO_DEMO=true` turns a server into a public demo: it seeds a sample
 household for the shared login `demo` / `ferrofolio-demo`, shows that login on
-the login screen, closes sign-up and resets the data every
-`FERROFOLIO_DEMO_RESET` (default `1h`, or `off`).
+the login screen, closes sign-up and resets the data at every start and every
+`FERROFOLIO_DEMO_RESET` (default `1h`, or `off`). A reset deletes all accounts,
+so give a demo its own database; a demo refuses to start on one that holds
+other accounts.
 
 A read-only demo also runs on Cloudflare Workers' free plan, see
 [`deploy/cloudflare`](deploy/cloudflare/README.md).

@@ -1267,11 +1267,28 @@ async fn interest_on_a_savings_account() {
         ferrofolio_server::bookings::book_due(&s.db, today).await.unwrap(),
         0
     );
-    // Two months later the two periods that ended since are booked once.
+    // The bank credited the running period already (a few days after its
+    // end): the scheduler leaves that period alone.
+    let month_end = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .unwrap()
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap()
+        .pred_opt()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bookings (id, account_id, kind, day, amount, source) VALUES (?, ?, 'interest', ?, '29.5', 'manual')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&aid)
+    .bind((month_end + Days::new(3)).format("%Y-%m-%d").to_string())
+    .execute(&s.db)
+    .await
+    .unwrap();
+    // Two months later only the other period that ended since is booked.
     let later = today.checked_add_months(chrono::Months::new(2)).unwrap();
     assert_eq!(
         ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
-        2
+        1
     );
     assert_eq!(
         ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
@@ -1280,10 +1297,28 @@ async fn interest_on_a_savings_account() {
     let list = s.get(&format!("{account}/bookings"), &token).await.body;
     assert_eq!(list.as_array().unwrap().len(), 3);
     assert_eq!(list[0]["source"], "calculated");
-    // The balance grew by both credits.
+    // The balance grew by the calculated credit.
     let balances = s.get(&format!("{account}/balances"), &token).await.body;
     let latest: f64 = balances[0]["amount"]["amount"].as_str().unwrap().parse().unwrap();
-    assert!(latest > 12_080.0 && latest < 12_090.0, "{latest}");
+    assert!(latest > 12_025.0 && latest < 12_060.0, "{latest}");
+
+    // A new interval keeps what automatic booking has done.
+    let until = || async {
+        sqlx::query_scalar::<_, String>("SELECT interest_booked_until FROM accounts WHERE id = ?")
+            .bind(&aid)
+            .fetch_one(&s.db)
+            .await
+            .unwrap()
+    };
+    let before = until().await;
+    s.send(
+        Method::PATCH,
+        &account,
+        Some(&token),
+        Some(json!({"interest": {"rate": "3", "interval": "quarterly", "auto_book": true}})),
+    )
+    .await;
+    assert_eq!(until().await, before);
 
     // Removing the interest.
     let res = s
@@ -1610,4 +1645,120 @@ async fn csv_import_of_broker_and_bank_exports() {
     );
     assert!(pos.contains("Giro;Girokonto;Kontostand;"), "{pos}");
     assert_eq!(s.get(&format!("{base}/export?view=nope"), &t).await.status, 400);
+}
+
+/// On a public demo, one visitor must not be able to lock the shared login
+/// for everyone else, neither by failed logins nor by changing its login
+/// methods.
+#[tokio::test]
+async fn demo_login_cannot_be_locked_by_visitors() {
+    let dir = std::env::temp_dir().join(format!("ferrofolio-it-{}", uuid::Uuid::now_v7()));
+    let dir_str = dir.to_string_lossy().into_owned();
+    let map: std::collections::HashMap<String, String> = [
+        ("FERROFOLIO_DATA_DIR", dir_str.as_str()),
+        ("FERROFOLIO_DEMO", "true"),
+        ("FERROFOLIO_PUBLIC_URL", "https://demo.example.org"),
+        ("FERROFOLIO_QUOTES_PROVIDERS", "off"),
+        ("FERROFOLIO_FX_RATES", "off"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+    let pool = db::connect(&config).await.unwrap();
+    let state = app::state(config, pool.clone()).unwrap();
+    ferrofolio_server::demo::ensure_seeded(&state).await.unwrap();
+    let s = TestServer {
+        app: app::router_with(state.clone()),
+        dir,
+        db: pool,
+    };
+    let login = |password: &'static str| {
+        s.post(
+            "/api/v1/auth/login",
+            None,
+            json!({ "username": ferrofolio_server::demo::USERNAME, "password": password }),
+        )
+    };
+
+    // Many more failures than the limiter allows: the right password still works.
+    for _ in 0..12 {
+        assert_eq!(login("wrong").await.status, 401);
+    }
+    let res = login(ferrofolio_server::demo::PASSWORD).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let t = res.body["token"].as_str().unwrap().to_owned();
+
+    // Login methods stay as they are.
+    let creds = s.get("/api/v1/auth/credentials", &t).await;
+    assert_eq!(creds.status, 200, "{}", creds.body);
+    let password_id = creds.body[0]["id"].as_str().unwrap().to_owned();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("/api/v1/auth/credentials/{password_id}"),
+            Some(&t),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+    let res = s
+        .post("/api/v1/auth/passkeys/register/start", Some(&t), json!({}))
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+    let res = s
+        .post(
+            "/api/v1/auth/password",
+            Some(&t),
+            json!({ "current_password": ferrofolio_server::demo::PASSWORD, "new_password": "another long password" }),
+        )
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+
+    // A login method left over from before (as an older server allowed) is
+    // gone after the reset that every demo start runs.
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(ferrofolio_server::demo::USERNAME)
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
+         VALUES (?, ?, 'oidc', 'https://idp.example.org', 'visitor')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&user_id)
+    .execute(&s.db)
+    .await
+    .unwrap();
+    ferrofolio_server::demo::reset(&state).await.unwrap();
+    let t = login(ferrofolio_server::demo::PASSWORD).await.body["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let creds = s.get("/api/v1/auth/credentials", &t).await;
+    assert_eq!(creds.body.as_array().unwrap().len(), 1, "{}", creds.body);
+
+    // Between deleting and seeding during a reset the server is empty; a
+    // visitor's sign-up then must not become the first (admin) account.
+    for statement in ["DELETE FROM portfolios", "DELETE FROM users"] {
+        sqlx::query(statement).execute(&s.db).await.unwrap();
+    }
+    let res = s.signup("intruder", None).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+
+    // The reset at start leaves a database with other accounts alone.
+    ferrofolio_server::demo::reset_at_start(&state).await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, display_name) VALUES (?, 'alice', 'Alice')")
+        .bind(uuid::Uuid::now_v7().to_string())
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let err = ferrofolio_server::demo::reset_at_start(&state).await.unwrap_err();
+    assert!(err.to_string().contains("other account"), "{err}");
+    let alice: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE username = 'alice'")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(alice, 1);
 }
