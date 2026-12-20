@@ -204,6 +204,7 @@ pub async fn list_bookings(
     request_body = CreateBooking,
     responses(
         (status = 201, description = "Booked", body = Booking),
+        (status = 409, description = "Interest for a period that automatic booking already credited"),
         (status = 422, description = "Invalid, or `update_balance` with a newer balance recorded")
     ),
     security(("session" = []))
@@ -216,7 +217,7 @@ pub async fn create_booking(
 ) -> ApiResult<(StatusCode, Json<Booking>)> {
     let mut tx = state.db.begin().await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
-    let (currency, _) = account_terms(&mut tx, id, account_id).await?;
+    let (currency, terms) = account_terms(&mut tx, id, account_id).await?;
     if req.amount <= Decimal::ZERO {
         return Err(AppError::invalid("amount must be positive"));
     }
@@ -232,6 +233,15 @@ pub async fn create_booking(
     }
     let note = clean_optional("note", req.note.as_deref(), 200)?;
     let day = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
+    if req.kind == BookingKind::Interest
+        && let Some(t) = terms.filter(|t| t.auto_book)
+        && let Some(calculated) = calculated_for(&mut tx, account_id, t.interval, day).await?
+    {
+        return Err(AppError::Conflict(format!(
+            "the interest of this period was booked automatically on {calculated}; \
+             delete that booking first"
+        )));
+    }
     let amount = req.amount.normalize();
     let taxes = taxes.map(|t| t.normalize());
     let booking_id = Uuid::now_v7();
@@ -332,7 +342,7 @@ pub async fn interest_summary(
     let bookings = load_bookings(&mut tx, account_id, currency).await?;
     tx.commit().await?;
     let today = chrono::Utc::now().date_naive();
-    Ok(Json(summarize(today, currency, terms, &balances, &bookings)))
+    Ok(Json(summarize(today, currency, terms, &balances, &bookings)?))
 }
 
 /// The days whose interest bookings count for a period: from a week after
@@ -340,6 +350,46 @@ pub async fn interest_summary(
 /// days of the next. Windows of adjacent periods meet without a gap.
 fn booking_window(start: NaiveDate, end: NaiveDate) -> (NaiveDate, NaiveDate) {
     (start + Days::new(7), end + Days::new(7))
+}
+
+/// The period whose [`booking_window`] holds `day`.
+fn period_of(interval: InterestInterval, day: NaiveDate) -> (NaiveDate, NaiveDate) {
+    let start = interval.period_start(day - Days::new(7));
+    (start, interval.period_end(start))
+}
+
+/// The day of the interest that automatic booking already credited for the
+/// period an interest booking on `day` counts for, if it did.
+async fn calculated_for(
+    db: &mut SqliteConnection,
+    account_id: Uuid,
+    interval: InterestInterval,
+    day: NaiveDate,
+) -> ApiResult<Option<String>> {
+    let (start, end) = period_of(interval, day);
+    let (from, to) = booking_window(start, end);
+    Ok(sqlx::query_scalar(
+        "SELECT day FROM bookings WHERE account_id = ? AND kind = 'interest'
+             AND source = 'calculated' AND day >= ? AND day <= ? LIMIT 1",
+    )
+    .bind(account_id.to_string())
+    .bind(day_text(from))
+    .bind(day_text(to))
+    .fetch_optional(&mut *db)
+    .await?)
+}
+
+/// The next range automatic booking settles after `until`: up to the end of
+/// the period, or of the month when `until` is no period end (the interval
+/// changed), so that one range never spans two periods' booking windows.
+fn next_range(interval: InterestInterval, until: NaiveDate) -> Option<(NaiveDate, NaiveDate)> {
+    let start = until.succ_opt()?;
+    let end = if interval.period_start(start) == start {
+        interval.period_end(start)
+    } else {
+        InterestInterval::Monthly.period_end(start)
+    };
+    Some((start, end))
 }
 
 /// Interest booked for a period, see [`booking_window`].
@@ -360,15 +410,17 @@ fn summarize(
     terms: Option<InterestTerms>,
     balances: &BTreeMap<NaiveDate, Decimal>,
     bookings: &[Booking],
-) -> InterestSummary {
+) -> ApiResult<InterestSummary> {
     let money = |a: Decimal| Money::new(a, currency);
     let year_ago = today - Days::new(364);
+    let too_large = || AppError::invalid("the interest bookings are too large to add up");
     let (mut received, mut received_12m, mut taxes) = (Decimal::ZERO, Decimal::ZERO, Decimal::ZERO);
     for b in bookings.iter().filter(|b| b.kind == BookingKind::Interest) {
-        received += b.amount.amount;
-        taxes += b.taxes.map_or(Decimal::ZERO, |t| t.amount);
+        received = received.checked_add(b.amount.amount).ok_or_else(too_large)?;
+        let tax = b.taxes.map_or(Decimal::ZERO, |t| t.amount);
+        taxes = taxes.checked_add(tax).ok_or_else(too_large)?;
         if b.day >= year_ago && b.day <= today {
-            received_12m += b.amount.amount;
+            received_12m = received_12m.checked_add(b.amount.amount).ok_or_else(too_large)?;
         }
     }
     let since = balances
@@ -378,11 +430,14 @@ fn summarize(
     let effective = effective_rate(balances, received_12m, since, today);
     let latest = balance_on(balances, today);
 
-    let period = |start: NaiveDate, end: NaiveDate, rate: Decimal| InterestPeriod {
-        start,
-        end,
-        estimate: money(interest(balances, rate, start, end).unwrap_or_default()),
-        booked: booked_in(bookings, start, end).map(money),
+    // None when the balances are too large to compute the interest.
+    let period = |start: NaiveDate, end: NaiveDate, rate: Decimal| {
+        Some(InterestPeriod {
+            start,
+            end,
+            estimate: money(interest(balances, rate, start, end)?),
+            booked: booked_in(bookings, start, end).map(money),
+        })
     };
     let (current, accrued, previous, yearly) = match terms {
         Some(t) if !balances.is_empty() => {
@@ -390,18 +445,20 @@ fn summarize(
             let end = t.interval.period_end(today);
             let prev_end = start.pred_opt().unwrap_or(start);
             let prev_start = t.interval.period_start(prev_end);
-            let yearly =
-                (latest > Decimal::ZERO).then(|| money((latest * t.rate / Decimal::ONE_HUNDRED).round_dp(2)));
+            let yearly = (latest > Decimal::ZERO)
+                .then(|| latest.checked_mul(t.rate)?.checked_div(Decimal::ONE_HUNDRED))
+                .flatten()
+                .map(|y| money(y.round_dp(2)));
             (
-                Some(period(start, end, t.rate)),
+                period(start, end, t.rate),
                 interest(balances, t.rate, start, today).map(money),
-                Some(period(prev_start, prev_end, t.rate)),
+                period(prev_start, prev_end, t.rate),
                 yearly,
             )
         }
         _ => (None, None, None, None),
     };
-    InterestSummary {
+    Ok(InterestSummary {
         terms,
         current,
         accrued,
@@ -411,7 +468,7 @@ fn summarize(
         received: money(received),
         taxes: money(taxes),
         effective_rate: effective,
-    }
+    })
 }
 
 // ------------------------------------------------------- automatic booking
@@ -461,8 +518,9 @@ async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<
     let mut booked = 0;
     // A server that was off for long catches up, within reason.
     for _ in 0..240 {
-        let Some(start) = until.succ_opt() else { break };
-        let end = interval.period_end(start);
+        let Some((start, end)) = next_range(interval, until) else {
+            break;
+        };
         if end >= today {
             break;
         }
@@ -557,7 +615,7 @@ mod tests {
             booking(d(2026, 2, 1), dec!(30.58)),
             booking(d(2026, 3, 1), dec!(27.62)),
         ];
-        let s = summarize(d(2026, 3, 10), Currency::EUR, Some(terms), &balances, &bookings);
+        let s = summarize(d(2026, 3, 10), Currency::EUR, Some(terms), &balances, &bookings).unwrap();
         let current = s.current.unwrap();
         assert_eq!((current.start, current.end), (d(2026, 3, 1), d(2026, 3, 31)));
         // 10 days of 12,000 at 3 %.
@@ -577,9 +635,63 @@ mod tests {
 
     #[test]
     fn no_terms_no_estimates() {
-        let s = summarize(d(2026, 3, 10), Currency::EUR, None, &BTreeMap::new(), &[]);
+        let s = summarize(d(2026, 3, 10), Currency::EUR, None, &BTreeMap::new(), &[]).unwrap();
         assert!(s.current.is_none() && s.previous.is_none() && s.accrued.is_none());
         assert_eq!(s.received.amount, Decimal::ZERO);
         assert_eq!(s.effective_rate, None);
+    }
+
+    #[test]
+    fn huge_amounts_give_errors_or_no_estimates() {
+        let terms = InterestTerms {
+            rate: dec!(10),
+            interval: InterestInterval::Monthly,
+            auto_book: false,
+        };
+        let mut balances = BTreeMap::new();
+        balances.insert(d(2026, 1, 1), Decimal::MAX);
+        let s = summarize(d(2026, 3, 10), Currency::EUR, Some(terms), &balances, &[]).unwrap();
+        // Not a zero estimate: no period, no yearly estimate.
+        assert!(s.current.is_none() && s.previous.is_none());
+        assert_eq!(s.yearly_estimate, None);
+
+        let bookings = vec![
+            booking(d(2026, 3, 2), Decimal::MAX),
+            booking(d(2026, 3, 3), Decimal::MAX),
+        ];
+        assert!(summarize(d(2026, 3, 10), Currency::EUR, None, &BTreeMap::new(), &bookings).is_err());
+    }
+
+    #[test]
+    fn ranges_never_span_two_periods() {
+        let q = InterestInterval::Quarterly;
+        // Aligned: the whole quarter.
+        assert_eq!(
+            next_range(q, d(2026, 3, 31)),
+            Some((d(2026, 4, 1), d(2026, 6, 30)))
+        );
+        // Monthly until April, then quarterly: May alone, then June alone,
+        // then the next quarter.
+        assert_eq!(
+            next_range(q, d(2026, 4, 30)),
+            Some((d(2026, 5, 1), d(2026, 5, 31)))
+        );
+        assert_eq!(
+            next_range(q, d(2026, 5, 31)),
+            Some((d(2026, 6, 1), d(2026, 6, 30)))
+        );
+        assert_eq!(
+            next_range(q, d(2026, 6, 30)),
+            Some((d(2026, 7, 1), d(2026, 9, 30)))
+        );
+    }
+
+    #[test]
+    fn interest_bookings_count_for_the_period_of_their_window() {
+        let m = InterestInterval::Monthly;
+        // Credited on 3 June: May's interest.
+        assert_eq!(period_of(m, d(2026, 6, 3)), (d(2026, 5, 1), d(2026, 5, 31)));
+        assert_eq!(period_of(m, d(2026, 5, 31)), (d(2026, 5, 1), d(2026, 5, 31)));
+        assert_eq!(period_of(m, d(2026, 6, 8)), (d(2026, 6, 1), d(2026, 6, 30)));
     }
 }
