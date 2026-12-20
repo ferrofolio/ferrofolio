@@ -11,6 +11,7 @@ pub mod demo;
 pub mod enable_banking;
 pub mod error;
 pub mod history;
+pub mod import;
 pub mod investments;
 pub mod market;
 pub mod performance;

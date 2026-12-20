@@ -1,11 +1,11 @@
 //! Detail pages of one position and one account: value over time, key
 //! figures, metadata and history (transactions or balances).
 
-use ferrofolio_types::portfolio::PriceMode;
 use ferrofolio_types::portfolio::{
     Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
     Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
 };
+use ferrofolio_types::portfolio::{ImportTarget, PriceMode};
 use ferrofolio_types::{AccountKind, Money, PortfolioRole};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::chart::{LineChart, Point, Range, RangePicker, in_range};
 use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, key};
 use super::depot::error_view;
+use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
 use super::performance::EntityPerformance;
@@ -937,6 +938,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
     provide_context(InlineForm::new());
     provide_context(AccountForms::new());
+    provide_context(ImportState::new());
     view! {
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
@@ -1193,6 +1195,15 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                 </Card>
                 {cash.then(|| view! {
                     <InterestCard pid aid summary=interest can_edit reload />
+                })}
+                {(can_edit && (brokerage || cash)).then(|| view! {
+                    <ImportCard
+                        pid
+                        aid
+                        target=if brokerage { ImportTarget::Transactions } else { ImportTarget::Bookings }
+                        currency=a.currency
+                        reload
+                    />
                 })}
                 {(!reserves.is_empty()).then(|| view! {
                     <Card>

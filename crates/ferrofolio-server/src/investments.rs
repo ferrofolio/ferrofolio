@@ -293,6 +293,20 @@ pub async fn create_holding(
 ) -> ApiResult<(StatusCode, Json<Holding>)> {
     authorize(&state.db, id, &user, Action::EditData).await?;
     ensure_account(&state.db, id, account_id).await?;
+    let holding_id = insert_holding(&state, account_id, req).await?;
+    let holding = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
+        .await?
+        .pop()
+        .ok_or(AppError::NotFound("holding"))?;
+    Ok((StatusCode::CREATED, Json(holding)))
+}
+
+/// Validates and adds a position to an account the caller may edit.
+pub(crate) async fn insert_holding(
+    state: &AppState,
+    account_id: Uuid,
+    req: CreateHolding,
+) -> ApiResult<Uuid> {
     let name = clean_name("name", &req.name, 120)?;
     let quantity = non_negative("quantity", Some(req.quantity))?.unwrap_or_default();
     let cost = non_negative("cost_basis", req.cost_basis)?;
@@ -336,11 +350,7 @@ pub async fn create_holding(
     if let (Some(i), PriceMode::Auto) = (instrument, mode) {
         crate::market::refresh_instrument(&state.db, &state.market, i).await;
     }
-    let holding = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
-        .await?
-        .pop()
-        .ok_or(AppError::NotFound("holding"))?;
-    Ok((StatusCode::CREATED, Json(holding)))
+    Ok(holding_id)
 }
 
 /// Update a position, e.g. a new price or quantity.

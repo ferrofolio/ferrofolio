@@ -1376,3 +1376,173 @@ async fn performance_of_the_securities() {
         400
     );
 }
+
+#[tokio::test]
+async fn csv_import_of_broker_and_bank_exports() {
+    use base64::Engine;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let account = |name: &str, kind: &str| {
+        let s = &s;
+        let t = &t;
+        let base = &base;
+        let body = json!({"name": name, "kind": kind});
+        async move {
+            s.post(&format!("{base}/accounts"), Some(t), body).await.body["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let depot = account("Depot", "brokerage").await;
+    let giro = account("Giro", "checking").await;
+
+    // A broker export: German numbers, a preamble line, a deposit to skip.
+    let broker = "Depotumsätze\n\
+        Datum;Typ;ISIN;Name;Stück;Kurs;Gebühren;Betrag\n\
+        02.01.2026;Kauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;10;80,00;1,00;-801,00\n\
+        01.02.2026;Einzahlung;;;;;;500,00\n\
+        15.03.2026;Dividende;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;;;;12,34\n\
+        01.04.2026;Verkauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;4;90,00;1,00;359,00\n\
+        05.04.2026;Kauf;XX;;1;1;;\n";
+    let url = format!("{base}/accounts/{depot}/import");
+    let preview = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let r = &preview.body;
+    assert_eq!(r["mapping"]["isin"], "ISIN");
+    assert_eq!(r["mapping"]["quantity"], "Stück");
+    assert_eq!(r["imported"], 3, "{r}");
+    assert_eq!(r["skipped"], 1, "{r}");
+    assert_eq!(r["new_positions"][0], "iShares Core MSCI World UCITS ETF");
+    // A dry run changes nothing.
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t)
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let done = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert_eq!(done.body["imported"], 3, "{}", done.body);
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let etf = holdings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["isin"] == "IE00B4L5Y983")
+        .expect("the position was created");
+    assert_eq!(etf["asset_class"], "etf");
+    assert_eq!(etf["quantity"], "6");
+    let hid = etf["id"].as_str().unwrap();
+    let ledger = s
+        .get(&format!("{base}/holdings/{hid}/transactions"), &t)
+        .await
+        .body;
+    let kinds: Vec<_> = ledger["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tx| tx["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds.len(), 3, "{ledger}");
+    assert!(kinds.contains(&"dividend".to_owned()));
+
+    // The same file again adds nothing.
+    let again = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(again.body["imported"], 0, "{}", again.body);
+    assert_eq!(again.body["duplicates"], 3);
+
+    // A bank statement in Windows-1252, newest first, with balances.
+    let bank = "Buchungstag;Empfänger;Verwendungszweck;Betrag;Saldo\n\
+        31.03.2026;Bank;Habenzinsen;1,50;2.451,50\n\
+        15.03.2026;Vermieter;Miete März;-800,00;2.450,00\n\
+        15.03.2026;Vermieter;Miete März;-800,00;3.250,00\n\
+        01.03.2026;Arbeitgeber;Gehalt;3.000,00;4.050,00\n";
+    let latin1: Vec<u8> = bank.chars().map(|c| c as u32 as u8).collect();
+    let url = format!("{base}/accounts/{giro}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(&latin1)}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+    assert_eq!(res.body["balances"], 3);
+    let bookings = s.get(&format!("{base}/accounts/{giro}/bookings"), &t).await.body;
+    let list = bookings.as_array().unwrap();
+    assert_eq!(list.len(), 4);
+    assert!(
+        list.iter()
+            .any(|b| b["kind"] == "interest" && b["amount"]["amount"] == "1.5"),
+        "{bookings}"
+    );
+    assert!(list.iter().any(|b| b["counterparty"] == "Vermieter"));
+    let again = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(&latin1)}),
+        )
+        .await;
+    assert_eq!(again.body["duplicates"], 4, "{}", again.body);
+    let acc = s.get(&format!("{base}/accounts/{giro}"), &t).await.body;
+    assert_eq!(acc["value"]["amount"], "2451.5", "{acc}");
+
+    // The preview already refuses selling more than held, and a sale of
+    // a position the account does not have.
+    let short = "Datum,Typ,ISIN,Name,Stück,Kurs\n\
+        2026-05-01,Sell,DE0007164600,SAP SE,2,230\n\
+        2026-05-02,Sell,IE00B4L5Y983,iShares Core MSCI World UCITS ETF,7,90\n";
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": b64(short.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.body["errors"], 2, "{}", res.body);
+
+    // Transactions only go into a securities account.
+    let wrong = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(wrong.status, 422);
+}

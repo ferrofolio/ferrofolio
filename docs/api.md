@@ -15,6 +15,7 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
+| CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
 | Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
 | Admin | `admin/invitations` |
@@ -29,5 +30,15 @@ server books it at the end of each period that ends after it was switched on,
 and raises the balance by it unless a newer balance was recorded. The
 `interest` endpoint returns the running and the last period, what was booked,
 and the effective yield of the last twelve months.
+
+The CSV import takes the file base64-encoded (UTF-8 or Windows-1252,
+separated by `;`, `,` or tabs, up to 5 MB). Columns are recognised by their
+German or English headers; `mapping` corrects single columns by header name.
+Transactions need a date and an ISIN or name; positions that do not exist yet
+are created. Bookings need a date and an amount; a balance column records the
+closing balance of each day. Every row gets an id from its content, so a file
+imported twice, or two overlapping exports, add nothing twice. The answer
+lists each row with what became of it (`new`, `duplicate`, `skipped`,
+`error`).
 Amounts are decimal strings and are summed per currency; there is no currency
 conversion yet.
