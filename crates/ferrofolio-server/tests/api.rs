@@ -1154,3 +1154,72 @@ async fn a_newer_manual_price_ends_the_quote_history() {
     assert_eq!(last["day"], "2026-12-15", "{last}");
     assert_eq!(last["value"], "1500", "{last}");
 }
+
+/// On a public demo, one visitor must not be able to lock the shared login
+/// for everyone else, neither by failed logins nor by changing its login
+/// methods.
+#[tokio::test]
+async fn demo_login_cannot_be_locked_by_visitors() {
+    let dir = std::env::temp_dir().join(format!("ferrofolio-it-{}", uuid::Uuid::now_v7()));
+    let dir_str = dir.to_string_lossy().into_owned();
+    let map: std::collections::HashMap<String, String> = [
+        ("FERROFOLIO_DATA_DIR", dir_str.as_str()),
+        ("FERROFOLIO_DEMO", "true"),
+        ("FERROFOLIO_PUBLIC_URL", "https://demo.example.org"),
+        ("FERROFOLIO_QUOTES_PROVIDERS", "off"),
+        ("FERROFOLIO_FX_RATES", "off"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+    let pool = db::connect(&config).await.unwrap();
+    let state = app::state(config, pool.clone()).unwrap();
+    ferrofolio_server::demo::ensure_seeded(&state).await.unwrap();
+    let s = TestServer {
+        app: app::router_with(state),
+        dir,
+        db: pool,
+    };
+    let login = |password: &'static str| {
+        s.post(
+            "/api/v1/auth/login",
+            None,
+            json!({ "username": ferrofolio_server::demo::USERNAME, "password": password }),
+        )
+    };
+
+    // Many more failures than the limiter allows: the right password still works.
+    for _ in 0..12 {
+        assert_eq!(login("wrong").await.status, 401);
+    }
+    let res = login(ferrofolio_server::demo::PASSWORD).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let t = res.body["token"].as_str().unwrap().to_owned();
+
+    // Login methods stay as they are.
+    let creds = s.get("/api/v1/auth/credentials", &t).await;
+    assert_eq!(creds.status, 200, "{}", creds.body);
+    let password_id = creds.body[0]["id"].as_str().unwrap().to_owned();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("/api/v1/auth/credentials/{password_id}"),
+            Some(&t),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+    let res = s
+        .post("/api/v1/auth/passkeys/register/start", Some(&t), json!({}))
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+    let res = s
+        .post(
+            "/api/v1/auth/password",
+            Some(&t),
+            json!({ "current_password": ferrofolio_server::demo::PASSWORD, "new_password": "another long password" }),
+        )
+        .await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}

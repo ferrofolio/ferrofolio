@@ -206,7 +206,10 @@ pub async fn start(
     let return_to = return_url(&state, params.return_to.as_deref())?;
     let link_user = match (params.link, user) {
         (false, _) => None,
-        (true, Ok(user)) => Some((user.id, user.token_hash)),
+        (true, Ok(user)) => {
+            super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
+            Some((user.id, user.token_hash))
+        }
         (true, Err(_)) => return Err(AppError::Unauthorized),
     };
     let client = state.auth.oidc.client(config, &redirect_uri(&state)?).await?;

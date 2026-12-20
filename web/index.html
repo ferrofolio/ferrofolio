@@ -20,17 +20,33 @@
       // scheme, and again whenever the device switches (e.g. at sunset).
       (function () {
         var media = matchMedia("(prefers-color-scheme: dark)");
+        // localStorage throws where storage is blocked (e.g. some private
+        // modes); the device setting then applies, and the app still loads.
+        function stored() {
+          try {
+            return localStorage.colorScheme;
+          } catch (e) {
+            return undefined;
+          }
+        }
         // Before: the toggle pinned the scheme for good. Start everyone on
         // the device setting once.
-        localStorage.removeItem("theme");
+        try {
+          localStorage.removeItem("theme");
+        } catch (e) {}
         window.ferrofolioApplyColorScheme = function () {
-          var choice = localStorage.colorScheme;
+          var choice = stored();
           var dark = choice === "dark" || (choice !== "light" && media.matches);
           document.documentElement.classList.toggle("dark", dark);
           document.documentElement.style.colorScheme = dark ? "dark" : "light";
         };
-        media.addEventListener("change", window.ferrofolioApplyColorScheme);
         window.ferrofolioApplyColorScheme();
+        // Older Safari only knows addListener.
+        if (media.addEventListener) {
+          media.addEventListener("change", window.ferrofolioApplyColorScheme);
+        } else if (media.addListener) {
+          media.addListener(window.ferrofolioApplyColorScheme);
+        }
       })();
     </script>
   </head>
