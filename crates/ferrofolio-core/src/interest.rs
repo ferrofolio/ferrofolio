@@ -211,8 +211,9 @@ mod tests {
         assert_eq!(interest(&b, dec!(3), d(2026, 1, 1), d(2026, 1, 31)), None);
         let mut tiny = BTreeMap::new();
         tiny.insert(d(2026, 1, 1), Decimal::new(1, 28));
+        // The multiplication fits, the division by the tiny balance does not.
         assert_eq!(
-            effective_rate(&tiny, Decimal::MAX, d(2026, 1, 1), d(2026, 3, 1)),
+            effective_rate(&tiny, Decimal::ONE, d(2026, 1, 1), d(2026, 3, 1)),
             None
         );
     }
