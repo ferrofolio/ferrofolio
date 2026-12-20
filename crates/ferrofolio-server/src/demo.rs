@@ -8,7 +8,7 @@
 use anyhow::{Context, bail};
 use axum::body::Body;
 use axum::http::{Method, Request, header};
-use chrono::{Months, NaiveDate, Utc};
+use chrono::{Datelike, Months, NaiveDate, Utc};
 use ferrofolio_types::SignupMode;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -133,6 +133,8 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             record(account.clone()).await?;
             record(format!("{account}/balances")).await?;
             record(format!("{account}/history")).await?;
+            record(format!("{account}/bookings")).await?;
+            record(format!("{account}/interest")).await?;
         }
     }
     responses.insert(
@@ -302,20 +304,48 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
     let tagesgeld = s
         .id(
             &accounts,
-            json!({ "name": "Tagesgeld", "kind": "savings", "institution": "Demo Direktbank" }),
+            json!({
+                "name": "Tagesgeld",
+                "kind": "savings",
+                "institution": "Demo Direktbank",
+                "interest": { "rate": "2.75", "interval": "monthly" }
+            }),
         )
         .await?;
-    balances(
-        &s,
-        &base,
-        &tagesgeld,
-        today,
-        &[
-            "13100", "13550", "13980", "14420", "14900", "15350", "15780", "16200", "16750", "17280",
-            "17820", "18240", "18615.42",
-        ],
-    )
-    .await?;
+    let tagesgeld_balances = [
+        "13100", "13550", "13980", "14420", "14900", "15350", "15780", "16200", "16750", "17280", "17820",
+        "18240", "18615.42",
+    ];
+    balances(&s, &base, &tagesgeld, today, &tagesgeld_balances).await?;
+    // A month of interest at 2.75 % on each month's balance, credited at
+    // the end of the month, with the flat-rate tax over the allowance.
+    for (i, balance) in tagesgeld_balances[..12].iter().enumerate() {
+        let months_back = (11 - i) as u32;
+        let Some(day) = today
+            .checked_sub_months(Months::new(months_back))
+            .and_then(|d| d.with_day(1))
+            .and_then(|d| d.pred_opt())
+        else {
+            continue;
+        };
+        let balance: f64 = balance.parse().unwrap_or_default();
+        let gross = (balance * 0.0275 / 12.0 * 100.0).round() / 100.0;
+        let taxes = if i >= 8 {
+            (gross * 0.26375 * 100.0).round() / 100.0
+        } else {
+            0.0
+        };
+        let mut booking = json!({
+            "kind": "interest",
+            "day": day,
+            "amount": format!("{gross:.2}"),
+        });
+        if taxes > 0.0 {
+            booking["taxes"] = json!(format!("{taxes:.2}"));
+        }
+        s.post(&format!("{base}/accounts/{tagesgeld}/bookings"), booking)
+            .await?;
+    }
     let festgeld = s
         .id(
             &accounts,
@@ -654,6 +684,13 @@ mod tests {
         // 6 accounts, each with itself and its balances.
         let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();
         assert_eq!(balances, 6);
+        let interest = responses
+            .iter()
+            .filter(|(k, _)| k.ends_with("/interest"))
+            .find(|(_, v)| v["body"]["terms"].is_object())
+            .expect("the Tagesgeld pays interest");
+        assert_eq!(interest.1["body"]["terms"]["rate"], "2.75");
+        assert!(interest.1["body"]["effective_rate"].is_string(), "{}", interest.1);
         // And the charts: net worth, 6 account and 5 position histories.
         let histories = responses.keys().filter(|k| k.ends_with("/history")).count();
         assert_eq!(histories, 12);

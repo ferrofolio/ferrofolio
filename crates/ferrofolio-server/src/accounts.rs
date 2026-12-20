@@ -11,8 +11,8 @@ use ferrofolio_core::reserve::split_balance;
 use ferrofolio_core::{AccountKind, Action, Allocation, Currency, Money, ReserveKind};
 use ferrofolio_types::portfolio::{
     Account, AccountAllocation, AllocationGroup, AllocationSlice, Balance, CreateAccount, CreateReserve,
-    Holding, RecordBalance, Reserve, ReserveShare, ReserveSummary, SavingsPlan, Summary, UpdateAccount,
-    UpdateReserve,
+    Holding, InterestTerms, RecordBalance, Reserve, ReserveShare, ReserveSummary, SavingsPlan, Summary,
+    UpdateAccount, UpdateReserve,
 };
 use rust_decimal::Decimal;
 use sqlx::SqliteExecutor;
@@ -68,13 +68,16 @@ type AccountRow = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
+    Option<String>,
+    bool,
 );
 
 /// Shared SELECT; a macro so `concat!` keeps the SQL a static literal.
 macro_rules! account_select {
     () => {
         "SELECT a.id, a.name, a.kind, a.currency, a.institution, a.iban, a.archived,
-            b.id, b.as_of, b.amount, b.source
+            b.id, b.as_of, b.amount, b.source, a.interest_rate, a.interest_interval, a.interest_auto
      FROM accounts a
      LEFT JOIN balances b ON b.id = (
          SELECT id FROM balances WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1)"
@@ -127,7 +130,30 @@ async fn load_accounts_with(
     }
     rows.into_iter()
         .map(|row| {
-            let (id, name, kind, cur, institution, iban, archived, bid, as_of, amount, source) = row;
+            let (
+                id,
+                name,
+                kind,
+                cur,
+                institution,
+                iban,
+                archived,
+                bid,
+                as_of,
+                amount,
+                source,
+                rate,
+                interval,
+                auto_book,
+            ) = row;
+            let interest = match (rate, interval) {
+                (Some(rate), Some(interval)) => Some(InterestTerms {
+                    rate: decimal(&rate)?,
+                    interval: from_db(&interval)?,
+                    auto_book,
+                }),
+                _ => None,
+            };
             let currency = currency(&cur)?;
             let balance = match (bid, as_of, amount, source) {
                 (Some(bid), Some(as_of), Some(amount), Some(source)) => Some(Balance {
@@ -154,6 +180,7 @@ async fn load_accounts_with(
                 balance,
                 value,
                 allocations: allocations.remove(&id).unwrap_or_default(),
+                interest,
             })
         })
         .collect()
@@ -227,6 +254,37 @@ fn clean_iban(iban: Option<&str>) -> ApiResult<Option<String>> {
     Ok(Some(compact))
 }
 
+fn check_interest(terms: InterestTerms) -> ApiResult<InterestTerms> {
+    if terms.rate < Decimal::from(-10) || terms.rate > Decimal::ONE_HUNDRED {
+        return Err(AppError::invalid(
+            "interest rate must be between -10 and 100 percent",
+        ));
+    }
+    Ok(InterestTerms {
+        rate: terms.rate.normalize(),
+        ..terms
+    })
+}
+
+/// Up to which day automatic interest booking counts as done. Switching it
+/// on (or changing the interval) starts with the running period: earlier
+/// periods are in the recorded balances already. Otherwise it stays.
+fn booked_until(
+    terms: Option<InterestTerms>,
+    previous_auto_interval: Option<ferrofolio_core::InterestInterval>,
+    previous_until: Option<NaiveDate>,
+) -> Option<String> {
+    let terms = terms.filter(|t| t.auto_book)?;
+    let until = match previous_until {
+        Some(until) if previous_auto_interval == Some(terms.interval) => until,
+        _ => {
+            let today = chrono::Utc::now().date_naive();
+            terms.interval.period_start(today).pred_opt()?
+        }
+    };
+    Some(until.format("%Y-%m-%d").to_string())
+}
+
 /// Accounts of a portfolio with their latest balance.
 #[utoipa::path(
     get,
@@ -267,10 +325,12 @@ pub async fn create_account(
         Some(c) => c,
         None => base_currency(&state.db, id).await?,
     };
+    let interest = req.interest.map(check_interest).transpose()?;
     let account_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO accounts (id, portfolio_id, name, kind, currency, institution, iban)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO accounts (id, portfolio_id, name, kind, currency, institution, iban,
+             interest_rate, interest_interval, interest_auto, interest_booked_until)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(account_id.to_string())
     .bind(id.to_string())
@@ -279,6 +339,10 @@ pub async fn create_account(
     .bind(currency.as_str())
     .bind(clean_optional("institution", req.institution.as_deref(), 100)?)
     .bind(clean_iban(req.iban.as_deref())?)
+    .bind(interest.map(|t| t.rate.to_string()))
+    .bind(interest.map(|t| to_db(&t.interval)))
+    .bind(interest.is_some_and(|t| t.auto_book))
+    .bind(booked_until(interest, None, None))
     .execute(&state.db)
     .await?;
     Ok((
@@ -327,8 +391,9 @@ pub async fn update_account(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<UpdateAccount>,
 ) -> ApiResult<Json<Account>> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
-    ensure_account(&state.db, id, account_id).await?;
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::EditData).await?;
+    ensure_account(&mut *tx, id, account_id).await?;
     let name = req
         .name
         .as_deref()
@@ -359,8 +424,35 @@ pub async fn update_account(
     .bind(iban.flatten())
     .bind(req.archived)
     .bind(account_id.to_string())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    if let Some(interest) = req.interest {
+        let interest = interest.map(check_interest).transpose()?;
+        let (old_interval, old_auto, old_until): (Option<String>, bool, Option<String>) = sqlx::query_as(
+            "SELECT interest_interval, interest_auto, interest_booked_until FROM accounts WHERE id = ?",
+        )
+        .bind(account_id.to_string())
+        .fetch_one(&mut *tx)
+        .await?;
+        let previous = match (old_auto, old_interval) {
+            (true, Some(i)) => Some(from_db(&i)?),
+            _ => None,
+        };
+        let until = old_until.as_deref().map(date).transpose()?;
+        sqlx::query(
+            "UPDATE accounts SET interest_rate = ?, interest_interval = ?, interest_auto = ?,
+                 interest_booked_until = ?
+             WHERE id = ?",
+        )
+        .bind(interest.map(|t| t.rate.to_string()))
+        .bind(interest.map(|t| to_db(&t.interval)))
+        .bind(interest.is_some_and(|t| t.auto_book))
+        .bind(booked_until(interest, previous, until))
+        .bind(account_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
     Ok(Json(load_account(&state.db, id, account_id).await?))
 }
 
@@ -983,6 +1075,7 @@ mod tests {
             }),
             value: Some(Money::new(amount, Currency::EUR)),
             allocations,
+            interest: None,
         }
     }
 

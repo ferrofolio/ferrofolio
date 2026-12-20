@@ -15,7 +15,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::AppState;
-use crate::{accounts, auth, history, investments, market, portfolios, transactions};
+use crate::{accounts, auth, bookings, history, investments, market, portfolios, transactions};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -61,6 +61,7 @@ pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .merge(auth::routes())
         .merge(portfolios::routes())
         .merge(accounts::routes())
+        .merge(bookings::routes())
         .merge(investments::routes())
         .merge(market::routes())
         .merge(history::routes())

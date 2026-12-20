@@ -796,6 +796,7 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
             currency: None,
             institution: Some(institution.get_untracked()).filter(|s| !s.trim().is_empty()),
             iban: Some(iban.get_untracked()).filter(|s| !s.trim().is_empty()),
+            interest: None,
         };
         spawn_local(async move {
             match api::post::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts"), &req).await {

@@ -3,6 +3,7 @@ pub mod chart;
 pub mod dashboard;
 pub mod depot;
 pub mod detail;
+pub mod interest;
 pub mod investments;
 pub mod login;
 pub mod settings;

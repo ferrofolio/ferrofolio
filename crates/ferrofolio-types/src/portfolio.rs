@@ -2,7 +2,8 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use ferrofolio_core::{
-    AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
+    AccountKind, Allocation, AssetClass, Currency, InterestInterval, Money, PortfolioRole, ReserveKind,
+    SavingsInterval,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -100,6 +101,27 @@ pub struct Account {
     /// How the balance is split across reserves. Empty means the default
     /// reserve for the account kind, if the portfolio has one.
     pub allocations: Vec<AccountAllocation>,
+    /// Interest the account pays, if any.
+    #[serde(default)]
+    pub interest: Option<InterestTerms>,
+}
+
+/// The interest an account pays on its balance.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct InterestTerms {
+    /// Percent a year, e.g. `2.75`.
+    #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "2.75"))]
+    pub rate: Decimal,
+    /// How often the interest is credited (at the end of each calendar
+    /// period).
+    pub interval: InterestInterval,
+    /// Book the interest automatically at the end of each period, computed
+    /// from the recorded balances, and raise the balance by it. Periods that
+    /// ended before this was switched on are not booked.
+    #[serde(default)]
+    pub auto_book: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +136,8 @@ pub struct CreateAccount {
     pub institution: Option<String>,
     #[serde(default)]
     pub iban: Option<String>,
+    #[serde(default)]
+    pub interest: Option<InterestTerms>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -129,6 +153,10 @@ pub struct UpdateAccount {
     pub iban: Option<String>,
     #[serde(default)]
     pub archived: Option<bool>,
+    /// `null` removes the interest; leaving it out keeps it.
+    #[serde(default, with = "double_option", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<InterestTerms>))]
+    pub interest: Option<Option<InterestTerms>>,
 }
 
 /// A balance snapshot: the account's balance at the end of a day.
@@ -587,4 +615,107 @@ pub struct TransactionLedger {
     pub dividends: Money,
     pub fees: Money,
     pub taxes: Money,
+}
+
+/// What a booking on a cash account is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum BookingKind {
+    /// Interest credited (Zinsgutschrift).
+    Interest,
+    Deposit,
+    Withdrawal,
+    Fee,
+}
+
+impl BookingKind {
+    /// Whether the booking adds money to the account.
+    pub fn is_credit(self) -> bool {
+        matches!(self, Self::Interest | Self::Deposit)
+    }
+}
+
+/// A booking on an account: interest, a deposit, a withdrawal or a fee.
+/// Amounts are positive, in the account's currency; the kind says which
+/// way the money went.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Booking {
+    pub id: Uuid,
+    pub account_id: Uuid,
+    pub kind: BookingKind,
+    pub day: NaiveDate,
+    /// Gross amount; for interest before taxes.
+    pub amount: Money,
+    /// Taxes withheld from interest.
+    pub taxes: Option<Money>,
+    pub note: Option<String>,
+    /// `manual`, `calculated` (booked automatically from the interest
+    /// terms), `enable_banking` or a plugin.
+    pub source: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct CreateBooking {
+    pub kind: BookingKind,
+    /// Defaults to today.
+    #[serde(default)]
+    pub day: Option<NaiveDate>,
+    #[serde(with = "rust_decimal::serde::str")]
+    #[cfg_attr(feature = "openapi", schema(value_type = String, example = "42.17"))]
+    pub amount: Decimal,
+    /// Interest only.
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "11.12"))]
+    pub taxes: Option<Decimal>,
+    #[serde(default)]
+    pub note: Option<String>,
+    /// Also change the balance by the booking (net of taxes): the balance
+    /// on its day becomes the one before plus or minus the booking. Only
+    /// when no balance was recorded after that day.
+    #[serde(default)]
+    pub update_balance: bool,
+}
+
+/// One interest period with the interest the balances earned in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct InterestPeriod {
+    pub start: NaiveDate,
+    /// The day the interest is credited.
+    pub end: NaiveDate,
+    /// Interest at the current rate on the recorded balances.
+    pub estimate: Money,
+    /// Interest booked with a day in this period (or up to a week after,
+    /// when banks credit at the start of the next one).
+    pub booked: Option<Money>,
+}
+
+/// Interest and yield of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct InterestSummary {
+    pub terms: Option<InterestTerms>,
+    /// The running period: interest earned so far and what it will likely
+    /// be at its end, assuming the latest balance stays.
+    pub current: Option<InterestPeriod>,
+    /// Interest so far in the running period.
+    pub accrued: Option<Money>,
+    /// The period that ended last, to book what it earned.
+    pub previous: Option<InterestPeriod>,
+    /// A year of interest on the latest balance at the current rate.
+    pub yearly_estimate: Option<Money>,
+    /// Gross interest booked over the last twelve months.
+    pub received_12m: Money,
+    /// Gross interest booked in all.
+    pub received: Money,
+    /// Taxes withheld from interest in all.
+    pub taxes: Money,
+    /// Interest booked over the last twelve months in percent a year of
+    /// the average balance (since the first balance, if that is newer).
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "2.71"))]
+    pub effective_rate: Option<Decimal>,
 }
