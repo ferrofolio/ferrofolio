@@ -1,0 +1,49 @@
+name: Release
+
+# release-please keeps a release pull request open that collects the
+# Conventional Commits merged into main since the last release: it bumps the
+# version in Cargo.toml and Cargo.lock and writes CHANGELOG.md. Merging that
+# pull request tags vX.Y.Z, creates the GitHub release and builds the release
+# images (:X.Y.Z, :X.Y, :X, :latest).
+#
+# A tag pushed with the workflow token does not start other workflows, so the
+# images are built here, by calling docker.yml, not by a tag trigger.
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    name: Release PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    outputs:
+      created: ${{ steps.release.outputs.release_created }}
+      version: ${{ steps.release.outputs.version }}
+    steps:
+      - id: release
+        uses: googleapis/release-please-action@v4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+  images:
+    name: Release images
+    needs: release-please
+    if: needs.release-please.outputs.created == 'true'
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/docker.yml
+    with:
+      version: ${{ needs.release-please.outputs.version }}

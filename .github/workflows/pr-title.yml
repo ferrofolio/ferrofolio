@@ -1,0 +1,37 @@
+name: PR title
+
+# Pull requests are squash-merged, so the title becomes the commit message on
+# main, and release-please builds the version bump and the changelog from it.
+# The title must therefore follow Conventional Commits:
+#   feat: …   new feature (minor bump)       fix: …   bug fix (patch bump)
+#   feat!: …  breaking change                docs/refactor/perf/test/build/ci/chore/style/revert
+# A scope is optional, e.g. "feat(web): …".
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  title:
+    name: Conventional Commits
+    runs-on: ubuntu-latest
+    steps:
+      - uses: amannn/action-semantic-pull-request@v6
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          types: |
+            feat
+            fix
+            perf
+            revert
+            docs
+            refactor
+            test
+            build
+            ci
+            chore
+            style
+          requireScope: false
