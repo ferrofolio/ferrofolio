@@ -22,13 +22,15 @@
         var media = matchMedia("(prefers-color-scheme: dark)");
         // localStorage throws where storage is blocked (e.g. some private
         // modes); the device setting then applies, and the app still loads.
-        // The last choice made in this page, for when storage is blocked.
-        var remembered;
+        // A choice made in this page wins over storage, so it holds even
+        // when saving it failed (blocked storage, quota).
+        var picked;
         function stored() {
+          if (picked !== undefined) return picked === "auto" ? undefined : picked;
           try {
             return localStorage.colorScheme;
           } catch (e) {
-            return remembered;
+            return undefined;
           }
         }
         // Before: the toggle pinned the scheme for good. Start everyone on
@@ -36,11 +38,11 @@
         try {
           localStorage.removeItem("theme");
         } catch (e) {}
-        // `picked` comes from the toggle: "light", "dark" or "auto" (device).
-        window.ferrofolioApplyColorScheme = function (picked) {
-          if (typeof picked === "string") remembered = picked === "auto" ? undefined : picked;
-          var choice = stored();
-          var dark = choice === "dark" || (choice !== "light" && media.matches);
+        // The argument comes from the toggle: "light", "dark" or "auto" (device).
+        window.ferrofolioApplyColorScheme = function (choice) {
+          if (typeof choice === "string") picked = choice;
+          var current = stored();
+          var dark = current === "dark" || (current !== "light" && media.matches);
           document.documentElement.classList.toggle("dark", dark);
           document.documentElement.style.colorScheme = dark ? "dark" : "light";
         };
