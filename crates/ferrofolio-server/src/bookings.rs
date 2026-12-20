@@ -183,10 +183,12 @@ pub async fn list_bookings(
     user: CurrentUser,
     Path((id, account_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<Json<Vec<Booking>>> {
-    let mut db = state.db.acquire().await?;
-    authorize(&mut *db, id, &user, Action::Read).await?;
-    let (currency, _) = account_terms(&mut db, id, account_id).await?;
-    Ok(Json(load_bookings(&mut db, account_id, currency).await?))
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::Read).await?;
+    let (currency, _) = account_terms(&mut tx, id, account_id).await?;
+    let bookings = load_bookings(&mut tx, account_id, currency).await?;
+    tx.commit().await?;
+    Ok(Json(bookings))
 }
 
 /// Book interest, a deposit, a withdrawal or a fee. With `update_balance`
@@ -215,7 +217,7 @@ pub async fn create_booking(
 ) -> ApiResult<(StatusCode, Json<Booking>)> {
     let mut tx = state.db.begin().await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
-    let (currency, terms) = account_terms(&mut tx, id, account_id).await?;
+    let (currency, _) = account_terms(&mut tx, id, account_id).await?;
     if req.amount <= Decimal::ZERO {
         return Err(AppError::invalid("amount must be positive"));
     }
@@ -232,20 +234,19 @@ pub async fn create_booking(
     let note = clean_optional("note", req.note.as_deref(), 200)?;
     let day = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
     if req.kind == BookingKind::Interest
-        && let Some(t) = terms.filter(|t| t.auto_book)
-        && let Some(calculated) = calculated_for(&mut tx, account_id, t.interval, day).await?
+        && let Some(calculated) = calculated_for(&mut tx, account_id, day).await?
     {
         return Err(AppError::Conflict(format!(
             "the interest of this period was booked automatically on {calculated}; \
-             delete that booking first"
+             to replace it, delete that booking first (that undoes its balance change too)"
         )));
     }
     let amount = req.amount.normalize();
     let taxes = taxes.map(|t| t.normalize());
     let booking_id = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO bookings (id, account_id, kind, day, amount, taxes, note, source)
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'manual')",
+        "INSERT INTO bookings (id, account_id, kind, day, amount, taxes, note, source, balance_applied)
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'manual', ?)",
     )
     .bind(booking_id.to_string())
     .bind(account_id.to_string())
@@ -254,11 +255,11 @@ pub async fn create_booking(
     .bind(amount.to_string())
     .bind(taxes.map(|t| t.to_string()))
     .bind(&note)
+    .bind(req.update_balance)
     .execute(&mut *tx)
     .await?;
     if req.update_balance {
-        let net = amount - taxes.unwrap_or_default();
-        let delta = if req.kind.is_credit() { net } else { -net };
+        let delta = balance_delta(req.kind, amount, taxes);
         if !shift_balance(&mut tx, account_id, day, delta).await? {
             return Err(AppError::invalid(
                 "a newer balance is recorded; save the booking without changing the balance",
@@ -281,7 +282,8 @@ pub async fn create_booking(
     ))
 }
 
-/// Delete a booking. Balances stay as they are.
+/// Delete a booking. A balance change it made is undone, unless a newer
+/// balance was recorded since.
 #[utoipa::path(
     delete,
     path = "/api/v1/portfolios/{id}/accounts/{account_id}/bookings/{booking_id}",
@@ -299,17 +301,29 @@ pub async fn delete_booking(
     user: CurrentUser,
     Path((id, account_id, booking_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let mut db = state.db.acquire().await?;
-    authorize(&mut *db, id, &user, Action::EditData).await?;
-    account_terms(&mut db, id, account_id).await?;
-    let done = sqlx::query("DELETE FROM bookings WHERE id = ? AND account_id = ?")
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::EditData).await?;
+    account_terms(&mut tx, id, account_id).await?;
+    type Row = (String, String, String, Option<String>, bool);
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT kind, day, amount, taxes, balance_applied FROM bookings WHERE id = ? AND account_id = ?",
+    )
+    .bind(booking_id.to_string())
+    .bind(account_id.to_string())
+    .fetch_optional(&mut *tx)
+    .await?;
+    let (kind, day, amount, taxes, applied) = row.ok_or(AppError::NotFound("booking"))?;
+    sqlx::query("DELETE FROM bookings WHERE id = ?")
         .bind(booking_id.to_string())
-        .bind(account_id.to_string())
-        .execute(&mut *db)
+        .execute(&mut *tx)
         .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("booking"));
+    if applied {
+        let taxes = taxes.as_deref().map(decimal).transpose()?;
+        let delta = balance_delta(from_db(&kind)?, decimal(&amount)?, taxes);
+        // A newer balance already tells what the account holds.
+        shift_balance(&mut tx, account_id, date(&day)?, -delta).await?;
     }
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -349,29 +363,29 @@ fn booking_window(start: NaiveDate, end: NaiveDate) -> (NaiveDate, NaiveDate) {
     (start + Days::new(7), end + Days::new(7))
 }
 
-/// The period whose [`booking_window`] holds `day`.
-fn period_of(interval: InterestInterval, day: NaiveDate) -> (NaiveDate, NaiveDate) {
-    let start = interval.period_start(day - Days::new(7));
-    (start, interval.period_end(start))
+/// How a booking changes the balance: interest net of taxes.
+fn balance_delta(kind: BookingKind, amount: Decimal, taxes: Option<Decimal>) -> Decimal {
+    let net = amount - taxes.unwrap_or_default();
+    if kind.is_credit() { net } else { -net }
 }
 
-/// The day of the interest that automatic booking already credited for the
-/// period an interest booking on `day` counts for, if it did.
+/// The day of an automatic interest credit whose [`booking_window`] holds
+/// `day`: an interest booking then would count for a period it already
+/// covers. Uses the range each credit covered, whatever the terms are now.
 async fn calculated_for(
     db: &mut SqliteConnection,
     account_id: Uuid,
-    interval: InterestInterval,
     day: NaiveDate,
 ) -> ApiResult<Option<String>> {
-    let (start, end) = period_of(interval, day);
-    let (from, to) = booking_window(start, end);
     Ok(sqlx::query_scalar(
         "SELECT day FROM bookings WHERE account_id = ? AND kind = 'interest'
-             AND source = 'calculated' AND day >= ? AND day <= ? LIMIT 1",
+             AND source = 'calculated' AND covers_from IS NOT NULL
+             AND date(covers_from, '+7 days') <= ? AND date(covers_to, '+7 days') >= ?
+         LIMIT 1",
     )
     .bind(account_id.to_string())
-    .bind(day_text(from))
-    .bind(day_text(to))
+    .bind(day_text(day))
+    .bind(day_text(day))
     .fetch_optional(&mut *db)
     .await?)
 }
@@ -491,7 +505,7 @@ pub async fn book_due(db: &SqlitePool, today: NaiveDate) -> anyhow::Result<usize
     Ok(booked)
 }
 
-async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<usize> {
+pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<usize> {
     let mut tx = db.begin().await?;
     // Read inside the transaction: the terms may have changed meanwhile.
     type Terms = (Option<String>, Option<String>, bool, Option<String>);
@@ -532,19 +546,24 @@ async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<
         .fetch_one(&mut *tx)
         .await?;
         if amount > Decimal::ZERO && already == 0 {
+            let applied = shift_balance(&mut tx, account_id, end, amount).await?;
+            if applied {
+                balances = load_balances(&mut tx, account_id).await?;
+            }
             sqlx::query(
-                "INSERT INTO bookings (id, account_id, kind, day, amount, source)
-                 VALUES (?, ?, 'interest', ?, ?, 'calculated')",
+                "INSERT INTO bookings
+                     (id, account_id, kind, day, amount, source, balance_applied, covers_from, covers_to)
+                 VALUES (?, ?, 'interest', ?, ?, 'calculated', ?, ?, ?)",
             )
             .bind(Uuid::now_v7().to_string())
             .bind(id)
             .bind(day_text(end))
             .bind(amount.normalize().to_string())
+            .bind(applied)
+            .bind(day_text(start))
+            .bind(day_text(end))
             .execute(&mut *tx)
             .await?;
-            if shift_balance(&mut tx, account_id, end, amount).await? {
-                balances = load_balances(&mut tx, account_id).await?;
-            }
             booked += 1;
         }
         until = end;
@@ -678,14 +697,5 @@ mod tests {
             next_range(q, d(2026, 6, 30)),
             Some((d(2026, 7, 1), d(2026, 9, 30)))
         );
-    }
-
-    #[test]
-    fn interest_bookings_count_for_the_period_of_their_window() {
-        let m = InterestInterval::Monthly;
-        // Credited on 3 June: May's interest.
-        assert_eq!(period_of(m, d(2026, 6, 3)), (d(2026, 5, 1), d(2026, 5, 31)));
-        assert_eq!(period_of(m, d(2026, 5, 31)), (d(2026, 5, 1), d(2026, 5, 31)));
-        assert_eq!(period_of(m, d(2026, 6, 8)), (d(2026, 6, 1), d(2026, 6, 30)));
     }
 }

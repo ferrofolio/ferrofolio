@@ -17,6 +17,11 @@ CREATE TABLE bookings (
     taxes       TEXT,                                    -- interest only
     note        TEXT,
     source      TEXT NOT NULL DEFAULT 'manual',
+    -- The booking changed the balance; deleting it undoes that.
+    balance_applied INTEGER NOT NULL DEFAULT 0,
+    -- Automatic booking: the days whose interest it credits.
+    covers_from TEXT,                                    -- YYYY-MM-DD
+    covers_to   TEXT,                                    -- YYYY-MM-DD
     created_at  TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX bookings_account ON bookings (account_id, day);
