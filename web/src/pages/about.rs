@@ -182,8 +182,9 @@ pub fn AboutCard() -> impl IntoView {
             <CardHeader>
                 <CardTitle>"Über ferrofolio"</CardTitle>
                 <CardDescription>
-                    "Selbst gehostetes Finanz-Dashboard, Open Source unter AGPL-3.0. "
-                    {external(format!("{REPOSITORY_URL}/releases"), LINK, "Alle Versionen".into())}
+                    "Selbst gehostetes Finanz-Dashboard, Open Source unter AGPL-3.0. Alle Versionen mit ihren Änderungen findest du "
+                    {external(format!("{REPOSITORY_URL}/releases"), LINK, "auf GitHub".into())}
+                    "."
                 </CardDescription>
             </CardHeader>
             <CardContent>
