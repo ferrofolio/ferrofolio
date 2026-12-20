@@ -112,7 +112,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
     tracing::info!(address = %config.listen, admin_dashboard = config.admin_dashboard, "ferrofolio listening");
     let state = app::state(config, pool)?;
     if state.config.demo {
-        ferrofolio_server::demo::ensure_seeded(&state)
+        // Start from a clean demo every time, so nothing a visitor added
+        // (e.g. a passkey) survives a restart, even with resets off.
+        ferrofolio_server::demo::reset(&state)
             .await
             .context("cannot seed the demo data")?;
         ferrofolio_server::demo::spawn_resets(state.clone());

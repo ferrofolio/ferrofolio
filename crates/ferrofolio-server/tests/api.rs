@@ -1177,7 +1177,7 @@ async fn demo_login_cannot_be_locked_by_visitors() {
     let state = app::state(config, pool.clone()).unwrap();
     ferrofolio_server::demo::ensure_seeded(&state).await.unwrap();
     let s = TestServer {
-        app: app::router_with(state),
+        app: app::router_with(state.clone()),
         dir,
         db: pool,
     };
@@ -1222,4 +1222,28 @@ async fn demo_login_cannot_be_locked_by_visitors() {
         )
         .await;
     assert_eq!(res.status, 403, "{}", res.body);
+
+    // A login method left over from before (as an older server allowed) is
+    // gone after the reset that every demo start runs.
+    let user_id: String = sqlx::query_scalar("SELECT id FROM users WHERE username = ?")
+        .bind(ferrofolio_server::demo::USERNAME)
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
+         VALUES (?, ?, 'oidc', 'https://idp.example.org', 'visitor')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&user_id)
+    .execute(&s.db)
+    .await
+    .unwrap();
+    ferrofolio_server::demo::reset(&state).await.unwrap();
+    let t = login(ferrofolio_server::demo::PASSWORD).await.body["token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let creds = s.get("/api/v1/auth/credentials", &t).await;
+    assert_eq!(creds.body.as_array().unwrap().len(), 1, "{}", creds.body);
 }
