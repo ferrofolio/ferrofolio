@@ -14,6 +14,7 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
+| Bank connections | `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
 | Admin | `admin/invitations` |
 

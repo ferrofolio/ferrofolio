@@ -340,8 +340,10 @@ pub fn Bookings(
                         });
                     };
                     let extras = [
+                        b.counterparty.clone(),
                         b.taxes.map(|t| format!("Steuern {}", money(&t))),
                         (b.source == "calculated").then(|| "automatisch berechnet".to_owned()),
+                        (b.source == "enable_banking").then(|| "von der Bank".to_owned()),
                         b.note.clone(),
                     ]
                     .into_iter()

@@ -15,7 +15,9 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::AppState;
-use crate::{accounts, auth, bookings, history, investments, market, portfolios, transactions};
+use crate::{
+    accounts, auth, bookings, enable_banking, history, investments, market, portfolios, transactions,
+};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -62,6 +64,7 @@ pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .merge(portfolios::routes())
         .merge(accounts::routes())
         .merge(bookings::routes())
+        .merge(enable_banking::routes())
         .merge(investments::routes())
         .merge(market::routes())
         .merge(history::routes())
@@ -203,6 +206,7 @@ pub async fn system(State(state): State<AppState>) -> crate::error::ApiResult<Js
         setup,
         admin_dashboard: c.admin_dashboard,
         encryption: c.encryption,
+        bank_sync: state.banking.is_some(),
         demo: c.demo.then(|| DemoInfo {
             username: crate::demo::USERNAME.into(),
             password: crate::demo::PASSWORD.into(),

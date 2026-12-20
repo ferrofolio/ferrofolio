@@ -1,0 +1,436 @@
+//! Bank sync against a mocked Enable Banking API.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use axum::body::Body;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use http_body_util::BodyExt;
+use rsa::pkcs8::EncodePrivateKey;
+use serde_json::{Value, json};
+use tower::ServiceExt;
+
+use ferrofolio_server::{Config, app, db};
+
+const IBAN: &str = "DE89370400440532013000";
+
+#[derive(Default)]
+struct Mock {
+    /// `state` of the last login started.
+    state: Option<String>,
+    /// PSU user agent of each balance read (`None`: background).
+    psu: Vec<Option<String>>,
+    deleted: Vec<String>,
+    rate_limited: bool,
+}
+
+type Shared = Arc<Mutex<Mock>>;
+
+fn authorized(headers: &HeaderMap) -> bool {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|jwt| jwt.split('.').count() == 3)
+}
+
+async fn aspsps(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
+    if !authorized(&headers) {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
+    assert_eq!(q.get("country").map(String::as_str), Some("DE"));
+    Json(json!({"aspsps": [
+        {"name": "Testbank", "country": "DE", "maximum_consent_validity": 90 * 86_400},
+        {"name": "Andere Bank", "country": "DE"}
+    ]}))
+    .into_response()
+}
+
+async fn auth(State(m): State<Shared>, Json(body): Json<Value>) -> impl IntoResponse {
+    assert_eq!(body["aspsp"]["name"], "Testbank");
+    assert!(
+        body["redirect_url"]
+            .as_str()
+            .unwrap()
+            .ends_with("/api/v1/connections/enable-banking/callback")
+    );
+    m.lock().unwrap().state = Some(body["state"].as_str().unwrap().to_owned());
+    Json(json!({"url": "https://bank.example/login", "authorization_id": "a1"}))
+}
+
+async fn sessions(Json(body): Json<Value>) -> impl IntoResponse {
+    assert_eq!(body["code"], "the-code");
+    Json(json!({
+        "session_id": "s1",
+        "access": {"valid_until": "2099-01-01T00:00:00Z"},
+        "accounts": [
+            {"uid": "acc-giro", "account_id": {"iban": IBAN}, "name": "Girokonto", "currency": "EUR", "cash_account_type": "CACC"},
+            {"uid": "acc-tg", "account_id": {"iban": "DE02120300000000202051"}, "product": "Tagesgeld", "currency": "EUR", "cash_account_type": "SVGS"}
+        ]
+    }))
+}
+
+async fn balances(State(m): State<Shared>, headers: HeaderMap, Path(uid): Path<String>) -> impl IntoResponse {
+    let mut m = m.lock().unwrap();
+    if m.rate_limited {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({"error": "ASPSP_RATE_LIMIT_EXCEEDED", "message": "limit"})),
+        )
+            .into_response();
+    }
+    m.psu.push(
+        headers
+            .get("psu-user-agent")
+            .map(|v| v.to_str().unwrap().to_owned()),
+    );
+    let amount = if uid == "acc-giro" { "2345.67" } else { "10000.00" };
+    Json(json!({"balances": [
+        {"balance_amount": {"currency": "EUR", "amount": "1.00"}, "balance_type": "ITAV"},
+        {"balance_amount": {"currency": "EUR", "amount": amount}, "balance_type": "CLBD"}
+    ]}))
+    .into_response()
+}
+
+async fn transactions(
+    Path(uid): Path<String>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    assert!(q.contains_key("date_from"));
+    let today = chrono::Utc::now().date_naive();
+    let day = |n: u64| (today - chrono::Days::new(n)).to_string();
+    if uid == "acc-tg" {
+        return Json(json!({"transactions": [
+            {"entry_reference": "tg-1", "transaction_amount": {"currency": "EUR", "amount": "21.50"},
+             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(3),
+             "remittance_information": ["Zinsgutschrift"]}
+        ]}));
+    }
+    match q.get("continuation_key").map(String::as_str) {
+        None => Json(json!({"continuation_key": "page2", "transactions": [
+            {"entry_reference": "g-1", "transaction_amount": {"currency": "EUR", "amount": "3000"},
+             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(10),
+             "debtor": {"name": "Arbeitgeber GmbH"}, "remittance_information": ["Gehalt"]},
+            {"entry_reference": "g-2", "transaction_amount": {"currency": "EUR", "amount": "-54.20"},
+             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(5),
+             "creditor": {"name": "Supermarkt"}}
+        ]})),
+        Some(_) => Json(json!({"transactions": [
+            // No id: deduplicated by its content.
+            {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
+             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(2),
+             "creditor": {"name": "Streaming"}},
+            {"entry_reference": "g-4", "transaction_amount": {"currency": "EUR", "amount": "100"},
+             "credit_debit_indicator": "DBIT", "status": "PDNG", "booking_date": day(0)}
+        ]})),
+    }
+}
+
+async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
+    m.lock().unwrap().deleted.push(id);
+    Json(json!({}))
+}
+
+async fn mock(m: Shared) -> String {
+    let app = Router::new()
+        .route("/aspsps", get(aspsps))
+        .route("/auth", post(auth))
+        .route("/sessions", post(sessions))
+        .route("/sessions/{id}", delete(delete_session))
+        .route("/accounts/{uid}/balances", get(balances))
+        .route("/accounts/{uid}/transactions", get(transactions))
+        .with_state(m);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+struct Server {
+    app: Router,
+    dir: std::path::PathBuf,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Server {
+    async fn new(eb_url: &str) -> Self {
+        let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
+        let dir = std::env::temp_dir().join(format!("ferrofolio-eb-{}", uuid::Uuid::now_v7()));
+        let map: HashMap<String, String> = [
+            ("DATA_DIR", dir.to_string_lossy().into_owned()),
+            ("QUOTES_PROVIDERS", "off".into()),
+            ("FX_RATES", "off".into()),
+            ("PUBLIC_URL", "https://finanzen.example".into()),
+            ("ENABLE_BANKING_APP_ID", "app-1".into()),
+            ("ENABLE_BANKING_KEY", pem),
+            ("ENABLE_BANKING_URL", eb_url.into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (format!("FERROFOLIO_{k}"), v))
+        .collect();
+        let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+        let pool = db::connect(&config).await.unwrap();
+        Server {
+            app: app::router(config, pool).unwrap(),
+            dir,
+        }
+    }
+
+    async fn call(
+        &self,
+        method: Method,
+        uri: &str,
+        token: Option<&str>,
+        body: Option<Value>,
+    ) -> (u16, Value, HeaderMap) {
+        let mut req = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header(header::USER_AGENT, "TestBrowser/1.0");
+        if let Some(t) = token {
+            req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        let body = match body {
+            Some(v) => {
+                req = req.header(header::CONTENT_TYPE, "application/json");
+                Body::from(v.to_string())
+            }
+            None => Body::empty(),
+        };
+        let res = self.app.clone().oneshot(req.body(body).unwrap()).await.unwrap();
+        let status = res.status().as_u16();
+        let headers = res.headers().clone();
+        let bytes = res.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
+        (status, body, headers)
+    }
+}
+
+#[tokio::test]
+async fn connect_a_bank_and_sync() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let (_, body, _) = s
+        .call(
+            Method::POST,
+            "/api/v1/auth/signup",
+            None,
+            Some(json!({"username": "alice", "password": "a long password"})),
+        )
+        .await;
+    let token = body["token"].as_str().unwrap().to_owned();
+    let t = Some(token.as_str());
+    let (_, system, _) = s.call(Method::GET, "/api/v1/system", None, None).await;
+    assert_eq!(system["bank_sync"], true);
+    let (_, p, _) = s
+        .call(
+            Method::POST,
+            "/api/v1/portfolios",
+            t,
+            Some(json!({"name": "Family"})),
+        )
+        .await;
+    let pid = p["id"].as_str().unwrap().to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    // Tracked by hand so far; the bank's account with this IBAN joins it.
+    let (_, giro, _) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            t,
+            Some(json!({"name": "Giro", "kind": "checking", "iban": IBAN})),
+        )
+        .await;
+    let giro = giro["id"].as_str().unwrap().to_owned();
+
+    let (status, banks, _) = s.call(Method::GET, "/api/v1/banks?country=de", t, None).await;
+    assert_eq!(status, 200, "{banks}");
+    assert_eq!(banks[0]["name"], "Andere Bank");
+    assert_eq!(banks[1]["max_consent_days"], 90);
+
+    let (status, started, _) = s
+        .call(
+            Method::POST,
+            &format!("{base}/connections"),
+            t,
+            Some(json!({"bank_name": "Testbank", "country": "DE", "return_to": "/#/portfolio/x/konten"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{started}");
+    assert_eq!(started["url"], "https://bank.example/login");
+    let unknown = s
+        .call(
+            Method::POST,
+            &format!("{base}/connections"),
+            t,
+            Some(json!({"bank_name": "Gibt es nicht", "country": "DE"})),
+        )
+        .await;
+    assert_eq!(unknown.0, 404);
+    // Pending connections are not listed.
+    let (_, list, _) = s.call(Method::GET, &format!("{base}/connections"), t, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 0);
+
+    // A made-up state goes nowhere.
+    let (status, _, headers) = s
+        .call(
+            Method::GET,
+            "/api/v1/connections/enable-banking/callback?code=x&state=forged",
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 303);
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("bank_error=expired")
+    );
+
+    let state = m.lock().unwrap().state.clone().unwrap();
+    let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+    let (status, _, headers) = s.call(Method::GET, &callback, None, None).await;
+    assert_eq!(status, 303);
+    assert_eq!(
+        headers[header::LOCATION].to_str().unwrap(),
+        "https://finanzen.example/#/portfolio/x/konten?bank=connected"
+    );
+    // Used up.
+    let (_, _, headers) = s.call(Method::GET, &callback, None, None).await;
+    assert!(
+        headers[header::LOCATION]
+            .to_str()
+            .unwrap()
+            .contains("bank_error=expired")
+    );
+
+    let (_, list, _) = s.call(Method::GET, &format!("{base}/connections"), t, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let connection = &list[0];
+    assert_eq!(connection["status"], "active");
+    assert_eq!(connection["bank_name"], "Testbank");
+    let linked: Vec<&str> = connection["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["account_id"].as_str().unwrap())
+        .collect();
+    assert!(linked.contains(&giro.as_str()), "matched by IBAN");
+    let (_, accounts, _) = s.call(Method::GET, &format!("{base}/accounts"), t, None).await;
+    let accounts = accounts.as_array().unwrap();
+    assert_eq!(accounts.len(), 2);
+    let tagesgeld = accounts.iter().find(|a| a["name"] == "Tagesgeld").unwrap();
+    assert_eq!(tagesgeld["kind"], "savings");
+    assert_eq!(tagesgeld["institution"], "Testbank");
+
+    // A sync by the user, with their user agent. The first sync after the
+    // login may run at the same time; bookings are counted once either way.
+    let cid = connection["id"].as_str().unwrap().to_owned();
+    let (status, report, _) = s
+        .call(Method::POST, &format!("{base}/connections/{cid}/sync"), t, None)
+        .await;
+    assert_eq!(status, 200, "{report}");
+    assert_eq!(report["accounts"], 2);
+    assert_eq!(report["balances"], 2);
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let (_, again, _) = s
+        .call(Method::POST, &format!("{base}/connections/{cid}/sync"), t, None)
+        .await;
+    assert_eq!(again["bookings"], 0, "nothing new on the second read");
+    assert!(
+        m.lock()
+            .unwrap()
+            .psu
+            .iter()
+            .any(|ua| ua.as_deref() == Some("TestBrowser/1.0"))
+    );
+
+    let (_, giro_account, _) = s
+        .call(Method::GET, &format!("{base}/accounts/{giro}"), t, None)
+        .await;
+    assert_eq!(
+        giro_account["balance"]["amount"]["amount"], "2345.67",
+        "CLBD wins"
+    );
+    assert_eq!(giro_account["balance"]["source"], "enable_banking");
+    let (_, bookings, _) = s
+        .call(Method::GET, &format!("{base}/accounts/{giro}/bookings"), t, None)
+        .await;
+    let bookings = bookings.as_array().unwrap();
+    // Three booked; the pending one is left out.
+    assert_eq!(bookings.len(), 3, "{bookings:?}");
+    let salary = bookings.iter().find(|b| b["note"] == "Gehalt").unwrap();
+    assert_eq!(salary["kind"], "deposit");
+    assert_eq!(salary["counterparty"], "Arbeitgeber GmbH");
+    let shop = bookings
+        .iter()
+        .find(|b| b["counterparty"] == "Supermarkt")
+        .unwrap();
+    assert_eq!(shop["kind"], "withdrawal");
+    assert_eq!(shop["amount"]["amount"], "54.2");
+    let tg = tagesgeld["id"].as_str().unwrap();
+    let (_, interest, _) = s
+        .call(Method::GET, &format!("{base}/accounts/{tg}/interest"), t, None)
+        .await;
+    assert_eq!(
+        interest["received"]["amount"], "21.5",
+        "interest recognised: {interest}"
+    );
+
+    // Rate limit: the connection pauses and says why.
+    m.lock().unwrap().rate_limited = true;
+    let (status, _, _) = s
+        .call(Method::POST, &format!("{base}/connections/{cid}/sync"), t, None)
+        .await;
+    assert_eq!(status, 502);
+    let (_, list, _) = s.call(Method::GET, &format!("{base}/connections"), t, None).await;
+    assert!(list[0]["paused_until"].is_string());
+    assert!(list[0]["last_error"].as_str().unwrap().contains("rate limit"));
+
+    // Disconnecting ends the session at the bank and keeps the accounts.
+    let (status, _, _) = s
+        .call(Method::DELETE, &format!("{base}/connections/{cid}"), t, None)
+        .await;
+    assert_eq!(status, 204);
+    assert_eq!(m.lock().unwrap().deleted, vec!["s1".to_owned()]);
+    let (_, accounts, _) = s.call(Method::GET, &format!("{base}/accounts"), t, None).await;
+    assert_eq!(accounts.as_array().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn without_configuration_bank_sync_is_off() {
+    let dir = std::env::temp_dir().join(format!("ferrofolio-eb-{}", uuid::Uuid::now_v7()));
+    let map: HashMap<String, String> = [
+        (
+            "FERROFOLIO_DATA_DIR".to_owned(),
+            dir.to_string_lossy().into_owned(),
+        ),
+        ("FERROFOLIO_QUOTES_PROVIDERS".to_owned(), "off".to_owned()),
+    ]
+    .into();
+    let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+    assert!(config.enable_banking.is_none());
+    // A key without an id, or a broken key, is refused at start.
+    let half: HashMap<String, String> = [("FERROFOLIO_ENABLE_BANKING_KEY".to_owned(), "x".to_owned())].into();
+    assert!(Config::from_lookup(|k| half.get(k).cloned()).is_err());
+    let broken: HashMap<String, String> = [
+        ("FERROFOLIO_ENABLE_BANKING_KEY".to_owned(), "not a key".to_owned()),
+        ("FERROFOLIO_ENABLE_BANKING_APP_ID".to_owned(), "a".to_owned()),
+        ("FERROFOLIO_PUBLIC_URL".to_owned(), "https://x.example".to_owned()),
+    ]
+    .into();
+    let err = Config::from_lookup(|k| broken.get(k).cloned()).unwrap_err();
+    assert!(err.to_string().contains("ENABLE_BANKING_KEY"), "{err}");
+    let _ = std::fs::remove_dir_all(dir);
+}

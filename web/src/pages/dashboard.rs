@@ -468,7 +468,7 @@ pub fn Accounts(
         <Card>
             <CardHeader>
                 <CardTitle>"Konten"</CardTitle>
-                <CardDescription>"Stände trägst du manuell ein; Banksync folgt mit Enable Banking."</CardDescription>
+                <CardDescription>"Stände trägst du manuell ein oder holst sie über eine Bankverbindung."</CardDescription>
             </CardHeader>
             <CardContent class="grid gap-1">
                 <Show when=move || empty>

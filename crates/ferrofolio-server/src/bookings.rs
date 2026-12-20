@@ -97,6 +97,7 @@ type BookingRow = (
     Option<String>,
     Option<String>,
     String,
+    Option<String>,
 );
 
 async fn load_bookings(
@@ -105,14 +106,14 @@ async fn load_bookings(
     currency: Currency,
 ) -> ApiResult<Vec<Booking>> {
     let rows: Vec<BookingRow> = sqlx::query_as(
-        "SELECT id, kind, day, amount, taxes, note, source FROM bookings
+        "SELECT id, kind, day, amount, taxes, note, source, counterparty FROM bookings
          WHERE account_id = ? ORDER BY day DESC, created_at DESC, id DESC",
     )
     .bind(account_id.to_string())
     .fetch_all(&mut *db)
     .await?;
     rows.into_iter()
-        .map(|(id, kind, day, amount, taxes, note, source)| {
+        .map(|(id, kind, day, amount, taxes, note, source, counterparty)| {
             Ok(Booking {
                 id: parse_uuid(&id)?,
                 account_id,
@@ -126,6 +127,7 @@ async fn load_bookings(
                     .map(|t| Money::new(t, currency)),
                 note,
                 source,
+                counterparty,
             })
         })
         .collect()
@@ -267,6 +269,7 @@ pub async fn create_booking(
             taxes: taxes.map(|t| Money::new(t, currency)),
             note,
             source: "manual".into(),
+            counterparty: None,
         }),
     ))
 }
@@ -415,7 +418,9 @@ pub async fn book_due(db: &SqlitePool, today: NaiveDate) -> anyhow::Result<usize
     let accounts: Vec<(String,)> = sqlx::query_as(
         "SELECT id FROM accounts
          WHERE interest_auto = 1 AND interest_rate IS NOT NULL AND interest_interval IS NOT NULL
-             AND interest_booked_until IS NOT NULL AND archived = 0",
+             AND interest_booked_until IS NOT NULL AND archived = 0
+             -- A bank connection books the real interest.
+             AND id NOT IN (SELECT account_id FROM bank_accounts)",
     )
     .fetch_all(db)
     .await?;
@@ -519,6 +524,7 @@ mod tests {
             taxes: None,
             note: None,
             source: "manual".into(),
+            counterparty: None,
         }
     }
 

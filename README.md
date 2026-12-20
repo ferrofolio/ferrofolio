@@ -115,6 +115,31 @@ market-data crate; the code is our own.
 </details>
 
 <details>
+<summary><b>Bank sync (Enable Banking)</b></summary>
+
+Current and savings accounts can be read from the bank through
+[Enable Banking](https://enablebanking.com) (PSD2 account information): the
+balance and the booked transactions, which become bookings on the account;
+interest credits are recognised as interest. Each installation uses its own
+Enable Banking application: create one in the Enable Banking control panel,
+register `<FERROFOLIO_PUBLIC_URL>/api/v1/connections/enable-banking/callback`
+as redirect URL and set `FERROFOLIO_ENABLE_BANKING_APP_ID` and
+`FERROFOLIO_ENABLE_BANKING_KEY_FILE` (the private key). New applications start
+in the sandbox; for your own real accounts Enable Banking offers a restricted
+production mode.
+
+Under *Konten* you pick your bank and log in there. Accounts with an IBAN
+that is already tracked are taken over, the others are created. The backend
+reads every six hours (`FERROFOLIO_ENABLE_BANKING_SYNC`), since banks often
+allow only four reads a day without you; *Jetzt abrufen* reads at once and
+does not count against that limit. After a bank's rate limit a connection
+pauses for six hours. Consents run out after 90 to 180 days, depending on the
+bank: *Erneuern* asks the bank again and keeps the accounts. The backend must
+be able to reach `api.enablebanking.com`.
+
+</details>
+
+<details>
 <summary><b>Login methods</b></summary>
 
 - **Passkeys** are the preferred way in. An account can be created with a

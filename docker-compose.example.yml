@@ -60,6 +60,15 @@ services:
       # Foreign-currency prices are converted with ECB reference rates: ecb | off
       FERROFOLIO_FX_RATES: ecb
 
+      # Bank sync through Enable Banking (optional). Create your own
+      # application at https://enablebanking.com/cp/applications, register
+      # <FERROFOLIO_PUBLIC_URL>/api/v1/connections/enable-banking/callback as
+      # redirect URL and pass its id and private key (.pem).
+      # FERROFOLIO_ENABLE_BANKING_APP_ID: 00000000-0000-0000-0000-000000000000
+      # FERROFOLIO_ENABLE_BANKING_KEY_FILE: /run/secrets/enable_banking.pem
+      # Background reads (min. 1h, or off). Banks often allow four a day.
+      # FERROFOLIO_ENABLE_BANKING_SYNC: 6h
+
       # Admin area in the web UI (only with the web service)
       FERROFOLIO_ADMIN_DASHBOARD: "false"
 

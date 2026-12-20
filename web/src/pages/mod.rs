@@ -1,3 +1,4 @@
+pub mod banking;
 pub mod cash;
 pub mod chart;
 pub mod dashboard;

@@ -1,0 +1,424 @@
+//! A small client for the Enable Banking API: every request carries a JWT
+//! signed with the application's private key (RS256, `kid` = application
+//! id, one hour at most).
+//!
+//! API reference: <https://enablebanking.com/docs/api/reference/>
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use reqwest::{Method, StatusCode};
+use rsa::RsaPrivateKey;
+use rsa::pkcs1::DecodeRsaPrivateKey;
+use rsa::pkcs1v15::SigningKey;
+use rsa::pkcs8::DecodePrivateKey;
+use rsa::sha2::Sha256;
+use rsa::signature::{SignatureEncoding, Signer};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::config::EnableBankingConfig;
+
+/// Reads the application's private key, PKCS#8 or PKCS#1 PEM.
+pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
+    let key = RsaPrivateKey::from_pkcs8_pem(pem)
+        .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem))
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    Ok(SigningKey::<Sha256>::new(key))
+}
+
+/// Errors from Enable Banking or the bank behind it.
+#[derive(Debug, thiserror::Error)]
+pub enum EbError {
+    /// The bank allows no more reads for now (`ASPSP_RATE_LIMIT_EXCEEDED`).
+    #[error("the bank's rate limit is reached; try again later")]
+    RateLimited,
+    /// The consent is no longer valid; the user has to authorize again.
+    #[error("the bank connection has expired or was revoked")]
+    Expired,
+    #[error("Enable Banking answered {status}: {message}")]
+    Api { status: u16, message: String },
+    #[error("cannot reach Enable Banking: {0}")]
+    Network(String),
+}
+
+/// Who is at the keyboard, for reads the user started themselves: banks
+/// do not count those against the background limit.
+#[derive(Debug, Clone, Default)]
+pub struct Psu {
+    pub ip: Option<String>,
+    pub user_agent: Option<String>,
+}
+
+pub struct Client {
+    http: reqwest::Client,
+    base: String,
+    app_id: String,
+    key: SigningKey<Sha256>,
+}
+
+impl Client {
+    pub fn new(config: &EnableBankingConfig) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("ferrofolio/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            http,
+            base: config.api_url.clone(),
+            app_id: config.app_id.clone(),
+            key: signing_key(config.private_key.expose())?,
+        })
+    }
+
+    /// A fresh JWT for one request.
+    fn jwt(&self) -> String {
+        let now = chrono::Utc::now().timestamp();
+        let header = json!({ "typ": "JWT", "alg": "RS256", "kid": self.app_id });
+        let claims = json!({
+            "iss": "enablebanking.com",
+            "aud": "api.enablebanking.com",
+            "iat": now,
+            "exp": now + 3600,
+        });
+        let input = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature = self.key.sign(input.as_bytes());
+        format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+    }
+
+    async fn send<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<Value>,
+        psu: Option<&Psu>,
+    ) -> Result<T, EbError> {
+        let mut req = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .bearer_auth(self.jwt())
+            .query(query);
+        if let Some(psu) = psu {
+            if let Some(ip) = &psu.ip {
+                req = req.header("Psu-Ip-Address", ip);
+            }
+            if let Some(ua) = &psu.user_agent {
+                req = req.header("Psu-User-Agent", ua);
+            }
+        }
+        if let Some(body) = body {
+            req = req.json(&body);
+        }
+        let res = req.send().await.map_err(|e| EbError::Network(e.to_string()))?;
+        let status = res.status();
+        let text = res.text().await.map_err(|e| EbError::Network(e.to_string()))?;
+        if status.is_success() {
+            let text = if text.trim().is_empty() { "null" } else { &text };
+            return serde_json::from_str(text).map_err(|e| EbError::Api {
+                status: status.as_u16(),
+                message: format!("unexpected answer: {e}"),
+            });
+        }
+        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        let code = body["error"]
+            .as_str()
+            .or(body["code"].as_str())
+            .unwrap_or_default();
+        let message = body["message"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| text.chars().take(300).collect());
+        if status == StatusCode::TOO_MANY_REQUESTS || code.contains("RATE_LIMIT") {
+            return Err(EbError::RateLimited);
+        }
+        if code.contains("EXPIRED")
+            || code.contains("CLOSED")
+            || code.contains("REVOKED")
+            || code == "SESSION_DOES_NOT_EXIST"
+            || code == "ACCESS_DENIED"
+        {
+            return Err(EbError::Expired);
+        }
+        Err(EbError::Api {
+            status: status.as_u16(),
+            message: if code.is_empty() {
+                message
+            } else {
+                format!("{code}: {message}")
+            },
+        })
+    }
+
+    /// Banks of a country.
+    pub async fn aspsps(&self, country: &str) -> Result<Vec<Aspsp>, EbError> {
+        #[derive(Deserialize)]
+        struct Res {
+            aspsps: Vec<Aspsp>,
+        }
+        let res: Res = self
+            .send(
+                Method::GET,
+                "/aspsps",
+                &[("country", country.to_owned())],
+                None,
+                None,
+            )
+            .await?;
+        Ok(res.aspsps)
+    }
+
+    /// Starts the bank login; returns the URL to send the user to.
+    pub async fn start_auth(
+        &self,
+        bank: &str,
+        country: &str,
+        valid_until: chrono::DateTime<chrono::Utc>,
+        state: &str,
+        redirect_url: &str,
+        psu: &Psu,
+    ) -> Result<String, EbError> {
+        #[derive(Deserialize)]
+        struct Res {
+            url: String,
+        }
+        let body = json!({
+            "access": { "valid_until": valid_until.to_rfc3339_opts(chrono::SecondsFormat::Secs, true) },
+            "aspsp": { "name": bank, "country": country },
+            "state": state,
+            "redirect_url": redirect_url,
+            "psu_type": "personal",
+        });
+        let res: Res = self
+            .send(Method::POST, "/auth", &[], Some(body), Some(psu))
+            .await?;
+        Ok(res.url)
+    }
+
+    /// Turns the code from the bank's redirect into a session.
+    pub async fn create_session(&self, code: &str) -> Result<Session, EbError> {
+        self.send(
+            Method::POST,
+            "/sessions",
+            &[],
+            Some(json!({ "code": code })),
+            None,
+        )
+        .await
+    }
+
+    /// Ends a session at the bank (revokes the consent).
+    pub async fn delete_session(&self, session_id: &str) -> Result<(), EbError> {
+        let _: Value = self
+            .send(
+                Method::DELETE,
+                &format!("/sessions/{session_id}"),
+                &[],
+                None,
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub async fn balances(&self, account: &str, psu: Option<&Psu>) -> Result<Vec<EbBalance>, EbError> {
+        #[derive(Deserialize)]
+        struct Res {
+            #[serde(default)]
+            balances: Vec<EbBalance>,
+        }
+        let res: Res = self
+            .send(
+                Method::GET,
+                &format!("/accounts/{account}/balances"),
+                &[],
+                None,
+                psu,
+            )
+            .await?;
+        Ok(res.balances)
+    }
+
+    /// One page of transactions from `date_from` on.
+    pub async fn transactions(
+        &self,
+        account: &str,
+        date_from: chrono::NaiveDate,
+        continuation_key: Option<&str>,
+        psu: Option<&Psu>,
+    ) -> Result<TransactionPage, EbError> {
+        let mut query = vec![("date_from", date_from.format("%Y-%m-%d").to_string())];
+        if let Some(k) = continuation_key {
+            query.push(("continuation_key", k.to_owned()));
+        }
+        self.send(
+            Method::GET,
+            &format!("/accounts/{account}/transactions"),
+            &query,
+            None,
+            psu,
+        )
+        .await
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Aspsp {
+    pub name: String,
+    pub country: String,
+    #[serde(default)]
+    pub logo: Option<String>,
+    /// Longest consent the bank grants, in seconds.
+    #[serde(default)]
+    pub maximum_consent_validity: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Session {
+    pub session_id: String,
+    #[serde(default)]
+    pub accounts: Vec<EbAccount>,
+    #[serde(default)]
+    pub access: Option<Access>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Access {
+    pub valid_until: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EbAccount {
+    pub uid: String,
+    #[serde(default)]
+    pub account_id: Option<AccountId>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub details: Option<String>,
+    #[serde(default)]
+    pub product: Option<String>,
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// ISO 20022 code: CACC (current), SVGS (savings), CARD, ...
+    #[serde(default)]
+    pub cash_account_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AccountId {
+    #[serde(default)]
+    pub iban: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Amount {
+    pub currency: String,
+    pub amount: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EbBalance {
+    pub balance_amount: Amount,
+    /// CLBD (booked, end of day), ITBD/ITAV (interim), XPCD, CLAV, ...
+    #[serde(default)]
+    pub balance_type: Option<String>,
+    #[serde(default)]
+    pub reference_date: Option<chrono::NaiveDate>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct TransactionPage {
+    #[serde(default)]
+    pub transactions: Vec<EbTransaction>,
+    #[serde(default)]
+    pub continuation_key: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Party {
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BankTransactionCode {
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub code: Option<String>,
+    #[serde(default)]
+    pub sub_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct EbTransaction {
+    #[serde(default)]
+    pub entry_reference: Option<String>,
+    #[serde(default)]
+    pub transaction_id: Option<String>,
+    pub transaction_amount: Amount,
+    /// CRDT (money in) or DBIT (money out).
+    pub credit_debit_indicator: String,
+    /// BOOK, PDNG, ...
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub booking_date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub value_date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub transaction_date: Option<chrono::NaiveDate>,
+    #[serde(default)]
+    pub creditor: Option<Party>,
+    #[serde(default)]
+    pub debtor: Option<Party>,
+    #[serde(default)]
+    pub remittance_information: Option<Vec<String>>,
+    #[serde(default)]
+    pub bank_transaction_code: Option<BankTransactionCode>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rsa::pkcs8::EncodePrivateKey;
+
+    #[test]
+    fn signs_a_jwt_with_the_app_id_as_kid() {
+        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
+        let config = EnableBankingConfig {
+            app_id: "app-123".into(),
+            private_key: crate::config::Secret::new(pem.to_string()),
+            api_url: "http://localhost".into(),
+            sync_interval: None,
+        };
+        let client = Client::new(&config).unwrap();
+        let jwt = client.jwt();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+        let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+        assert_eq!(header["kid"], "app-123");
+        assert_eq!(header["alg"], "RS256");
+        let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+        assert_eq!(claims["aud"], "api.enablebanking.com");
+        assert_eq!(
+            claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(),
+            3600
+        );
+        // The signature verifies with the public key.
+        use rsa::signature::Verifier;
+        let verifying = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key.to_public_key());
+        let signature =
+            rsa::pkcs1v15::Signature::try_from(URL_SAFE_NO_PAD.decode(parts[2]).unwrap().as_slice()).unwrap();
+        verifying
+            .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
+            .unwrap();
+    }
+}

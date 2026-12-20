@@ -67,6 +67,8 @@ impl Page {
     }
 
     fn from_hash(hash: &str) -> Page {
+        // Parameters after the route (e.g. `?bank=connected`) are for the page.
+        let hash = hash.split_once('?').map_or(hash, |(route, _)| route);
         if let Some(page) = Self::detail_from_hash(hash) {
             return page;
         }

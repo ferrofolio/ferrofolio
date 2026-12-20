@@ -651,6 +651,9 @@ pub struct Booking {
     /// Taxes withheld from interest.
     pub taxes: Option<Money>,
     pub note: Option<String>,
+    /// Who paid or was paid, for bookings from a bank.
+    #[serde(default)]
+    pub counterparty: Option<String>,
     /// `manual`, `calculated` (booked automatically from the interest
     /// terms), `enable_banking` or a plugin.
     pub source: String,

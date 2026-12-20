@@ -133,7 +133,7 @@ fn redirect_uri(state: &AppState) -> ApiResult<String> {
 /// Where to send the browser afterwards: a path on the public URL, or a URL
 /// on one of the allowed web UI origins. Anything else would be an open
 /// redirect.
-fn return_url(state: &AppState, requested: Option<&str>) -> ApiResult<Url> {
+pub(crate) fn return_url(state: &AppState, requested: Option<&str>) -> ApiResult<Url> {
     let base = state
         .config
         .public_url

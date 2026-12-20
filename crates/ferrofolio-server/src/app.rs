@@ -21,12 +21,18 @@ pub struct AppState {
     pub db: SqlitePool,
     pub auth: Arc<AuthState>,
     pub market: Arc<Market>,
+    /// Enable Banking, when configured.
+    pub banking: Option<Arc<crate::enable_banking::client::Client>>,
 }
 
 pub fn state(config: Config, db: SqlitePool) -> anyhow::Result<AppState> {
     Ok(AppState {
         auth: Arc::new(AuthState::new(&config)?),
         market: Arc::new(Market::new(&config.quotes)?),
+        banking: match &config.enable_banking {
+            Some(c) => Some(Arc::new(crate::enable_banking::client::Client::new(c)?)),
+            None => None,
+        },
         config: Arc::new(config),
         db,
     })
