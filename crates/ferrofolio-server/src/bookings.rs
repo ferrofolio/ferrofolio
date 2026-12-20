@@ -335,14 +335,19 @@ pub async fn interest_summary(
     Ok(Json(summarize(today, currency, terms, &balances, &bookings)))
 }
 
-/// Interest booked for a period: from a week after its start to a week
-/// after its end, since banks often credit in the first days of the next.
+/// The days whose interest bookings count for a period: from a week after
+/// its start to a week after its end, since banks often credit in the first
+/// days of the next. Windows of adjacent periods meet without a gap.
+fn booking_window(start: NaiveDate, end: NaiveDate) -> (NaiveDate, NaiveDate) {
+    (start + Days::new(7), end + Days::new(7))
+}
+
+/// Interest booked for a period, see [`booking_window`].
 fn booked_in(bookings: &[Booking], start: NaiveDate, end: NaiveDate) -> Option<Decimal> {
-    let from = start + Days::new(7);
-    let to = end + Days::new(7);
+    let (from, to) = booking_window(start, end);
     let mut found = None;
     for b in bookings {
-        if b.kind == BookingKind::Interest && b.day > from && b.day <= to {
+        if b.kind == BookingKind::Interest && b.day >= from && b.day <= to {
             *found.get_or_insert(Decimal::ZERO) += b.amount.amount;
         }
     }
@@ -376,7 +381,7 @@ fn summarize(
     let period = |start: NaiveDate, end: NaiveDate, rate: Decimal| InterestPeriod {
         start,
         end,
-        estimate: money(interest(balances, rate, start, end)),
+        estimate: money(interest(balances, rate, start, end).unwrap_or_default()),
         booked: booked_in(bookings, start, end).map(money),
     };
     let (current, accrued, previous, yearly) = match terms {
@@ -389,7 +394,7 @@ fn summarize(
                 (latest > Decimal::ZERO).then(|| money((latest * t.rate / Decimal::ONE_HUNDRED).round_dp(2)));
             (
                 Some(period(start, end, t.rate)),
-                Some(money(interest(balances, t.rate, start, today))),
+                interest(balances, t.rate, start, today).map(money),
                 Some(period(prev_start, prev_end, t.rate)),
                 yearly,
             )
@@ -440,7 +445,7 @@ async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<
     type Terms = (Option<String>, Option<String>, bool, Option<String>);
     let row: Option<Terms> = sqlx::query_as(
         "SELECT interest_rate, interest_interval, interest_auto, interest_booked_until
-         FROM accounts WHERE id = ?",
+         FROM accounts WHERE id = ? AND archived = 0",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
@@ -461,8 +466,19 @@ async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<
         if end >= today {
             break;
         }
-        let amount = interest(&balances, rate, start, end);
-        if amount > Decimal::ZERO {
+        let amount = interest(&balances, rate, start, end)
+            .ok_or_else(|| AppError::invalid("the balance is too large to compute interest"))?;
+        // Interest the bank or the user booked for this period already.
+        let (from, to) = booking_window(start, end);
+        let (already,): (i64,) = sqlx::query_as(
+            "SELECT COUNT(*) FROM bookings WHERE account_id = ? AND kind = 'interest' AND day >= ? AND day <= ?",
+        )
+        .bind(id)
+        .bind(day_text(from))
+        .bind(day_text(to))
+        .fetch_one(&mut *tx)
+        .await?;
+        if amount > Decimal::ZERO && already == 0 {
             sqlx::query(
                 "INSERT INTO bookings (id, account_id, kind, day, amount, source)
                  VALUES (?, ?, 'interest', ?, ?, 'calculated')",

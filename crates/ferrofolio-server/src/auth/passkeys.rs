@@ -292,6 +292,7 @@ pub async fn register_start(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<PasskeyChallenge>> {
+    super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
     let webauthn = state.auth.passkeys.webauthn()?;
     let (existing,): (Option<String>,) = sqlx::query_as("SELECT webauthn_id FROM users WHERE id = ?")
         .bind(user.id.to_string())
@@ -570,6 +571,7 @@ pub async fn delete_credential(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
+    super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
     let mut tx = state.db.begin().await?;
     // Only methods this server accepts count: a password row is useless when
     // password sign-in is off, and so on.
