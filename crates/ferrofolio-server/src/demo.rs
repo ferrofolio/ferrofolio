@@ -49,6 +49,24 @@ pub async fn reset(state: &AppState) -> anyhow::Result<()> {
     seed(state).await
 }
 
+/// The reset a demo server runs before it starts serving. Refuses to touch a
+/// database that holds accounts other than the demo one: a reset deletes
+/// every account, and a demo can never create others itself, so such a
+/// database is not a demo's own (e.g. an inherited `FERROFOLIO_DATABASE_URL`).
+pub async fn reset_at_start(state: &AppState) -> anyhow::Result<()> {
+    let (others,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM users WHERE username <> ?")
+        .bind(USERNAME)
+        .fetch_one(&state.db)
+        .await?;
+    if others > 0 {
+        bail!(
+            "demo mode would delete {others} other account(s) in this database; \
+             give the demo its own database (FERROFOLIO_DATA_DIR or FERROFOLIO_DATABASE_URL)"
+        );
+    }
+    reset(state).await
+}
+
 /// Resets the demo data every `FERROFOLIO_DEMO_RESET`.
 pub fn spawn_resets(state: AppState) {
     let Some(every) = state.config.demo_reset else {
