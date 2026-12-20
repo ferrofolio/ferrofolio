@@ -84,7 +84,7 @@ macro_rules! account_select {
     };
 }
 
-async fn load_accounts(
+pub(crate) async fn load_accounts(
     db: &sqlx::SqlitePool,
     portfolio_id: Uuid,
     account_id: Option<Uuid>,

@@ -75,7 +75,9 @@ impl TestServer {
         let body = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap()
+            // CSV downloads and other text come back as a string.
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         Res {
             status,
@@ -1545,4 +1547,67 @@ async fn csv_import_of_broker_and_bank_exports() {
         )
         .await;
     assert_eq!(wrong.status, 422);
+
+    // Export: the depot in German Excel format, without empty columns.
+    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    assert_eq!(csv.status, 200);
+    let text = csv.body.as_str().unwrap();
+    assert!(text.starts_with('\u{feff}'), "BOM for Excel");
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "Datum;Typ;ISIN;Name;Stück;Kurs;Betrag;Gebühren;Währung"
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        "02.01.2026;Kauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;10;80;800;1;EUR"
+    );
+    assert_eq!(text.lines().count(), 4, "{text}");
+
+    // The bank account, in English, imported again into a new account.
+    let csv = s
+        .get(&format!("{base}/accounts/{giro}/export?locale=en"), &t)
+        .await
+        .body
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csv.starts_with("Date,Type,Amount,Counterparty,Note,Balance,Currency\n"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("2026-03-31,Interest,1.5,Bank,Habenzinsen,2451.5,EUR"),
+        "{csv}"
+    );
+    let copy = account("Giro (Kopie)", "checking").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "bookings", "content": b64(csv.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+    assert_eq!(res.body["balances"], 3, "{}", res.body);
+    let acc = s.get(&format!("{base}/accounts/{copy}"), &t).await.body;
+    assert_eq!(acc["value"]["amount"], "2451.5", "{acc}");
+
+    // The whole portfolio: movements of all accounts, and positions.
+    let all = s.get(&format!("{base}/export?locale=en"), &t).await.body;
+    let all = all.as_str().unwrap();
+    assert!(all.starts_with("Account,Account type,Date,Type,"), "{all}");
+    assert!(
+        all.contains("Depot,Brokerage,2026-04-01,Sell,IE00B4L5Y983"),
+        "{all}"
+    );
+    assert!(all.contains("Giro,Checking,2026-03-15,Withdrawal"), "{all}");
+    let pos = s.get(&format!("{base}/export?view=positions"), &t).await;
+    let pos = pos.body.as_str().unwrap();
+    assert!(
+        pos.contains("Depot;Depot;iShares Core MSCI World UCITS ETF;IE00B4L5Y983;"),
+        "{pos}"
+    );
+    assert!(pos.contains("Giro;Girokonto;Kontostand;"), "{pos}");
+    assert_eq!(s.get(&format!("{base}/export?view=nope"), &t).await.status, 400);
 }

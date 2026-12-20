@@ -196,6 +196,7 @@ const COUNTERPARTY: &[&str] = &[
     "counterparty",
     "payee",
     "gegenseite",
+    "gegenpartei",
     "partner",
 ];
 const BALANCE: &[&str] = &["saldo", "kontostand", "balance", "saldo nach buchung"];

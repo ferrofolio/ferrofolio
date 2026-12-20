@@ -556,11 +556,24 @@ async fn bookings(
             continue;
         };
         item.day = Some(day);
+        // A row with only a balance (e.g. a statement's closing line)
+        // still records it.
+        let balance = r.number(&mapping.balance).ok().flatten();
+        if let Some(b) = balance {
+            balances.push((day, b));
+        }
         let amount = match r.number(&mapping.amount) {
             Ok(Some(a)) if !a.is_zero() => a,
             Ok(_) => {
                 item.status = ImportStatus::Skipped;
-                item.message = Some("no amount".into());
+                item.message = Some(
+                    if balance.is_some() {
+                        "only a balance"
+                    } else {
+                        "no amount"
+                    }
+                    .into(),
+                );
                 out.push(item);
                 continue;
             }
@@ -569,9 +582,6 @@ async fn bookings(
                 continue;
             }
         };
-        if let Ok(Some(b)) = r.number(&mapping.balance) {
-            balances.push((day, b));
-        }
         let note = r.get(&mapping.note).map(|n| {
             n.split_whitespace()
                 .collect::<Vec<_>>()
