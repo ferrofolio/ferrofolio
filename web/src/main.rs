@@ -122,8 +122,9 @@ fn Centered(#[prop(into)] title: String, #[prop(optional, into)] detail: String)
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
     /// Defined in index.html; also runs when the device scheme changes.
+    /// Takes the choice too, so it holds where storage is blocked.
     #[wasm_bindgen(js_name = ferrofolioApplyColorScheme)]
-    fn apply_color_scheme();
+    fn apply_color_scheme(choice: &str);
 }
 
 /// The user's colour scheme choice. `Auto` follows the device setting.
@@ -150,15 +151,22 @@ impl ColorScheme {
         }
     }
 
+    fn value(self) -> Option<&'static str> {
+        match self {
+            Self::Auto => None,
+            Self::Light => Some("light"),
+            Self::Dark => Some("dark"),
+        }
+    }
+
     fn store(self) {
         if let Ok(Some(storage)) = window().local_storage() {
-            let _ = match self {
-                Self::Auto => storage.remove_item(Self::KEY),
-                Self::Light => storage.set_item(Self::KEY, "light"),
-                Self::Dark => storage.set_item(Self::KEY, "dark"),
+            let _ = match self.value() {
+                None => storage.remove_item(Self::KEY),
+                Some(v) => storage.set_item(Self::KEY, v),
             };
         }
-        apply_color_scheme();
+        apply_color_scheme(self.value().unwrap_or("auto"));
     }
 
     fn next(self) -> Self {
