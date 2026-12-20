@@ -1254,4 +1254,19 @@ async fn demo_login_cannot_be_locked_by_visitors() {
     }
     let res = s.signup("intruder", None).await;
     assert_eq!(res.status, 403, "{}", res.body);
+
+    // The reset at start leaves a database with other accounts alone.
+    ferrofolio_server::demo::reset_at_start(&state).await.unwrap();
+    sqlx::query("INSERT INTO users (id, username, display_name) VALUES (?, 'alice', 'Alice')")
+        .bind(uuid::Uuid::now_v7().to_string())
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let err = ferrofolio_server::demo::reset_at_start(&state).await.unwrap_err();
+    assert!(err.to_string().contains("other account"), "{err}");
+    let alice: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE username = 'alice'")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(alice, 1);
 }
