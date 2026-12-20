@@ -7,6 +7,7 @@ pub mod account;
 pub mod interest;
 pub mod investment;
 pub mod money;
+pub mod performance;
 pub mod permission;
 pub mod reserve;
 

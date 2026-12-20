@@ -15,6 +15,7 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
+| Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
 | Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
 | Admin | `admin/invitations` |
 

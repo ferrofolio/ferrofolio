@@ -1,0 +1,247 @@
+//! Performance of the securities: TTWROR and XIRR per position, per
+//! securities account and for the portfolio as a whole.
+//!
+//! Values come from the same daily series as the charts (quotes times the
+//! quantity held each day); payments from the transactions: buys incl. fees
+//! are money paid in, sales and dividends after fees and taxes money taken
+//! out.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use chrono::{Datelike, Months, NaiveDate};
+use ferrofolio_core::performance::{Performance, percent, performance};
+use ferrofolio_core::{Action, Currency, Money};
+use ferrofolio_types::portfolio::{
+    AccountPerformance, HoldingPerformance, PerformanceMetrics, PerformanceRange, PortfolioPerformance,
+    Transaction, TransactionKind,
+};
+use rust_decimal::Decimal;
+use serde::Deserialize;
+use utoipa::IntoParams;
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+use uuid::Uuid;
+
+use crate::app::AppState;
+use crate::auth::CurrentUser;
+use crate::error::{ApiResult, AppError};
+use crate::history::{Rates, position_values};
+use crate::portfolios::{authorize, base_currency};
+use crate::util::parse_uuid;
+
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new().routes(routes!(portfolio_performance))
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+pub struct PerformanceQuery {
+    /// `1m`, `3m`, `6m`, `ytd`, `1y`, `3y`, `5y` or `max` (default).
+    #[param(value_type = Option<String>)]
+    range: Option<PerformanceRange>,
+}
+
+/// First day of the period, `None` for all of it.
+pub fn range_start(range: PerformanceRange, today: NaiveDate) -> Option<NaiveDate> {
+    let months = |n| today.checked_sub_months(Months::new(n));
+    match range {
+        PerformanceRange::OneMonth => months(1),
+        PerformanceRange::ThreeMonths => months(3),
+        PerformanceRange::SixMonths => months(6),
+        PerformanceRange::YearToDate => NaiveDate::from_ymd_opt(today.year(), 1, 1)?.pred_opt(),
+        PerformanceRange::OneYear => months(12),
+        PerformanceRange::ThreeYears => months(36),
+        PerformanceRange::FiveYears => months(60),
+        PerformanceRange::Max => None,
+    }
+}
+
+/// A transaction as a payment into (+) or out of (−) the position.
+fn flow(t: &Transaction) -> (NaiveDate, Decimal) {
+    let fees = t.fees.map_or(Decimal::ZERO, |f| f.amount);
+    let taxes = t.taxes.map_or(Decimal::ZERO, |x| x.amount);
+    let amount = match t.kind {
+        TransactionKind::Buy => t.amount.amount + fees + taxes,
+        TransactionKind::Sell | TransactionKind::Dividend => -(t.amount.amount - fees - taxes),
+    };
+    (t.day, amount)
+}
+
+fn metrics(p: &Performance, currency: Currency) -> PerformanceMetrics {
+    let money = |a: Decimal| Money::new(a.round_dp(2).normalize(), currency);
+    PerformanceMetrics {
+        from: p.from,
+        to: p.to,
+        start_value: money(p.start_value),
+        end_value: money(p.end_value),
+        net_inflow: money(p.net_inflow),
+        gain: money(p.gain),
+        ttwror: p.ttwror.and_then(percent),
+        ttwror_annualized: p.ttwror_annualized().and_then(percent),
+        xirr: p.xirr.and_then(percent),
+    }
+}
+
+/// One series with its payments, in its own currency.
+struct Series {
+    currency: Currency,
+    values: Vec<(NaiveDate, Decimal)>,
+    flows: Vec<(NaiveDate, Decimal)>,
+}
+
+impl Series {
+    /// For adding up: a series whose first value was not paid in on its
+    /// first day (a position entered without its purchases) gets that value
+    /// as a payment, so it does not count as a gain of the whole.
+    fn with_opening_flow(mut self) -> Self {
+        if let Some((first, value)) = self.values.first().copied()
+            && !self.flows.iter().any(|(d, _)| *d <= first)
+        {
+            self.flows.push((first, value));
+        }
+        self
+    }
+}
+
+/// Adds series up in `base`: each counts with its last value on every day,
+/// payments are converted on their day. Days without a rate are left out.
+fn combine(all: &[Series], base: Currency, rates: &Rates) -> Series {
+    let days: BTreeSet<NaiveDate> = all.iter().flat_map(|s| s.values.iter().map(|v| v.0)).collect();
+    let mut values = Vec::with_capacity(days.len());
+    for d in days {
+        let mut total = Decimal::ZERO;
+        let mut known = true;
+        for s in all {
+            let Some((_, v)) = s.values.iter().rev().find(|(day, _)| *day <= d) else {
+                continue;
+            };
+            match rates.convert(*v, s.currency.as_str(), base.as_str(), d) {
+                Some(v) => total += v,
+                None => known = false,
+            }
+        }
+        if known {
+            values.push((d, total));
+        }
+    }
+    let mut flows = Vec::new();
+    for s in all {
+        for (d, f) in &s.flows {
+            if let Some(f) = rates.convert(*f, s.currency.as_str(), base.as_str(), *d) {
+                flows.push((*d, f));
+            }
+        }
+    }
+    Series {
+        currency: base,
+        values,
+        flows,
+    }
+}
+
+fn series(
+    points: Vec<ferrofolio_types::portfolio::HistoryPoint>,
+    ledger: &[Transaction],
+    currency: Currency,
+) -> Series {
+    Series {
+        currency,
+        values: points.into_iter().map(|p| (p.day, p.value)).collect(),
+        flows: ledger.iter().map(flow).collect(),
+    }
+}
+
+/// TTWROR and XIRR of the securities: in all, per securities account and
+/// per position.
+#[utoipa::path(
+    get,
+    path = "/api/v1/portfolios/{id}/performance",
+    tag = "investments",
+    params(("id" = Uuid, Path, description = "Portfolio id"), PerformanceQuery),
+    responses((status = 200, description = "Performance", body = PortfolioPerformance)),
+    security(("session" = []))
+)]
+pub async fn portfolio_performance(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<PerformanceQuery>,
+) -> ApiResult<Json<PortfolioPerformance>> {
+    authorize(&state.db, id, &user, Action::Read).await?;
+    let range = q.range.unwrap_or_default();
+    let from = range_start(range, chrono::Utc::now().date_naive());
+    let base = base_currency(&state.db, id).await?;
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT h.id, a.id, a.currency FROM holdings h JOIN accounts a ON a.id = h.account_id
+         WHERE a.portfolio_id = ? AND a.archived = 0 ORDER BY a.id, h.id",
+    )
+    .bind(id.to_string())
+    .fetch_all(&state.db)
+    .await?;
+    let mut by_account: BTreeMap<Uuid, (Currency, Vec<Uuid>)> = BTreeMap::new();
+    for (holding, account, currency) in rows {
+        let currency: Currency = currency
+            .parse()
+            .map_err(|e| AppError::Internal(anyhow::anyhow!("bad currency in database: {e}")))?;
+        by_account
+            .entry(parse_uuid(&account)?)
+            .or_insert_with(|| (currency, Vec::new()))
+            .1
+            .push(parse_uuid(&holding)?);
+    }
+
+    let mut accounts = Vec::new();
+    let mut holdings = Vec::new();
+    let mut all = Vec::new();
+    for (account_id, (currency, ids)) in by_account {
+        let (points, ledger) = position_values(&state.db, account_id, currency, None).await?;
+        let whole = series(points, &ledger, currency);
+        if let Some(p) = performance(&whole.values, &whole.flows, from) {
+            accounts.push(AccountPerformance {
+                account_id,
+                metrics: metrics(&p, currency),
+            });
+        }
+        for holding_id in ids {
+            let (points, ledger) = position_values(&state.db, account_id, currency, Some(holding_id)).await?;
+            let s = series(points, &ledger, currency);
+            if let Some(p) = performance(&s.values, &s.flows, from) {
+                holdings.push(HoldingPerformance {
+                    holding_id,
+                    account_id,
+                    metrics: metrics(&p, currency),
+                });
+            }
+        }
+        all.push(whole.with_opening_flow());
+    }
+    let rates = Rates::load(&state.db).await?;
+    let total = combine(&all, base, &rates);
+    let total = performance(&total.values, &total.flows, from).map(|p| metrics(&p, base));
+    Ok(Json(PortfolioPerformance {
+        range,
+        total,
+        accounts,
+        holdings,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_end_today() {
+        let today = NaiveDate::from_ymd_opt(2026, 12, 20).unwrap();
+        assert_eq!(
+            range_start(PerformanceRange::YearToDate, today),
+            NaiveDate::from_ymd_opt(2025, 12, 31)
+        );
+        assert_eq!(
+            range_start(PerformanceRange::OneYear, today),
+            NaiveDate::from_ymd_opt(2025, 12, 20)
+        );
+        assert_eq!(range_start(PerformanceRange::Max, today), None);
+    }
+}

@@ -118,6 +118,12 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             "/reserves",
             "/savings-plans",
             "/history",
+            "/performance",
+            "/performance?range=1m",
+            "/performance?range=ytd",
+            "/performance?range=1y",
+            "/performance?range=3y",
+            "/performance?range=max",
         ] {
             record(format!("{base}{sub}")).await?;
         }
@@ -692,6 +698,12 @@ mod tests {
         assert_eq!(interest.1["body"]["terms"]["rate"], "2.75");
         assert!(interest.1["body"]["effective_rate"].is_string(), "{}", interest.1);
         // And the charts: net worth, 6 account and 5 position histories.
+        let performance = &responses[&format!("GET /api/v1/portfolios/{pid}/performance?range=max")];
+        assert_eq!(performance["status"], 200);
+        assert!(
+            performance["body"]["total"]["ttwror"].is_string(),
+            "{performance}"
+        );
         let histories = responses.keys().filter(|k| k.ends_with("/history")).count();
         assert_eq!(histories, 12);
         let net_worth = &responses[&format!("GET /api/v1/portfolios/{pid}/history")]["body"];

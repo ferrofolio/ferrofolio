@@ -722,3 +722,83 @@ pub struct InterestSummary {
     #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "2.71"))]
     pub effective_rate: Option<Decimal>,
 }
+
+/// Period of a performance figure, ending today.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub enum PerformanceRange {
+    #[serde(rename = "1m")]
+    OneMonth,
+    #[serde(rename = "3m")]
+    ThreeMonths,
+    #[serde(rename = "6m")]
+    SixMonths,
+    #[serde(rename = "ytd")]
+    YearToDate,
+    #[serde(rename = "1y")]
+    OneYear,
+    #[serde(rename = "3y")]
+    ThreeYears,
+    #[serde(rename = "5y")]
+    FiveYears,
+    /// Since the first value.
+    #[default]
+    #[serde(rename = "max")]
+    Max,
+}
+
+/// Return over a period. Percentages have two decimals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PerformanceMetrics {
+    pub from: NaiveDate,
+    pub to: NaiveDate,
+    pub start_value: Money,
+    pub end_value: Money,
+    /// Paid in (buys incl. fees) minus taken out (sales and dividends after
+    /// fees and taxes) within the period.
+    pub net_inflow: Money,
+    /// end value − start value − net inflow: price gains, dividends and
+    /// realized gains together.
+    pub gain: Money,
+    /// True time-weighted rate of return in percent for the whole period:
+    /// independent of when and how much was paid in.
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "12.34"))]
+    pub ttwror: Option<Decimal>,
+    /// TTWROR per year; only for periods of a year or more.
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "7.10"))]
+    pub ttwror_annualized: Option<Decimal>,
+    /// Internal rate of return in percent per year (money-weighted): the
+    /// yield of the money as it was actually paid in.
+    #[serde(with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>, example = "6.85"))]
+    pub xirr: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct AccountPerformance {
+    pub account_id: Uuid,
+    pub metrics: PerformanceMetrics,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct HoldingPerformance {
+    pub holding_id: Uuid,
+    pub account_id: Uuid,
+    pub metrics: PerformanceMetrics,
+}
+
+/// Performance of the securities of a portfolio: all together (in the base
+/// currency), per securities account and per position.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct PortfolioPerformance {
+    pub range: PerformanceRange,
+    pub total: Option<PerformanceMetrics>,
+    pub accounts: Vec<AccountPerformance>,
+    pub holdings: Vec<HoldingPerformance>,
+}
