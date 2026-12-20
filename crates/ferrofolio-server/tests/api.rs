@@ -1299,6 +1299,17 @@ async fn interest_on_a_savings_account() {
     let balances = s.get(&format!("{account}/balances"), &token).await.body;
     let latest: f64 = balances[0]["amount"]["amount"].as_str().unwrap().parse().unwrap();
     assert!(latest > 12_025.0 && latest < 12_060.0, "{latest}");
+    // Booking that period's interest by hand as well is refused: it would
+    // credit the balance twice.
+    let calculated = list[0]["day"].as_str().unwrap();
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": calculated, "amount": "29", "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 409, "{}", res.body);
 
     // A new interval keeps what automatic booking has done.
     let until = || async {
@@ -1309,13 +1320,16 @@ async fn interest_on_a_savings_account() {
             .unwrap()
     };
     let before = until().await;
-    s.send(
-        Method::PATCH,
-        &account,
-        Some(&token),
-        Some(json!({"interest": {"rate": "3", "interval": "quarterly", "auto_book": true}})),
-    )
-    .await;
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "quarterly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["interest"]["interval"], "quarterly");
     assert_eq!(until().await, before);
 
     // Removing the interest.

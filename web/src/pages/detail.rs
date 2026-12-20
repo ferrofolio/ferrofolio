@@ -900,7 +900,8 @@ struct AccountData {
     plans: Vec<SavingsPlan>,
     summary: Summary,
     bookings: Vec<Booking>,
-    interest: InterestSummary,
+    /// None when the summary failed: the rest of the page still shows.
+    interest: Option<InterestSummary>,
 }
 
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
@@ -918,7 +919,7 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
         summary: api::get(&format!("{base}/summary")).await?,
         bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
-        interest: api::get(&format!("{base}/accounts/{id}/interest")).await?,
+        interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
     }))
 }
@@ -965,6 +966,11 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     // Interest and bookings belong to cash accounts, or to any account that
     // has some already.
     let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
+    // Automatic booking settles the last period itself: no offer to book it.
+    let suggest = interest
+        .as_ref()
+        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
+        .and_then(|i| i.previous.clone());
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
@@ -1180,7 +1186,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     </CardContent>
                 </Card>
                 {cash.then(|| view! {
-                    <Bookings pid aid currency=a.currency bookings previous=interest.previous.clone() can_edit reload />
+                    <Bookings pid aid currency=a.currency bookings previous=suggest can_edit reload />
                 })}
             </div>
             <div class="flex flex-col gap-6 [&>*]:flex-1 lg:col-span-2">
@@ -1188,8 +1194,8 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>
                 </Card>
-                {cash.then(|| view! {
-                    <InterestCard pid aid summary=interest can_edit reload />
+                {interest.filter(|_| cash).map(|summary| view! {
+                    <InterestCard pid aid summary can_edit reload />
                 })}
                 {(!reserves.is_empty()).then(|| view! {
                     <Card>
