@@ -36,6 +36,11 @@ plan's 2 vCPUs, within the 20-minute limit. The demo is then at
 be added in the Worker's settings. Prices in the snapshot are those of the
 last build; "Retry build" on the latest deployment refreshes them.
 
+Preview builds of other branches name the pull request in the browser tab,
+such as "ferrofolio · PR 26 · Fix the chart", so several open previews can
+be told apart. `preview-title.mjs` looks the pull request up by
+`WORKERS_CI_BRANCH` in GitHub's public API and falls back to the branch name.
+
 The GitHub workflow `.github/workflows/demo.yml` only checks that the demo
 still builds; it does not deploy.
 

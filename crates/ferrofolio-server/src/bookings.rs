@@ -377,7 +377,7 @@ fn balance_delta(kind: BookingKind, amount: Decimal, taxes: Option<Decimal>) -> 
 /// The day of an automatic interest credit whose [`booking_window`] holds
 /// `day`: an interest booking then would count for a period it already
 /// covers. Uses the range each credit covered, whatever the terms are now.
-async fn calculated_for(
+pub(crate) async fn calculated_for(
     db: &mut SqliteConnection,
     account_id: Uuid,
     day: NaiveDate,

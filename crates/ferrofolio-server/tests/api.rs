@@ -75,7 +75,9 @@ impl TestServer {
         let body = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap()
+            // CSV downloads and other text come back as a string.
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         Res {
             status,
@@ -1581,6 +1583,412 @@ async fn performance_of_the_securities() {
         assert_eq!(metrics["gain"]["amount"], "20", "{}", p.body);
         assert_eq!(metrics["end_value"]["amount"], "1670", "{}", p.body);
     }
+}
+
+#[tokio::test]
+async fn csv_import_of_broker_and_bank_exports() {
+    use base64::Engine;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let account = |name: &str, kind: &str| {
+        let s = &s;
+        let t = &t;
+        let base = &base;
+        let body = json!({"name": name, "kind": kind});
+        async move {
+            s.post(&format!("{base}/accounts"), Some(t), body).await.body["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let depot = account("Depot", "brokerage").await;
+    let giro = account("Giro", "checking").await;
+
+    // A broker export: German numbers, a preamble line, a deposit to skip.
+    let broker = "Depotumsätze\n\
+        Datum;Typ;ISIN;Name;Stück;Kurs;Gebühren;Betrag\n\
+        02.01.2026;Kauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;10;80,00;1,00;-801,00\n\
+        01.02.2026;Einzahlung;;;;;;500,00\n\
+        15.03.2026;Dividende;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;;;;12,34\n\
+        01.04.2026;Verkauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;4;90,00;1,00;359,00\n\
+        05.04.2026;Kauf;XX;;1;1;;\n";
+    let url = format!("{base}/accounts/{depot}/import");
+    let preview = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let r = &preview.body;
+    assert_eq!(r["mapping"]["isin"], "ISIN");
+    assert_eq!(r["mapping"]["quantity"], "Stück");
+    assert_eq!(r["imported"], 3, "{r}");
+    assert_eq!(r["skipped"], 1, "{r}");
+    assert_eq!(r["new_positions"][0], "iShares Core MSCI World UCITS ETF");
+    // A dry run changes nothing.
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t)
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let done = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert_eq!(done.body["imported"], 3, "{}", done.body);
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let etf = holdings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["isin"] == "IE00B4L5Y983")
+        .expect("the position was created");
+    assert_eq!(etf["asset_class"], "etf");
+    assert_eq!(etf["quantity"], "6");
+    let hid = etf["id"].as_str().unwrap();
+    let ledger = s
+        .get(&format!("{base}/holdings/{hid}/transactions"), &t)
+        .await
+        .body;
+    let kinds: Vec<_> = ledger["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tx| tx["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds.len(), 3, "{ledger}");
+    assert!(kinds.contains(&"dividend".to_owned()));
+
+    // The same file again adds nothing.
+    let again = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(again.body["imported"], 0, "{}", again.body);
+    assert_eq!(again.body["duplicates"], 3);
+
+    // A bank statement in Windows-1252, newest first, with balances.
+    let bank = "Buchungstag;Empfänger;Verwendungszweck;Betrag;Saldo\n\
+        31.03.2026;Bank;Habenzinsen;1,50;2.451,50\n\
+        15.03.2026;Vermieter;Miete März;-800,00;2.450,00\n\
+        15.03.2026;Vermieter;Miete März;-800,00;3.250,00\n\
+        01.03.2026;Arbeitgeber;Gehalt;3.000,00;4.050,00\n";
+    let latin1: Vec<u8> = bank.chars().map(|c| c as u32 as u8).collect();
+    let url = format!("{base}/accounts/{giro}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(&latin1)}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+    assert_eq!(res.body["balances"], 3);
+    let bookings = s.get(&format!("{base}/accounts/{giro}/bookings"), &t).await.body;
+    let list = bookings.as_array().unwrap();
+    assert_eq!(list.len(), 4);
+    assert!(
+        list.iter()
+            .any(|b| b["kind"] == "interest" && b["amount"]["amount"] == "1.5"),
+        "{bookings}"
+    );
+    assert!(list.iter().any(|b| b["counterparty"] == "Vermieter"));
+    let again = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(&latin1)}),
+        )
+        .await;
+    assert_eq!(again.body["duplicates"], 4, "{}", again.body);
+    let acc = s.get(&format!("{base}/accounts/{giro}"), &t).await.body;
+    assert_eq!(acc["value"]["amount"], "2451.5", "{acc}");
+
+    // The preview already refuses selling more than held, and a sale of
+    // a position the account does not have.
+    let short = "Datum,Typ,ISIN,Name,Stück,Kurs\n\
+        2026-05-01,Sell,DE0007164600,SAP SE,2,230\n\
+        2026-05-02,Sell,IE00B4L5Y983,iShares Core MSCI World UCITS ETF,7,90\n";
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": b64(short.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.body["errors"], 2, "{}", res.body);
+
+    // Transactions only go into a securities account.
+    let wrong = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(wrong.status, 422);
+
+    // Export: the depot in German Excel format, without empty columns.
+    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    assert_eq!(csv.status, 200);
+    let text = csv.body.as_str().unwrap();
+    assert!(text.starts_with('\u{feff}'), "BOM for Excel");
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "Datum;Typ;ISIN;Name;Stück;Kurs;Betrag;Gebühren;Währung"
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        "02.01.2026;Kauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;10;80;800;1;EUR"
+    );
+    assert_eq!(text.lines().count(), 4, "{text}");
+
+    // The bank account, in English, imported again into a new account.
+    let csv = s
+        .get(&format!("{base}/accounts/{giro}/export?locale=en"), &t)
+        .await
+        .body
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csv.starts_with("Date,Type,Amount,Counterparty,Note,Balance,Currency\n"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("2026-03-31,Interest,1.5,Bank,Habenzinsen,2451.5,EUR"),
+        "{csv}"
+    );
+    let copy = account("Giro (Kopie)", "checking").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "bookings", "content": b64(csv.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+    assert_eq!(res.body["balances"], 3, "{}", res.body);
+    let acc = s.get(&format!("{base}/accounts/{copy}"), &t).await.body;
+    assert_eq!(acc["value"]["amount"], "2451.5", "{acc}");
+
+    // The whole portfolio: movements of all accounts, and positions.
+    let all = s.get(&format!("{base}/export?locale=en"), &t).await.body;
+    let all = all.as_str().unwrap();
+    assert!(all.starts_with("Account,Account type,Date,Type,"), "{all}");
+    assert!(
+        all.contains("Depot,Brokerage,2026-04-01,Sell,IE00B4L5Y983"),
+        "{all}"
+    );
+    assert!(all.contains("Giro,Checking,2026-03-15,Withdrawal"), "{all}");
+    let pos = s.get(&format!("{base}/export?view=positions"), &t).await;
+    let pos = pos.body.as_str().unwrap();
+    assert!(
+        pos.contains("Depot;Depot;iShares Core MSCI World UCITS ETF;IE00B4L5Y983;"),
+        "{pos}"
+    );
+    assert!(pos.contains("Giro;Girokonto;Kontostand;"), "{pos}");
+    assert_eq!(s.get(&format!("{base}/export?view=nope"), &t).await.status, 400);
+
+    // German round trip: interest taxes, notes full of separators and a
+    // note a spreadsheet would run as a formula all come back unchanged.
+    let savings = account("Tagesgeld", "savings").await;
+    for body in [
+        json!({"kind": "deposit", "amount": "1000", "day": "2026-01-02",
+               "note": "=HYPERLINK(\"https://example.com\")"}),
+        json!({"kind": "interest", "amount": "10", "taxes": "2.64", "day": "2026-03-31",
+               "note": "Zinsen Q1; Abrechnung, 1, 2, 3, 4"}),
+    ] {
+        let res = s
+            .post(&format!("{base}/accounts/{savings}/bookings"), Some(&t), body)
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    let csv = s
+        .get(&format!("{base}/accounts/{savings}/export"), &t)
+        .await
+        .body
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(csv.contains(";\"'=HYPERLINK("), "{csv}");
+    let copy = account("Tagesgeld (Kopie)", "savings").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "bookings", "content": b64(csv.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    let list = s.get(&format!("{base}/accounts/{copy}/bookings"), &t).await.body;
+    let list = list.as_array().unwrap();
+    let interest = list.iter().find(|b| b["kind"] == "interest").expect("interest");
+    assert_eq!(interest["taxes"]["amount"], "2.64", "{interest}");
+    assert_eq!(interest["note"], "Zinsen Q1; Abrechnung, 1, 2, 3, 4");
+    assert!(
+        list.iter()
+            .any(|b| b["note"] == "=HYPERLINK(\"https://example.com\")"),
+        "{list:?}"
+    );
+}
+
+#[tokio::test]
+async fn csv_import_respects_existing_positions_and_choices() {
+    use base64::Engine;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let new_account = |kind: &str| json!({"name": kind, "kind": kind});
+    let depot = s
+        .post(&format!("{base}/accounts"), Some(&t), new_account("brokerage"))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let giro = s
+        .post(&format!("{base}/accounts"), Some(&t), new_account("checking"))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (name, isin, quantity) in [
+        ("Apple", "US0378331005", "10"),
+        ("Vanguard FTSE All-World", "IE00BK5BQT80", "0"),
+    ] {
+        let res = s
+            .post(
+                &format!("{base}/accounts/{depot}/holdings"),
+                Some(&t),
+                json!({"name": name, "isin": isin, "asset_class": "stock", "quantity": quantity,
+                       "cost_basis": "1000", "price": "100", "price_mode": "manual"}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+
+    // A note full of commas is no header; the hand-kept Apple units stay
+    // and are reported; the distributing share class with the same name
+    // becomes a position of its own.
+    let broker = "Datum,Typ,ISIN,Name,Stück,Kurs,Notiz\n\
+        2026-01-02,Kauf,US0378331005,Apple,5,150,\"Sparplan, monatlich, 1, 2, 3, 4, 5, 6\"\n\
+        2026-01-03,Kauf,IE00B3RBWM25,Vanguard FTSE All-World,2,100,\n";
+    let url = format!("{base}/accounts/{depot}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    assert_eq!(res.body["kept_by_hand"], json!(["Apple"]));
+    assert_eq!(res.body["new_positions"], json!(["Vanguard FTSE All-World"]));
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let isins: Vec<_> = holdings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["isin"].as_str().unwrap().to_owned(),
+                h["quantity"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(isins.contains(&("US0378331005".into(), "15".into())), "{isins:?}");
+    assert!(isins.contains(&("IE00BK5BQT80".into(), "0".into())), "{isins:?}");
+    assert!(isins.contains(&("IE00B3RBWM25".into(), "2".into())), "{isins:?}");
+
+    // A dividend keeps its amount even with units and a price per unit.
+    let dividend = "Datum;Typ;ISIN;Name;Stück;Kurs;Betrag\n\
+        15.03.2026;Dividende;US0378331005;Apple;15;0,25;3,75\n";
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": b64(dividend.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 1, "{}", res.body);
+
+    // An empty column name drops a detected column.
+    let bank = "Buchungstag;Verwendungszweck;Betrag;Saldo\n05.03.2026;Kaffee;-3,50;100,00\n";
+    let url = format!("{base}/accounts/{giro}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(bank.as_bytes()), "dry_run": true,
+                   "mapping": {"balance": ""}}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["balances"], 0, "{}", res.body);
+    assert_eq!(res.body["mapping"]["balance"], "");
+    assert_eq!(res.body["rows"][0]["kind"], "withdrawal", "{}", res.body);
+
+    // Files up to 5 MB get past the request size limit.
+    let mut big = String::from("Buchungstag;Verwendungszweck;Betrag\n");
+    while big.len() < 3 * 1024 * 1024 {
+        big.push_str("05.03.2026;Eine recht lange Zeile, damit die Datei groß wird, Nummer xyz;-1,00\n");
+    }
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(big.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    assert_eq!(res.body["message"], "more than 20,000 rows; split the file");
 }
 
 /// On a public demo, one visitor must not be able to lock the shared login

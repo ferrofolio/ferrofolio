@@ -802,3 +802,120 @@ pub struct PortfolioPerformance {
     pub accounts: Vec<AccountPerformance>,
     pub holdings: Vec<HoldingPerformance>,
 }
+
+/// What a CSV file holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ImportTarget {
+    /// Buys, sells and dividends of a securities account (broker export).
+    Transactions,
+    /// Account statement of a cash account (bank export).
+    Bookings,
+}
+
+/// Which column holds what, by header. Detected from the headers when
+/// left out; set one to correct the detection, or to an empty string for
+/// "no such column".
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ColumnMapping {
+    #[serde(default)]
+    pub date: Option<String>,
+    /// Kind of the row: buy, sell, dividend, interest, fee, ...
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub isin: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub quantity: Option<String>,
+    #[serde(default)]
+    pub price: Option<String>,
+    #[serde(default)]
+    pub amount: Option<String>,
+    #[serde(default)]
+    pub fees: Option<String>,
+    #[serde(default)]
+    pub taxes: Option<String>,
+    #[serde(default)]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub counterparty: Option<String>,
+    /// Balance after the row (bank statements).
+    #[serde(default)]
+    pub balance: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ImportRequest {
+    pub target: ImportTarget,
+    /// The file, base64. UTF-8 or Windows-1252, separated by `;`, `,` or
+    /// tabs.
+    pub content: String,
+    /// Only check and show what would be imported.
+    #[serde(default)]
+    pub dry_run: bool,
+    #[serde(default)]
+    pub mapping: Option<ColumnMapping>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ImportStatus {
+    /// Imported, or would be on a dry run.
+    New,
+    /// Imported before; skipped.
+    Duplicate,
+    /// Not a row this import handles (e.g. a deposit in a broker export).
+    Skipped,
+    Error,
+}
+
+/// One row of the file and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ImportRow {
+    /// Line in the file, from 1.
+    pub line: u32,
+    pub status: ImportStatus,
+    pub message: Option<String>,
+    pub day: Option<NaiveDate>,
+    /// `buy`, `sell`, `dividend`, `interest`, `deposit`, `withdrawal`, `fee`.
+    pub kind: Option<String>,
+    /// Position (transactions) or counterparty (bookings).
+    pub label: Option<String>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub quantity: Option<Decimal>,
+    #[serde(default, with = "rust_decimal::serde::str_option")]
+    #[cfg_attr(feature = "openapi", schema(value_type = Option<String>))]
+    pub amount: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct ImportReport {
+    pub dry_run: bool,
+    /// The file's headers.
+    pub columns: Vec<String>,
+    /// The mapping used.
+    pub mapping: ColumnMapping,
+    pub rows: Vec<ImportRow>,
+    pub imported: u32,
+    pub duplicates: u32,
+    pub skipped: u32,
+    pub errors: u32,
+    /// Positions that were (or would be) created.
+    pub new_positions: Vec<String>,
+    /// Balance snapshots recorded from a balance column.
+    pub balances: u32,
+    /// Positions kept by hand (units without transactions) that the import
+    /// books into: their units stay as the opening balance and the
+    /// imported trades come on top.
+    #[serde(default)]
+    pub kept_by_hand: Vec<String>,
+}

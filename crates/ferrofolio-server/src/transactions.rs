@@ -300,6 +300,23 @@ pub async fn create_transaction(
     JsonBody(req): JsonBody<CreateTransaction>,
 ) -> ApiResult<(StatusCode, Json<Transaction>)> {
     authorize(&state.db, id, &user, Action::EditData).await?;
+    let created = record(&state.db, id, holding_id, req, "manual", None)
+        .await?
+        .ok_or(AppError::NotFound("transaction"))?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+/// Validates and records a transaction; the position follows. With an
+/// `external_id` (imports) a transaction recorded before under the same id
+/// is not recorded again: then `None`.
+pub(crate) async fn record(
+    db: &sqlx::SqlitePool,
+    id: Uuid,
+    holding_id: Uuid,
+    req: CreateTransaction,
+    source: &str,
+    external_id: Option<&str>,
+) -> ApiResult<Option<Transaction>> {
     let d = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
     let quantity = positive("quantity", req.quantity)?;
     let price = positive("price", req.price)?;
@@ -337,9 +354,19 @@ pub async fn create_transaction(
 
     // Validation, ledger write and position update commit together or not
     // at all.
-    let mut tx = state.db.begin().await?;
+    let mut tx = db.begin().await?;
     lock(&mut tx, holding_id).await?;
     let (held, cost, created, currency) = position(&mut *tx, id, holding_id).await?;
+    if let Some(external) = external_id {
+        let seen = sqlx::query("SELECT 1 FROM transactions WHERE holding_id = ? AND external_id = ?")
+            .bind(holding_id.to_string())
+            .bind(external)
+            .fetch_optional(&mut *tx)
+            .await?;
+        if seen.is_some() {
+            return Ok(None);
+        }
+    }
     let existing: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM transactions WHERE holding_id = ?")
         .bind(holding_id.to_string())
         .fetch_one(&mut *tx)
@@ -371,8 +398,9 @@ pub async fn create_transaction(
     }
     let tid = Uuid::now_v7();
     sqlx::query(
-        "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, fees, taxes, note)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, fees, taxes, note, source,
+                                   external_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(tid.to_string())
     .bind(holding_id.to_string())
@@ -384,6 +412,8 @@ pub async fn create_transaction(
     .bind(fees.map(|f| f.to_string()))
     .bind(taxes.map(|t| t.to_string()))
     .bind(&note)
+    .bind(source)
+    .bind(external_id)
     .execute(&mut *tx)
     .await?;
     sync_position(&mut tx, holding_id, currency).await?;
@@ -393,7 +423,7 @@ pub async fn create_transaction(
         .find(|t| t.id == tid)
         .ok_or(AppError::NotFound("transaction"))?;
     tx.commit().await?;
-    Ok((StatusCode::CREATED, Json(created)))
+    Ok(Some(created))
 }
 
 /// Delete a transaction. Quantity and cost basis of the position follow.
