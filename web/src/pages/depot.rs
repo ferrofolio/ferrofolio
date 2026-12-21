@@ -6,6 +6,7 @@ use leptos::prelude::*;
 
 use super::dashboard::load;
 use super::investments::{Holdings, SavingsPlans, percent, signed};
+use super::performance::PerformanceCard;
 use super::shell::{Nav, Page, Section, SectionHeader};
 use crate::format::totals;
 use crate::ui::ErrorAlert;
@@ -55,6 +56,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
                     <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.accounts can_edit reload />
                 }.into_any(),
                 _ => view! {
+                    <PerformanceCard pid />
                     <Holdings pid holdings=d.holdings accounts=d.accounts can_edit reload />
                 }.into_any(),
             },

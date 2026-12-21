@@ -468,7 +468,7 @@ pub fn Accounts(
         <Card>
             <CardHeader>
                 <CardTitle>"Konten"</CardTitle>
-                <CardDescription>"Stände trägst du manuell ein; Banksync folgt mit Enable Banking."</CardDescription>
+                <CardDescription>"Stände trägst du manuell ein oder holst sie über eine Bankverbindung."</CardDescription>
             </CardHeader>
             <CardContent class="grid gap-1">
                 <Show when=move || empty>
@@ -796,6 +796,7 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
             currency: None,
             institution: Some(institution.get_untracked()).filter(|s| !s.trim().is_empty()),
             iban: Some(iban.get_untracked()).filter(|s| !s.trim().is_empty()),
+            interest: None,
         };
         spawn_local(async move {
             match api::post::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts"), &req).await {
