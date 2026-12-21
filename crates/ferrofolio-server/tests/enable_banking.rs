@@ -379,6 +379,16 @@ async fn connect_a_bank_and_sync() {
     // Pending connections are not listed.
     let (_, list, _) = s.call(Method::GET, &format!("{base}/connections"), t, None).await;
     assert_eq!(list.as_array().unwrap().len(), 0);
+    // A login in progress already binds the application.
+    let (status, body, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(json!({"app_id": "app-2", "private_key": s.pem})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
 
     // A made-up state goes nowhere.
     let (status, _, headers) = s
