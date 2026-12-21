@@ -1353,6 +1353,8 @@ async fn interest_on_a_savings_account() {
         .post(&format!("{account}/bookings"), Some(&token), manual.clone())
         .await;
     assert_eq!(res.status, 409, "{}", res.body);
+    // The way out it names depends on whether a newer balance exists.
+    assert!(res.body.to_string().contains("newer balance"), "{}", res.body);
 
     // Deleting the automatic credit undoes its balance change, so booking
     // that interest by hand afterwards credits it once.
