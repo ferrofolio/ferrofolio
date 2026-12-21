@@ -89,3 +89,41 @@ pub struct SyncReport {
     /// New bookings; ones read before are skipped.
     pub bookings: u32,
 }
+
+/// The current user's Enable Banking application, without its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct EnableBankingApp {
+    pub app_id: String,
+    /// The application's name at Enable Banking.
+    pub name: Option<String>,
+    /// `PRODUCTION` or `SANDBOX`.
+    pub environment: Option<String>,
+    /// `false` while the application waits for its accounts to be linked
+    /// in the Enable Banking control panel.
+    pub active: Option<bool>,
+    /// Whether the application declares this server's return address.
+    pub redirect_registered: bool,
+    pub checked_at: DateTime<Utc>,
+}
+
+/// What the current user needs to connect banks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct EnableBankingSetup {
+    /// The return address to declare on the Enable Banking application.
+    pub redirect_url: String,
+    /// `None` until the user saves an application.
+    pub app: Option<EnableBankingApp>,
+}
+
+/// Saves the current user's application after Enable Banking accepts it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct SaveEnableBankingApp {
+    pub app_id: String,
+    /// The `.pem` content. Leave it out to keep the saved key, for example
+    /// to check the application again.
+    #[serde(default)]
+    pub private_key: Option<String>,
+}
