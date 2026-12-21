@@ -95,10 +95,21 @@ impl Series {
     /// first day (a position entered without its purchases) gets that value
     /// as a payment, so it does not count as a gain of the whole.
     fn with_opening_flow(mut self) -> Self {
-        if let Some((first, value)) = self.values.first().copied()
+        if let Some((first, value)) = self.values.iter().find(|(_, v)| !v.is_zero()).copied()
             && !self.flows.iter().any(|(d, _)| *d <= first)
         {
             self.flows.push((first, value));
+        }
+        self
+    }
+
+    /// The last value still holds today, so a position whose quotes stopped
+    /// ends on the same day as the others.
+    fn until(mut self, today: NaiveDate) -> Self {
+        if let Some((last, value)) = self.values.last().copied()
+            && last < today
+        {
+            self.values.push((today, value));
         }
         self
     }
@@ -170,7 +181,8 @@ pub async fn portfolio_performance(
 ) -> ApiResult<Json<PortfolioPerformance>> {
     authorize(&state.db, id, &user, Action::Read).await?;
     let range = q.range.unwrap_or_default();
-    let from = range_start(range, chrono::Utc::now().date_naive());
+    let today = chrono::Utc::now().date_naive();
+    let from = range_start(range, today);
     let base = base_currency(&state.db, id).await?;
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT h.id, a.id, a.currency FROM holdings h JOIN accounts a ON a.id = h.account_id
@@ -191,21 +203,18 @@ pub async fn portfolio_performance(
             .push(parse_uuid(&holding)?);
     }
 
+    let rates = Rates::load(&state.db).await?;
     let mut accounts = Vec::new();
     let mut holdings = Vec::new();
     let mut all = Vec::new();
     for (account_id, (currency, ids)) in by_account {
-        let (points, ledger) = position_values(&state.db, account_id, currency, None).await?;
-        let whole = series(points, &ledger, currency);
-        if let Some(p) = performance(&whole.values, &whole.flows, from) {
-            accounts.push(AccountPerformance {
-                account_id,
-                metrics: metrics(&p, currency),
-            });
-        }
+        // The account is the sum of its positions, each with its own
+        // opening payment, so a position entered without its purchases
+        // does not turn into gain when another one is bought.
+        let mut parts = Vec::new();
         for holding_id in ids {
             let (points, ledger) = position_values(&state.db, account_id, currency, Some(holding_id)).await?;
-            let s = series(points, &ledger, currency);
+            let s = series(points, &ledger, currency).until(today);
             if let Some(p) = performance(&s.values, &s.flows, from) {
                 holdings.push(HoldingPerformance {
                     holding_id,
@@ -213,10 +222,17 @@ pub async fn portfolio_performance(
                     metrics: metrics(&p, currency),
                 });
             }
+            parts.push(s.with_opening_flow());
         }
-        all.push(whole.with_opening_flow());
+        let whole = combine(&parts, currency, &rates);
+        if let Some(p) = performance(&whole.values, &whole.flows, from) {
+            accounts.push(AccountPerformance {
+                account_id,
+                metrics: metrics(&p, currency),
+            });
+        }
+        all.extend(parts);
     }
-    let rates = Rates::load(&state.db).await?;
     let total = combine(&all, base, &rates);
     let total = performance(&total.values, &total.flows, from).map(|p| metrics(&p, base));
     Ok(Json(PortfolioPerformance {
