@@ -29,7 +29,9 @@ daily on the recorded end-of-day balance (actual/365). With `auto_book` the
 server books it at the end of each period that ends after it was switched on,
 and raises the balance by it unless a newer balance was recorded. Interest
 booked by hand for a period it already credited is refused with 409, so the
-balance is not raised twice. The
+balance is not raised twice; new terms apply from the running period on.
+Deleting a booking undoes the balance change it made, unless a newer balance
+was recorded since. The
 `interest` endpoint returns the running and the last period, what was booked,
 and the effective yield of the last twelve months.
 
