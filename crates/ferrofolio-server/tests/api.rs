@@ -1840,6 +1840,18 @@ async fn csv_import_respects_existing_positions_and_choices() {
     assert!(isins.contains(&("IE00BK5BQT80".into(), "0".into())), "{isins:?}");
     assert!(isins.contains(&("IE00B3RBWM25".into(), "2".into())), "{isins:?}");
 
+    // A dividend keeps its amount even with units and a price per unit.
+    let dividend = "Datum;Typ;ISIN;Name;Stück;Kurs;Betrag\n\
+        15.03.2026;Dividende;US0378331005;Apple;15;0,25;3,75\n";
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": b64(dividend.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 1, "{}", res.body);
+
     // An empty column name drops a detected column.
     let bank = "Buchungstag;Verwendungszweck;Betrag;Saldo\n05.03.2026;Kaffee;-3,50;100,00\n";
     let url = format!("{base}/accounts/{giro}/import");

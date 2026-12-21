@@ -38,6 +38,8 @@ pub struct ImportState {
     failed: RwSignal<Vec<ImportRow>>,
     error: RwSignal<Option<String>>,
     pending: RwSignal<bool>,
+    /// Counts requests, so only the answer to the latest one is shown.
+    generation: RwSignal<u32>,
 }
 
 impl ImportState {
@@ -50,6 +52,7 @@ impl ImportState {
             failed: RwSignal::new(Vec::new()),
             error: RwSignal::new(None),
             pending: RwSignal::new(false),
+            generation: RwSignal::new(0),
         }
     }
 
@@ -218,16 +221,22 @@ async fn run(
     state: ImportState,
     dry_run: bool,
 ) -> Option<ImportReport> {
-    let (_, content) = state.file.get_untracked()?;
+    let (_, content) = state.file.try_get_untracked()??;
     let req = ImportRequest {
         target,
         content,
         dry_run,
         mapping: state.mapping.get_untracked(),
     };
+    state.generation.update(|g| *g += 1);
+    let generation = state.generation.get_untracked();
     state.pending.set(true);
     let res =
         api::post::<_, ImportReport>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/import"), &req).await;
+    // The page is gone, or a newer request was made meanwhile.
+    if state.generation.try_get_untracked() != Some(generation) {
+        return None;
+    }
     let _ = state.pending.try_set(false);
     match res {
         Ok(r) => {
@@ -243,7 +252,11 @@ async fn run(
 
 fn preview(pid: Uuid, aid: Uuid, target: ImportTarget, state: ImportState) {
     spawn_local(async move {
+        let generation = state.generation.get_untracked() + 1;
         let r = run(pid, aid, target, state, true).await;
+        if state.generation.try_get_untracked() != Some(generation) {
+            return;
+        }
         if let Some(r) = &r {
             let _ = state.mapping.try_set(Some(r.mapping.clone()));
         }
@@ -289,8 +302,8 @@ pub fn ImportCard(
     };
     let import = move |_| {
         spawn_local(async move {
+            let name = state.file.get_untracked().map(|f| f.0).unwrap_or_default();
             if let Some(r) = run(pid, aid, target, state, false).await {
-                let name = state.file.get_untracked().map(|f| f.0).unwrap_or_default();
                 state.reset();
                 state.done.set(Some(format!("{name}: {}", counts(&r, false))));
                 state.failed.set(
@@ -360,7 +373,7 @@ pub fn ImportCard(
                             <Preview pid aid target currency name report=r />
                             <div class="flex flex-wrap gap-2">
                                 <Button
-                                    disabled=Signal::derive(move || state.pending.get() || state.report.get().is_none_or(|r| r.imported == 0))
+                                    disabled=Signal::derive(move || state.pending.get() || state.report.get().is_none_or(|r| r.imported == 0 && r.balances == 0))
                                     on_click=Callback::new(import)
                                 >
                                     {move || {
