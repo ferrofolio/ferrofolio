@@ -1410,6 +1410,57 @@ async fn interest_on_a_savings_account() {
         .await;
     assert_eq!(res.status, 201, "{}", res.body);
     assert_eq!(latest().await, "20000");
+
+    // Same for an automatic credit with a balance recorded after it:
+    // deleting the credit keeps that balance, and so does its replacement.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let much_later = later.checked_add_months(chrono::Months::new(2)).unwrap();
+    assert!(
+        ferrofolio_server::bookings::book_due(&s.db, much_later)
+            .await
+            .unwrap()
+            > 0
+    );
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list[0]["source"], "calculated");
+    let auto_day = NaiveDate::parse_from_str(list[0]["day"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"as_of": auto_day + Days::new(1), "amount": "30000"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let bid = list[0]["id"].as_str().unwrap();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "30000");
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": auto_day, "amount": list[0]["amount"]["amount"],
+                   "update_balance": false}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, "30000");
 }
 
 /// On a public demo, one visitor must not be able to lock the shared login
