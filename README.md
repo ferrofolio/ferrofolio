@@ -180,12 +180,37 @@ The last login method of an account cannot be removed.
 
 Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
 Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
-`ghcr.io/ferrofolio/ferrofolio-web`. Tags: `latest` and `<version>` for
-releases, `main` for the current main branch, and `pr-<number>` for pull
-requests from this repository, so a change can be tried before it is merged.
-Pull requests from forks are only built, not published. A `pr-<number>` tag
-always points at the latest successful build of that image; to be sure that
-backend and web come from the same commit, use the `sha-<commit>` tags.
+`ghcr.io/ferrofolio/ferrofolio-web`. Tags:
+
+- `latest`, `<version>` (e.g. `0.3.0`) and `<major>.<minor>` (`0.3`) for
+  releases, from 1.0 on also `<major>`.
+- `edge` for the current main branch, and `sha-<commit>` for every commit on
+  main. Use the `sha-<commit>` tags to be sure that backend and web come from
+  the same commit.
+
+Pull requests are not published as images; they can be tried out in the
+Cloudflare demo preview.
+
+</details>
+
+<details>
+<summary><b>Releases</b></summary>
+
+Versions follow [SemVer](https://semver.org) and stay at `0.x` for now.
+Releases are prepared by [release-please](https://github.com/googleapis/release-please):
+it keeps a release pull request open that bumps the version and updates
+`CHANGELOG.md` from the commits merged since the last release. Merging it tags
+the release, publishes the GitHub release and builds the release images.
+CI only checks the release pull request when the repository has a
+fine-grained token with contents and pull-request write access in the
+`RELEASE_PLEASE_TOKEN` secret; without it, check the version bump by hand
+before merging.
+
+Pull requests are squash-merged, so their title has to follow
+[Conventional Commits](https://www.conventionalcommits.org): `feat: …` for a
+new feature, `fix: …` for a bug fix, `feat!: …` for a breaking change, and
+`docs`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `style` or
+`revert` for everything else. A CI check enforces this.
 
 </details>
 
