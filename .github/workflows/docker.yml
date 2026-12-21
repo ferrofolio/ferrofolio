@@ -136,12 +136,14 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - id: build-info
+        name: Build date and commit
+        run: |
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@v5
         with:
-          # Labels and sha- tags come from the checked-out commit, which differs
-          # from the run's commit for releases.
-          context: git
           images: ghcr.io/${{ github.repository_owner }}/ferrofolio-${{ matrix.image }}
           # latest only for the newest release, never for main. :edge is set
           # by the edge job below.
@@ -152,11 +154,9 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }},enable=${{ env.MINOR == 'true' }}
             type=semver,pattern={{major}},value=${{ env.VERSION }},enable=${{ env.MAJOR == 'true' }}
             type=raw,value=latest,enable=${{ env.LATEST == 'true' }}
-      - id: build-info
-        name: Build date and commit
-        run: |
-          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
-          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          # The checked-out commit differs from the run's commit for releases.
+          labels: |
+            org.opencontainers.image.revision=${{ steps.build-info.outputs.commit }}
       - uses: docker/build-push-action@v6
         with:
           context: .
