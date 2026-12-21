@@ -182,8 +182,8 @@ Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
 Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 `ghcr.io/ferrofolio/ferrofolio-web`. Tags:
 
-- `latest`, `<version>` (e.g. `0.3.0`) and `<major>.<minor>` (`0.3`) for
-  releases, from 1.0 on also `<major>`.
+- `latest`, `<version>` (e.g. `0.3.0`), `<major>.<minor>` (`0.3`) and
+  `<major>` (`0`) for releases.
 - `edge` for the current main branch, and `sha-<commit>` for every commit on
   main. Use the `sha-<commit>` tags to be sure that backend and web come from
   the same commit.
