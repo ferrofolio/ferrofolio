@@ -26,7 +26,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Days, NaiveDate, Utc};
-use ferrofolio_core::{AccountKind, Action, Currency};
+use ferrofolio_core::{AccountKind, Action, Currency, PortfolioRole};
 use ferrofolio_types::banking::{
     Bank, BankConnection, ConnectedAccount, ConnectionStatus, EnableBankingApp, EnableBankingSetup,
     SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
@@ -55,6 +55,8 @@ const RATE_LIMIT_PAUSE_SECS: i64 = 6 * 3600;
 const FIRST_SYNC_DAYS: u64 = 90;
 /// Overlap of later syncs, for bookings that arrive late.
 const OVERLAP_DAYS: u64 = 7;
+/// Most pages of bookings one account read may take.
+const MAX_PAGES: usize = 500;
 /// Longest consent asked for; most banks grant 180 days.
 const MAX_CONSENT_DAYS: i64 = 180;
 
@@ -135,10 +137,44 @@ pub fn psu(headers: &HeaderMap) -> Psu {
     let ip = text("x-forwarded-for")
         .and_then(|v| v.split(',').next().map(|s| s.trim().to_owned()))
         .or_else(|| text("x-real-ip"));
-    Psu {
-        ip,
-        user_agent: text("user-agent"),
+    let mut found = vec![("psu-ip-address", ip)];
+    for (from, to) in [
+        ("user-agent", "psu-user-agent"),
+        ("accept", "psu-accept"),
+        ("accept-charset", "psu-accept-charset"),
+        ("accept-encoding", "psu-accept-encoding"),
+        ("accept-language", "psu-accept-language"),
+        ("referer", "psu-referer"),
+    ] {
+        found.push((to, text(from)));
     }
+    Psu {
+        headers: found
+            .into_iter()
+            .filter_map(|(name, value)| value.map(|v| (name, v)))
+            .collect(),
+    }
+}
+
+/// The `Psu-…` headers a connection's bank wants, as stored when it was
+/// made.
+fn required_psu(stored: Option<&str>) -> Option<Vec<String>> {
+    stored.and_then(|s| serde_json::from_str(s).ok())
+}
+
+/// Whether a user may still change a portfolio's data: a connection acts
+/// for the user who made it.
+async fn can_edit(db: impl sqlx::SqliteExecutor<'_>, portfolio_id: &str, user_id: &str) -> ApiResult<bool> {
+    let role: Option<(String,)> =
+        sqlx::query_as("SELECT role FROM portfolio_members WHERE portfolio_id = ? AND user_id = ?")
+            .bind(portfolio_id)
+            .bind(user_id)
+            .fetch_optional(db)
+            .await?;
+    Ok(match role {
+        Some((r,)) => from_db::<PortfolioRole>(&r)?.allows(Action::EditData),
+        None => false,
+    })
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -376,6 +412,24 @@ pub async fn save_app(
                 .ok_or_else(|| AppError::invalid("add the private key (.pem)"))?
         }
     };
+    let current: Option<(String,)> =
+        sqlx::query_as("SELECT app_id FROM enable_banking_apps WHERE user_id = ?")
+            .bind(&user_id)
+            .fetch_optional(&state.db)
+            .await?;
+    if current.is_some_and(|(id,)| id != app_id) {
+        let (connections,): (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM bank_connections WHERE created_by = ?")
+                .bind(&user_id)
+                .fetch_one(&state.db)
+                .await?;
+        if connections > 0 {
+            return Err(AppError::Conflict(
+                "banks are connected with the current application; disconnect them or remove the application first"
+                    .into(),
+            ));
+        }
+    }
     let eb = banking
         .client(&app_id, &key)
         .map_err(|e| AppError::invalid(format!("private key: {e}")))?;
@@ -435,7 +489,7 @@ pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> Api
     if state.banking.is_some() {
         for (id, session) in &sessions {
             if let Some(session) = session {
-                end_session(&state, id, session).await;
+                end_session(&state, id, session).await?;
             }
         }
     }
@@ -494,7 +548,9 @@ pub async fn start_connection(
             valid_until,
             &token,
             &redirect,
-            &psu(&headers),
+            psu(&headers)
+                .for_bank(bank.required_psu_headers.as_deref())
+                .as_ref(),
         )
         .await
         .map_err(upstream)?;
@@ -506,8 +562,9 @@ pub async fn start_connection(
     let connection_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO bank_connections
-             (id, portfolio_id, bank_name, bank_country, status, state_hash, return_to, created_by, created_at)
-         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+             (id, portfolio_id, bank_name, bank_country, status, state_hash, return_to, psu_headers,
+              created_by, created_at)
+         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
     )
     .bind(connection_id.to_string())
     .bind(id.to_string())
@@ -515,6 +572,13 @@ pub async fn start_connection(
     .bind(&country)
     .bind(hash(&token))
     .bind(return_to.as_str())
+    .bind(
+        bank.required_psu_headers
+            .as_ref()
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(anyhow::Error::from)?,
+    )
     .bind(user.id.to_string())
     .bind(now())
     .execute(&state.db)
@@ -569,7 +633,9 @@ pub async fn callback(
     headers: HeaderMap,
     Query(params): Query<CallbackParams>,
 ) -> ApiResult<Response> {
-    let fallback = crate::auth::oidc::return_url(&state, None)?;
+    // The accounts page shows the outcome.
+    let mut fallback = crate::auth::oidc::return_url(&state, None)?;
+    fallback.set_fragment(Some("/konten"));
     let Some(token) = params.state.as_deref().filter(|s| !s.is_empty()) else {
         return Ok(redirect(&with_param(fallback, "bank_error", "expired")));
     };
@@ -629,20 +695,49 @@ fn account_kind(cash_account_type: Option<&str>) -> AccountKind {
     }
 }
 
-/// Creates the session and links each shared account.
+/// Creates the session and links each shared account. A session that
+/// cannot be linked is ended again.
 async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code: &str) -> ApiResult<()> {
-    let session = connection_client(state, connection_id)
-        .await?
-        .create_session(code)
-        .await
-        .map_err(upstream)?;
+    let eb = connection_client(state, connection_id).await?;
+    let session = eb.create_session(code).await.map_err(upstream)?;
+    match link(state, connection_id, portfolio_id, &session).await {
+        Ok(superseded) => {
+            for (id, session_id) in superseded {
+                if let Err(e) = eb.delete_session(&session_id).await {
+                    tracing::warn!(connection = %id, error = %e, "ending a renewed bank session failed");
+                }
+            }
+            Ok(())
+        }
+        Err(e) => {
+            if let Err(end) = eb.delete_session(&session.session_id).await {
+                tracing::warn!(error = %end, "ending an unlinked bank session failed");
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Links the accounts of a new session. Returns the older connections it
+/// replaced, whose sessions should end.
+async fn link(
+    state: &AppState,
+    connection_id: &str,
+    portfolio_id: &str,
+    session: &client::Session,
+) -> ApiResult<Vec<(String, String)>> {
     let pid = parse_uuid(portfolio_id)?;
     let base = base_currency(&state.db, pid).await?;
     let mut tx = state.db.begin().await?;
-    let (bank_name,): (String,) = sqlx::query_as("SELECT bank_name FROM bank_connections WHERE id = ?")
-        .bind(connection_id)
-        .fetch_one(&mut *tx)
-        .await?;
+    let (bank_name, created_by): (String, String) =
+        sqlx::query_as("SELECT bank_name, created_by FROM bank_connections WHERE id = ?")
+            .bind(connection_id)
+            .fetch_one(&mut *tx)
+            .await?;
+    // Membership may have changed while the user was at the bank.
+    if !can_edit(&mut *tx, portfolio_id, &created_by).await? {
+        return Err(AppError::forbidden("you can no longer edit this portfolio"));
+    }
     let valid_until = session
         .access
         .as_ref()
@@ -659,6 +754,10 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
     .await?;
     let mut linked = HashSet::new();
     for acc in &session.accounts {
+        let Some(uid) = &acc.uid else {
+            continue;
+        };
+        let bank_currency = acc.currency.as_deref().and_then(|c| Currency::from_str(c).ok());
         let iban = acc
             .account_id
             .as_ref()
@@ -667,14 +766,18 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
             .filter(|i| !i.is_empty());
         // An account with the same IBAN: a renewed consent, or one that was
         // tracked by hand so far.
+        // Only one in the same currency: amounts are imported as they come.
         let existing: Option<(String,)> = match &iban {
-            Some(iban) => {
-                sqlx::query_as("SELECT id FROM accounts WHERE portfolio_id = ? AND iban = ? LIMIT 1")
-                    .bind(portfolio_id)
-                    .bind(iban)
-                    .fetch_optional(&mut *tx)
-                    .await?
-            }
+            Some(iban) => sqlx::query_as(
+                "SELECT id FROM accounts WHERE portfolio_id = ? AND iban = ? AND (? IS NULL OR currency = ?)
+                     LIMIT 1",
+            )
+            .bind(portfolio_id)
+            .bind(iban)
+            .bind(bank_currency.map(|c| c.as_str().to_owned()))
+            .bind(bank_currency.map(|c| c.as_str().to_owned()))
+            .fetch_optional(&mut *tx)
+            .await?,
             None => None,
         };
         let account_id = match existing {
@@ -689,11 +792,7 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
             Some(_) => continue,
             None => {
                 let id = Uuid::now_v7().to_string();
-                let currency = acc
-                    .currency
-                    .as_deref()
-                    .and_then(|c| Currency::from_str(c).ok())
-                    .unwrap_or(base);
+                let currency = bank_currency.unwrap_or(base);
                 let name = acc
                     .name
                     .clone()
@@ -721,23 +820,29 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
         sqlx::query("INSERT INTO bank_accounts (id, connection_id, uid, account_id) VALUES (?, ?, ?, ?)")
             .bind(Uuid::now_v7().to_string())
             .bind(connection_id)
-            .bind(&acc.uid)
+            .bind(uid)
             .bind(&account_id)
             .execute(&mut *tx)
             .await?;
     }
-    // Older connections whose accounts all moved over are done.
-    sqlx::query(
+    // Older connections whose accounts all moved over are done. Only those
+    // made with the same application: no other one can end their sessions.
+    let superseded: Vec<(String, Option<String>)> = sqlx::query_as(
         "DELETE FROM bank_connections
-         WHERE portfolio_id = ? AND id != ? AND status != 'pending'
-           AND NOT EXISTS (SELECT 1 FROM bank_accounts WHERE connection_id = bank_connections.id)",
+         WHERE portfolio_id = ? AND id != ? AND status != 'pending' AND created_by = ?
+           AND NOT EXISTS (SELECT 1 FROM bank_accounts WHERE connection_id = bank_connections.id)
+         RETURNING id, session_id",
     )
     .bind(portfolio_id)
     .bind(connection_id)
-    .execute(&mut *tx)
+    .bind(&created_by)
+    .fetch_all(&mut *tx)
     .await?;
     tx.commit().await?;
-    Ok(())
+    Ok(superseded
+        .into_iter()
+        .filter_map(|(id, session)| session.map(|s| (id, s)))
+        .collect())
 }
 
 async fn ensure_connection(db: &sqlx::SqlitePool, portfolio_id: Uuid, connection_id: Uuid) -> ApiResult<()> {
@@ -806,7 +911,7 @@ pub async fn delete_connection(
             .fetch_optional(&state.db)
             .await?;
     if let Some((Some(session_id),)) = session {
-        end_session(&state, &connection_id.to_string(), &session_id).await;
+        end_session(&state, &connection_id.to_string(), &session_id).await?;
     }
     sqlx::query("DELETE FROM bank_connections WHERE id = ?")
         .bind(connection_id.to_string())
@@ -815,15 +920,24 @@ pub async fn delete_connection(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Ends a session at the bank. An expired session cannot be ended, so a
-/// failure only gets logged.
-async fn end_session(state: &AppState, connection_id: &str, session_id: &str) {
-    let result = match connection_client(state, connection_id).await {
-        Ok(eb) => eb.delete_session(session_id).await.map_err(|e| e.to_string()),
-        Err(e) => Err(e.to_string()),
+/// Ends a session at the bank. A session that already ended, or that
+/// Enable Banking refuses for good, counts as ended; when Enable Banking
+/// cannot be reached the connection stays, so ending it can be retried.
+async fn end_session(state: &AppState, connection_id: &str, session_id: &str) -> ApiResult<()> {
+    let eb = match connection_client(state, connection_id).await {
+        Ok(eb) => eb,
+        Err(AppError::Conflict(_)) => return Ok(()),
+        Err(e) => return Err(e),
     };
-    if let Err(e) = result {
-        tracing::info!(error = %e, "ending the bank session failed");
+    match eb.delete_session(session_id).await {
+        Ok(()) | Err(EbError::Expired) => Ok(()),
+        Err(EbError::Api { status, message }) if (400..500).contains(&status) && status != 429 => {
+            tracing::info!(error = %message, "Enable Banking refused to end the bank session");
+            Ok(())
+        }
+        Err(e) => Err(AppError::Upstream(format!(
+            "the bank consent could not be ended, try again later: {e}"
+        ))),
     }
 }
 
@@ -867,11 +981,11 @@ fn looks_like_interest(t: &EbTransaction) -> bool {
     })
 }
 
-/// A stable id for a transaction: the bank's, else a hash of what it says.
+/// A stable id for a transaction: the bank's entry reference, else a hash
+/// of what it says. `transaction_id` may change between reads.
 fn external_id(t: &EbTransaction, day: NaiveDate) -> String {
     t.entry_reference
         .clone()
-        .or_else(|| t.transaction_id.clone())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| {
             let parts = [
@@ -895,14 +1009,31 @@ pub async fn sync_connection(
     connection_id: &str,
     psu: Option<&Psu>,
 ) -> ApiResult<SyncReport> {
-    let row: Option<(String, Option<String>, Option<i64>)> =
-        sqlx::query_as("SELECT status, session_id, valid_until FROM bank_connections WHERE id = ?")
-            .bind(connection_id)
-            .fetch_optional(&state.db)
-            .await?;
-    let Some((status, Some(_session), valid_until)) = row else {
+    type Row = (
+        String,
+        Option<String>,
+        Option<i64>,
+        String,
+        String,
+        Option<String>,
+    );
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT status, session_id, valid_until, portfolio_id, created_by, psu_headers
+         FROM bank_connections WHERE id = ?",
+    )
+    .bind(connection_id)
+    .fetch_optional(&state.db)
+    .await?;
+    let Some((status, Some(_session), valid_until, portfolio_id, created_by, psu_headers)) = row else {
         return Err(AppError::NotFound("connection"));
     };
+    if !can_edit(&state.db, &portfolio_id, &created_by).await? {
+        let message = "the user who connected this bank can no longer edit this portfolio; connect it again";
+        mark(state, connection_id, Some("error"), Some(message), None).await?;
+        return Err(AppError::Conflict(message.into()));
+    }
+    let psu = psu.and_then(|p| p.for_bank(required_psu(psu_headers.as_deref()).as_deref()));
+    let psu = psu.as_ref();
     if status == "expired" || valid_until.is_some_and(|v| v <= now()) {
         mark(
             state,
@@ -1006,34 +1137,60 @@ async fn read(
     connection_id: &str,
     psu: Option<&Psu>,
 ) -> Result<SyncReport, SyncError> {
-    let accounts: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT ba.id, ba.uid, ba.account_id, ba.synced_until FROM bank_accounts ba WHERE ba.connection_id = ?",
+    let accounts: Vec<(String, String, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT ba.id, ba.uid, ba.account_id, ba.synced_until, a.currency
+         FROM bank_accounts ba JOIN accounts a ON a.id = ba.account_id
+         WHERE ba.connection_id = ?",
     )
     .bind(connection_id)
     .fetch_all(&state.db)
     .await?;
     let today = Utc::now().date_naive();
     let mut report = SyncReport::default();
-    for (link_id, uid, account_id, synced_until) in accounts {
+    for (link_id, uid, account_id, synced_until, currency) in accounts {
         report.accounts += 1;
-        // Balance: the most final kind the bank reports.
+        // Balance: the most final kind the bank reports, in the account's
+        // currency.
         let mut balances = eb.balances(&uid, psu).await?;
+        balances.retain(|b| b.balance_amount.currency.eq_ignore_ascii_case(&currency));
         balances.sort_by_key(|b| balance_rank(b.balance_type.as_deref()));
         if let Some(b) = balances.first()
             && let Ok(amount) = Decimal::from_str(&b.balance_amount.amount)
         {
-            let day = b.reference_date.unwrap_or(today).min(today);
-            sqlx::query(
-                "INSERT INTO balances (id, account_id, as_of, amount, source) VALUES (?, ?, ?, ?, 'enable_banking')
+            let day = b
+                .reference_date
+                .unwrap_or(today)
+                .min(today)
+                .format("%Y-%m-%d")
+                .to_string();
+            // Writes only while this link still feeds the account: a
+            // disconnect or renewal during the read wins.
+            let mut tx = state.db.begin().await?;
+            let written = sqlx::query(
+                "INSERT INTO balances (id, account_id, as_of, amount, source)
+                 SELECT ?, ?, ?, ?, 'enable_banking'
+                 WHERE EXISTS (SELECT 1 FROM bank_accounts WHERE id = ? AND account_id = ?)
                  ON CONFLICT (account_id, as_of) DO UPDATE SET
                      id = excluded.id, amount = excluded.amount, source = excluded.source",
             )
             .bind(Uuid::now_v7().to_string())
             .bind(&account_id)
-            .bind(day.format("%Y-%m-%d").to_string())
+            .bind(&day)
             .bind(amount.normalize().to_string())
-            .execute(&state.db)
+            .bind(&link_id)
+            .bind(&account_id)
+            .execute(&mut *tx)
             .await?;
+            if written.rows_affected() == 0 {
+                continue;
+            }
+            // The bank's balance already contains that day's bookings.
+            sqlx::query("UPDATE bookings SET balance_applied = 0 WHERE account_id = ? AND day = ?")
+                .bind(&account_id)
+                .bind(&day)
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
             report.balances += 1;
         }
 
@@ -1045,10 +1202,19 @@ async fn read(
             .unwrap_or(today - Days::new(FIRST_SYNC_DAYS));
         let mut key: Option<String> = None;
         let mut latest: Option<NaiveDate> = None;
-        for _ in 0..100 {
+        let mut pages = 0;
+        loop {
+            pages += 1;
+            if pages > MAX_PAGES {
+                return Err(SyncError::App(AppError::Upstream(format!(
+                    "the bank sent more than {MAX_PAGES} pages of bookings; nothing was marked as read"
+                ))));
+            }
             let page = eb.transactions(&uid, from, key.as_deref(), psu).await?;
             for t in &page.transactions {
-                if t.status.as_deref().is_some_and(|s| s != "BOOK") {
+                if t.status.as_deref().is_some_and(|s| s != "BOOK")
+                    || !t.transaction_amount.currency.eq_ignore_ascii_case(&currency)
+                {
                     continue;
                 }
                 let Ok(amount) = Decimal::from_str(&t.transaction_amount.amount) else {
@@ -1087,7 +1253,8 @@ async fn read(
                 let done = sqlx::query(
                     "INSERT OR IGNORE INTO bookings
                          (id, account_id, kind, day, amount, note, source, external_id, counterparty)
-                     VALUES (?, ?, ?, ?, ?, ?, 'enable_banking', ?, ?)",
+                     SELECT ?, ?, ?, ?, ?, ?, 'enable_banking', ?, ?
+                     WHERE EXISTS (SELECT 1 FROM bank_accounts WHERE id = ? AND account_id = ?)",
                 )
                 .bind(Uuid::now_v7().to_string())
                 .bind(&account_id)
@@ -1097,13 +1264,16 @@ async fn read(
                 .bind(note)
                 .bind(external_id(t, day))
                 .bind(counterparty)
+                .bind(&link_id)
+                .bind(&account_id)
                 .execute(&state.db)
                 .await?;
                 report.bookings += done.rows_affected() as u32;
             }
+            // Pages may be empty and still continue.
             match page.continuation_key.filter(|k| !k.is_empty()) {
-                Some(k) if !page.transactions.is_empty() => key = Some(k),
-                _ => break,
+                Some(k) => key = Some(k),
+                None => break,
             }
         }
         if let Some(latest) = latest {
@@ -1197,6 +1367,8 @@ mod tests {
             external_id(&tx("DBIT", &["Gehalt"], None), day)
         );
         let mut b = a.clone();
+        b.transaction_id = Some("changes-1".into());
+        assert_eq!(external_id(&b, day), external_id(&a, day));
         b.entry_reference = Some("ref-1".into());
         assert_eq!(external_id(&b, day), "ref-1");
     }
