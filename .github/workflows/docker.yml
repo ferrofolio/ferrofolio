@@ -93,7 +93,9 @@ jobs:
         env:
           VERSION: ${{ steps.check.outputs.version }}
         run: |
-          tags=$( { git ls-remote --tags --refs origin 'v*' | sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p'; echo "${VERSION}"; } | sort -V -u)
+          # A failed lookup must stop the run, not look like "no newer release".
+          remote=$(git ls-remote --tags --refs origin 'v*')
+          tags=$( { sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' <<<"${remote}"; echo "${VERSION}"; } | sort -V -u)
           highest() { grep -E "^$1" <<<"${tags}" | tail -n1; }
           major="${VERSION%%.*}"
           minor="${VERSION%.*}"
@@ -137,6 +139,9 @@ jobs:
       - id: meta
         uses: docker/metadata-action@v5
         with:
+          # Labels and sha- tags come from the checked-out commit, which differs
+          # from the run's commit for releases.
+          context: git
           images: ghcr.io/${{ github.repository_owner }}/ferrofolio-${{ matrix.image }}
           # latest only for the newest release, never for main. :edge is set
           # by the edge job below.
