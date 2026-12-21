@@ -14,7 +14,8 @@ pub mod portfolio;
 
 pub use chrono::{DateTime, NaiveDate, Utc};
 pub use ferrofolio_core::{
-    AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
+    AccountKind, Allocation, AssetClass, Currency, InterestInterval, Money, PortfolioRole, ReserveKind,
+    SavingsInterval,
 };
 
 /// Response of `GET /healthz`.

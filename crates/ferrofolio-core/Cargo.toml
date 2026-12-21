@@ -12,6 +12,7 @@ repository.workspace = true
 openapi = ["dep:utoipa"]
 
 [dependencies]
+chrono.workspace = true
 utoipa = { workspace = true, optional = true }
 rust_decimal.workspace = true
 serde.workspace = true

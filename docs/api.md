@@ -13,9 +13,23 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 | Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
+| Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
 | Admin | `admin/invitations` |
 
 Portfolios that are not shared with a user answer 404, admins included.
+
+An account can pay interest: `interest` on the account holds the rate in
+percent a year and how often it is credited (`monthly`, `quarterly`,
+`half_yearly`, `yearly`, at the end of each calendar period). Interest accrues
+daily on the recorded end-of-day balance (actual/365). With `auto_book` the
+server books it at the end of each period that ends after it was switched on,
+and raises the balance by it unless a newer balance was recorded. Interest
+booked by hand for a period it already credited is refused with 409, so the
+balance is not raised twice; new terms apply from the running period on.
+Deleting a booking undoes the balance change it made, unless a newer balance
+was recorded since. The
+`interest` endpoint returns the running and the last period, what was booked,
+and the effective yield of the last twelve months.
 Amounts are decimal strings and are summed per currency; there is no currency
 conversion yet.

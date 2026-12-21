@@ -1155,6 +1155,314 @@ async fn a_newer_manual_price_ends_the_quote_history() {
     assert_eq!(last["value"], "1500", "{last}");
 }
 
+#[tokio::test]
+async fn interest_on_a_savings_account() {
+    use chrono::{Datelike, Days, NaiveDate, Utc};
+
+    let s = TestServer::new(&[]).await;
+    let token = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&token), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let accounts = format!("/api/v1/portfolios/{pid}/accounts");
+    let res = s
+        .post(
+            &accounts,
+            Some(&token),
+            json!({"name": "Tagesgeld", "kind": "savings",
+                   "interest": {"rate": "3.00", "interval": "monthly"}}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(res.body["interest"]["rate"], "3");
+    assert_eq!(res.body["interest"]["auto_book"], false);
+    let aid = res.body["id"].as_str().unwrap().to_owned();
+    let account = format!("{accounts}/{aid}");
+
+    // A rate out of range is refused.
+    let bad = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "250", "interval": "yearly"}})),
+        )
+        .await;
+    assert_eq!(bad.status, 422);
+
+    // 12,000 since three months ago.
+    let today = Utc::now().date_naive();
+    let start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .unwrap()
+        .checked_sub_months(chrono::Months::new(3))
+        .unwrap();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"amount": "12000", "as_of": start}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    // Interest, booked by hand, with taxes, raises the balance by the net.
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": start + Days::new(30), "amount": "30", "taxes": "7.91",
+                   "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let balances = s.get(&format!("{account}/balances"), &token).await.body;
+    assert_eq!(balances[0]["amount"]["amount"], "12022.09");
+    assert_eq!(balances[0]["source"], "booking");
+
+    // Changing the balance before a newer one is refused, without booking.
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "deposit", "day": start, "amount": "500", "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 422);
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "fee", "amount": "1", "taxes": "1"}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "taxes only on interest");
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let summary = s.get(&format!("{account}/interest"), &token).await;
+    assert_eq!(summary.status, 200, "{}", summary.body);
+    assert_eq!(summary.body["received"]["amount"], "30");
+    assert_eq!(summary.body["taxes"]["amount"], "7.91");
+    assert_eq!(summary.body["terms"]["interval"], "monthly");
+    assert!(summary.body["current"]["estimate"]["amount"].is_string());
+    assert!(summary.body["effective_rate"].is_string());
+
+    // Automatic booking starts with the running period: nothing is due yet.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(
+        ferrofolio_server::bookings::book_due(&s.db, today).await.unwrap(),
+        0
+    );
+    // The bank credited the running period already (a few days after its
+    // end): the scheduler leaves that period alone.
+    let month_end = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .unwrap()
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap()
+        .pred_opt()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bookings (id, account_id, kind, day, amount, source) VALUES (?, ?, 'interest', ?, '29.5', 'manual')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&aid)
+    .bind((month_end + Days::new(3)).format("%Y-%m-%d").to_string())
+    .execute(&s.db)
+    .await
+    .unwrap();
+    // Two months later only the other period that ended since is booked.
+    let later = today.checked_add_months(chrono::Months::new(2)).unwrap();
+    assert_eq!(
+        ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
+        0
+    );
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(list[0]["source"], "calculated");
+    // The balance grew by the calculated credit.
+    let balances = s.get(&format!("{account}/balances"), &token).await.body;
+    let latest: f64 = balances[0]["amount"]["amount"].as_str().unwrap().parse().unwrap();
+    assert!(latest > 12_025.0 && latest < 12_060.0, "{latest}");
+    // Booking that period's interest by hand as well is refused: it would
+    // credit the balance twice.
+    let calculated = list[0]["day"].as_str().unwrap();
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": calculated, "amount": "29", "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 409, "{}", res.body);
+
+    // A new interval keeps what automatic booking has done.
+    let until = || async {
+        sqlx::query_scalar::<_, String>("SELECT interest_booked_until FROM accounts WHERE id = ?")
+            .bind(&aid)
+            .fetch_one(&s.db)
+            .await
+            .unwrap()
+    };
+    let before = until().await;
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "quarterly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["interest"]["interval"], "quarterly");
+    assert_eq!(until().await, before);
+
+    // Removing the interest keeps that protection: it goes by the days the
+    // credit covered, not by the terms.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": null})),
+        )
+        .await;
+    assert_eq!(res.body["interest"], Value::Null);
+    let manual = json!({
+        "kind": "interest",
+        "day": calculated,
+        "amount": list[0]["amount"]["amount"],
+        "update_balance": true,
+    });
+    let res = s
+        .post(&format!("{account}/bookings"), Some(&token), manual.clone())
+        .await;
+    assert_eq!(res.status, 409, "{}", res.body);
+    // The way out it names depends on whether a newer balance exists.
+    assert!(res.body.to_string().contains("newer balance"), "{}", res.body);
+
+    // Deleting the automatic credit undoes its balance change, so booking
+    // that interest by hand afterwards credits it once.
+    let latest = || async {
+        let balances = s.get(&format!("{account}/balances"), &token).await.body;
+        balances[0]["amount"]["amount"].as_str().unwrap().to_owned()
+    };
+    let with_credit = latest().await;
+    let bid = list[0]["id"].as_str().unwrap();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_ne!(latest().await, with_credit);
+    let manual_template = manual.clone();
+    let res = s.post(&format!("{account}/bookings"), Some(&token), manual).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, with_credit);
+
+    // A balance recorded by hand that day replaces the booking's change:
+    // deleting the booking leaves it as recorded.
+    let bid = res.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"as_of": calculated, "amount": "20000"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "20000");
+
+    // That balance may already include the credit, so the replacement can be
+    // booked without changing it.
+    let mut replacement = manual_template;
+    replacement["update_balance"] = json!(false);
+    let res = s
+        .post(&format!("{account}/bookings"), Some(&token), replacement)
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, "20000");
+
+    // Same for an automatic credit with a balance recorded after it:
+    // deleting the credit keeps that balance, and so does its replacement.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let much_later = later.checked_add_months(chrono::Months::new(2)).unwrap();
+    assert!(
+        ferrofolio_server::bookings::book_due(&s.db, much_later)
+            .await
+            .unwrap()
+            > 0
+    );
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list[0]["source"], "calculated");
+    let auto_day = NaiveDate::parse_from_str(list[0]["day"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"as_of": auto_day + Days::new(1), "amount": "30000"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let bid = list[0]["id"].as_str().unwrap();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "30000");
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": auto_day, "amount": list[0]["amount"]["amount"],
+                   "update_balance": false}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, "30000");
+}
+
 /// On a public demo, one visitor must not be able to lock the shared login
 /// for everyone else, neither by failed logins nor by changing its login
 /// methods.
