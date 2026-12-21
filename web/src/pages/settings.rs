@@ -38,6 +38,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 <Show when=move || is_admin>
                     <Invitations />
                 </Show>
+                <super::about::AboutCard />
             </div>
         </div>
     }

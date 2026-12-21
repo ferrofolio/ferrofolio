@@ -9,6 +9,10 @@ RUN apt-get update \
  && pip3 install --no-cache-dir --break-system-packages ziglang==0.17.1 cargo-zigbuild==0.25.0
 WORKDIR /src
 COPY . .
+# Shown in the web UI's footer and settings; see ferrofolio-types/src/version.rs.
+ARG FERROFOLIO_BUILD_CHANNEL=dev
+ARG FERROFOLIO_BUILD_COMMIT=
+ARG FERROFOLIO_BUILD_DATE=
 RUN case "${TARGETARCH}" in \
       amd64) target=x86_64-unknown-linux-musl ;; \
       arm64) target=aarch64-unknown-linux-musl ;; \

@@ -121,6 +121,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         ferrofolio_server::demo::spawn_resets(state.clone());
     }
     ferrofolio_server::market::spawn_scheduler(state.clone());
+    ferrofolio_server::update::spawn_checker(state.clone());
     ferrofolio_server::bookings::spawn_scheduler(state.clone());
     ferrofolio_server::enable_banking::spawn_scheduler(state.clone());
     axum::serve(listener, app::router_with(state))

@@ -103,6 +103,9 @@ jobs:
             type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }},enable=${{ env.VERSION != '' }}
             type=semver,pattern={{major}},value=${{ env.VERSION }},enable=${{ env.VERSION != '' && !startsWith(env.VERSION, '0.') }}
             type=raw,value=latest,enable=${{ env.VERSION != '' }}
+      - id: build-date
+        name: Build date
+        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -111,6 +114,10 @@ jobs:
           push: ${{ env.PUSH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            FERROFOLIO_BUILD_CHANNEL=${{ env.VERSION != '' && 'release' || github.ref == 'refs/heads/main' && 'edge' || 'dev' }}
+            FERROFOLIO_BUILD_COMMIT=${{ github.sha }}
+            FERROFOLIO_BUILD_DATE=${{ steps.build-date.outputs.date }}
           cache-from: type=gha,scope=${{ matrix.image }}
           # Pull requests read the cache but do not write it, so they cannot
           # evict the layers main and releases build on.

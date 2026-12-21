@@ -12,6 +12,7 @@ pub mod auth;
 pub mod banking;
 pub mod market;
 pub mod portfolio;
+pub mod version;
 
 pub use chrono::{DateTime, NaiveDate, Utc};
 pub use ferrofolio_core::{
@@ -56,6 +57,14 @@ pub struct SystemInfo {
     /// login screen. Demo data is reset from time to time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub demo: Option<DemoInfo>,
+    /// The backend's build; the web UI may be a different one.
+    pub build: version::BuildInfo,
+    /// The server looks for new releases on GitHub.
+    #[serde(default)]
+    pub update_check: bool,
+    /// The newest stable release, once the server has looked it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest_release: Option<version::LatestRelease>,
 }
 
 /// Login of a public demo server.
