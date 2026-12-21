@@ -815,7 +815,8 @@ pub enum ImportTarget {
 }
 
 /// Which column holds what, by header. Detected from the headers when
-/// left out; set one to correct the detection.
+/// left out; set one to correct the detection, or to an empty string for
+/// "no such column".
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct ColumnMapping {
@@ -912,4 +913,9 @@ pub struct ImportReport {
     pub new_positions: Vec<String>,
     /// Balance snapshots recorded from a balance column.
     pub balances: u32,
+    /// Positions kept by hand (units without transactions) that the import
+    /// books into: their units stay as the opening balance and the
+    /// imported trades come on top.
+    #[serde(default)]
+    pub kept_by_hand: Vec<String>,
 }

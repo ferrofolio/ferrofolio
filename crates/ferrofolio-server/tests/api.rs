@@ -1753,6 +1753,125 @@ async fn csv_import_of_broker_and_bank_exports() {
     assert_eq!(wrong.status, 422);
 }
 
+#[tokio::test]
+async fn csv_import_respects_existing_positions_and_choices() {
+    use base64::Engine;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let new_account = |kind: &str| json!({"name": kind, "kind": kind});
+    let depot = s
+        .post(&format!("{base}/accounts"), Some(&t), new_account("brokerage"))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let giro = s
+        .post(&format!("{base}/accounts"), Some(&t), new_account("checking"))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (name, isin, quantity) in [
+        ("Apple", "US0378331005", "10"),
+        ("Vanguard FTSE All-World", "IE00BK5BQT80", "0"),
+    ] {
+        let res = s
+            .post(
+                &format!("{base}/accounts/{depot}/holdings"),
+                Some(&t),
+                json!({"name": name, "isin": isin, "asset_class": "stock", "quantity": quantity,
+                       "cost_basis": "1000", "price": "100", "price_mode": "manual"}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+
+    // A note full of commas is no header; the hand-kept Apple units stay
+    // and are reported; the distributing share class with the same name
+    // becomes a position of its own.
+    let broker = "Datum,Typ,ISIN,Name,Stück,Kurs,Notiz\n\
+        2026-01-02,Kauf,US0378331005,Apple,5,150,\"Sparplan, monatlich, 1, 2, 3, 4, 5, 6\"\n\
+        2026-01-03,Kauf,IE00B3RBWM25,Vanguard FTSE All-World,2,100,\n";
+    let url = format!("{base}/accounts/{depot}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    assert_eq!(res.body["kept_by_hand"], json!(["Apple"]));
+    assert_eq!(res.body["new_positions"], json!(["Vanguard FTSE All-World"]));
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let isins: Vec<_> = holdings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["isin"].as_str().unwrap().to_owned(),
+                h["quantity"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(isins.contains(&("US0378331005".into(), "15".into())), "{isins:?}");
+    assert!(isins.contains(&("IE00BK5BQT80".into(), "0".into())), "{isins:?}");
+    assert!(isins.contains(&("IE00B3RBWM25".into(), "2".into())), "{isins:?}");
+
+    // An empty column name drops a detected column.
+    let bank = "Buchungstag;Verwendungszweck;Betrag;Saldo\n05.03.2026;Kaffee;-3,50;100,00\n";
+    let url = format!("{base}/accounts/{giro}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(bank.as_bytes()), "dry_run": true,
+                   "mapping": {"balance": ""}}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["balances"], 0, "{}", res.body);
+    assert_eq!(res.body["mapping"]["balance"], "");
+    assert_eq!(res.body["rows"][0]["kind"], "withdrawal", "{}", res.body);
+
+    // Files up to 5 MB get past the request size limit.
+    let mut big = String::from("Buchungstag;Verwendungszweck;Betrag\n");
+    while big.len() < 3 * 1024 * 1024 {
+        big.push_str("05.03.2026;Eine recht lange Zeile, damit die Datei groß wird, Nummer xyz;-1,00\n");
+    }
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(big.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    assert_eq!(res.body["message"], "more than 20,000 rows; split the file");
+}
+
 /// On a public demo, one visitor must not be able to lock the shared login
 /// for everyone else, neither by failed logins nor by changing its login
 /// methods.

@@ -83,6 +83,7 @@ fn slots(target: ImportTarget) -> Vec<(&'static str, Slot)> {
             ("Gegenpartei", |m| &mut m.counterparty),
             ("Verwendungszweck", |m| &mut m.note),
             ("Art", |m| &mut m.kind),
+            ("Steuern", |m| &mut m.taxes),
             ("Saldo", |m| &mut m.balance),
         ],
     }
@@ -127,8 +128,41 @@ fn message_text(m: &str) -> String {
         format!("{name} ist nicht in diesem Depot")
     } else if m == "set the purchase cost of the position before recording transactions" {
         "Position hat Stück ohne Kaufpreis: erst den Einstand eintragen".into()
+    } else if let Some(day) = m.strip_prefix("the interest of this period was booked automatically on ") {
+        let day = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .map(|d| d.format("%d.%m.%Y").to_string())
+            .unwrap_or_else(|_| day.to_owned());
+        format!("Zinsen für diesen Zeitraum wurden am {day} schon automatisch gebucht")
     } else {
         m.to_owned()
+    }
+}
+
+/// Errors about the file as a whole.
+fn error_text(m: String) -> String {
+    match m.as_str() {
+        "the file is larger than 5 MB" | "the request is too large" => {
+            "Die Datei ist größer als 5 MB.".into()
+        }
+        "content must be base64" => "Die Datei ließ sich nicht lesen.".into(),
+        "no table found: expected columns separated by ; , or tabs" => {
+            "Keine Tabelle gefunden: erwartet werden Spalten, getrennt durch Semikolon, Komma oder Tab."
+                .into()
+        }
+        "no date column found; set it in the mapping" => {
+            "Keine Datumsspalte erkannt; bitte unter „Spalten“ wählen.".into()
+        }
+        "no amount column found; set it in the mapping" => {
+            "Keine Betragsspalte erkannt; bitte unter „Spalten“ wählen.".into()
+        }
+        "no ISIN or name column found; set one in the mapping" => {
+            "Weder ISIN- noch Namensspalte erkannt; bitte unter „Spalten“ wählen.".into()
+        }
+        "transactions go into a securities account" => "Transaktionen gehören in ein Depot.".into(),
+        "more than 20,000 rows; split the file" => {
+            "Mehr als 20.000 Zeilen; bitte die Datei aufteilen.".into()
+        }
+        _ => m,
     }
 }
 
@@ -201,7 +235,7 @@ async fn run(
             Some(r)
         }
         Err(e) => {
-            let _ = state.error.try_set(Some(e.message));
+            let _ = state.error.try_set(Some(error_text(e.message)));
             None
         }
     }
@@ -379,7 +413,8 @@ fn Preview(
                             let v = event_target_value(&ev);
                             state.mapping.update(|m| {
                                 let m = m.get_or_insert_with(ColumnMapping::default);
-                                *slot(m) = (!v.is_empty()).then_some(v);
+                                // Empty: no such column, rather than "detect".
+                                *slot(m) = Some(v);
                             });
                             preview(pid, aid, target, state);
                         }
@@ -395,11 +430,19 @@ fn Preview(
         .collect_view();
     let new_positions = (!report.new_positions.is_empty())
         .then(|| format!("Neue Positionen: {}", report.new_positions.join(", ")));
+    let kept_by_hand = (!report.kept_by_hand.is_empty()).then(|| {
+        format!(
+            "Von Hand gepflegter Bestand bleibt als Anfangsbestand, die importierten Käufe kommen hinzu: {}",
+            report.kept_by_hand.join(", ")
+        )
+    });
     let summary = counts(&report, true);
     let total = report.rows.len();
     let more = total.saturating_sub(PREVIEW_ROWS);
-    let rows = report
-        .rows
+    // Errors first, so none hide behind the cut.
+    let mut rows = report.rows;
+    rows.sort_by_key(|r| r.status != ImportStatus::Error);
+    let rows = rows
         .into_iter()
         .take(PREVIEW_ROWS)
         .map(|r| row(r, currency))
@@ -409,6 +452,7 @@ fn Preview(
             <div class="truncate text-sm font-medium">{name}</div>
             <div class="text-muted-foreground text-sm">{summary}</div>
             {new_positions.map(|t| view! { <div class="text-muted-foreground text-sm">{t}</div> })}
+            {kept_by_hand.map(|t| view! { <div class="text-sm text-amber-700 dark:text-amber-400">{t}</div> })}
         </div>
         <details class="rounded-md border px-3 py-2">
             <summary class="cursor-pointer text-sm">"Spalten"</summary>
