@@ -182,8 +182,9 @@ Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
 Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 `ghcr.io/ferrofolio/ferrofolio-web`. Tags:
 
-- `latest`, `<version>` (e.g. `0.3.0`) and `<major>.<minor>` (`0.3`) for
-  releases, from 1.0 on also `<major>`.
+- `latest`, `<version>` (e.g. `0.3.0`), `<major>.<minor>` (`0.3`) and
+  `<major>` (`0`) for releases The floating tags only ever move forward: rebuilding an
+  older release does not change them.
 - `edge` for the current main branch, and `sha-<commit>` for every commit on
   main. Use the `sha-<commit>` tags to be sure that backend and web come from
   the same commit.
@@ -205,6 +206,8 @@ CI only checks the release pull request when the repository has a
 fine-grained token with contents and pull-request write access in the
 `RELEASE_PLEASE_TOKEN` secret; without it, check the version bump by hand
 before merging.
+To build the images for a tag made by hand, run the "Docker images" workflow
+manually with its version.
 
 Pull requests are squash-merged, so their title has to follow
 [Conventional Commits](https://www.conventionalcommits.org): `feat: …` for a

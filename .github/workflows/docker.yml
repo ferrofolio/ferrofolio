@@ -1,15 +1,16 @@
 name: Docker images
 
 # Builds the amd64 + arm64 images and publishes them to ghcr.io:
-#   push to main   -> :edge and :sha-<commit>
-#   release 0.3.0  -> :0.3.0, :0.3 and :latest (:1 etc. from 1.0 on)
+#   push to main   -> :sha-<commit>, and :edge if it is still the head of main
+#   release 0.3.0  -> :0.3.0, :0.3, :0 and :latest
 #   pull request   -> build only, nothing is published; and only when the
 #                     Dockerfiles or the dependencies change. Changes are
 #                     tried out in the Cloudflare Workers preview instead.
 # Releases are made by release.yml (release-please), which calls this
-# workflow with the version. A v* tag pushed by hand builds the same images.
-# Versions follow SemVer (still 0.x) and must match Cargo.toml. There is no
-# beta channel: pre-release tags are not built.
+# workflow with the version and the tagged commit, so each release has one
+# publisher. For a tag made by hand, run this workflow manually with its
+# version. Versions follow SemVer (still 0.x) and must match Cargo.toml.
+# There is no beta channel.
 on:
   workflow_call:
     inputs:
@@ -17,9 +18,18 @@ on:
         description: Release version without the leading v, e.g. 0.3.0
         type: string
         required: true
+      sha:
+        description: Commit the release tag points at
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the leading v; the tag v<version> must exist
+        type: string
+        required: true
   push:
     branches: [main]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
     paths:
       - docker/**
@@ -33,27 +43,42 @@ on:
 permissions:
   contents: read
 
+# Pull requests cancel their older runs. Everything else gets a group of its
+# own, so no push to main is dropped and every commit gets its sha- image.
 concurrency:
-  group: docker-${{ github.ref }}-${{ inputs.version }}
+  group: docker-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.sha, inputs.version) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # What to build: the release commit, the tag of a manual release, or the
+  # commit that started the run.
+  CHECKOUT: ${{ inputs.sha || (inputs.version && format('refs/tags/v{0}', inputs.version)) || github.sha }}
 
 jobs:
   version:
     name: Check release version
-    if: inputs.version != '' || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.version != ''
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
+      latest: ${{ steps.floating.outputs.latest }}
+      major: ${{ steps.floating.outputs.major }}
+      minor: ${{ steps.floating.outputs.minor }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.CHECKOUT }}
           persist-credentials: false
       - id: check
         name: Version matches Cargo.toml
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          tag="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          tag="${INPUT_VERSION}"
+          if ! [[ "${tag}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::${tag} is not a release version (X.Y.Z); there is no pre-release channel"
+            exit 1
+          fi
           crate=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           echo "tag ${tag}, Cargo.toml ${crate}"
           if [ "${tag}" != "${crate}" ]; then
@@ -61,6 +86,21 @@ jobs:
             exit 1
           fi
           echo "version=${tag}" >> "$GITHUB_OUTPUT"
+      # Rebuilding an older release must not move :latest, :<major> or
+      # :<major>.<minor> back to it.
+      - id: floating
+        name: Decide which floating tags this release may move
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          tags=$( { git ls-remote --tags --refs origin 'v*' | sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p'; echo "${VERSION}"; } | sort -V -u)
+          highest() { grep -E "^$1" <<<"${tags}" | tail -n1; }
+          major="${VERSION%%.*}"
+          minor="${VERSION%.*}"
+          [ "$(highest '')" = "${VERSION}" ] && echo "latest=true" >> "$GITHUB_OUTPUT"
+          [ "$(highest "${major}\.")" = "${VERSION}" ] && echo "major=true" >> "$GITHUB_OUTPUT"
+          [ "$(highest "${minor//./\\.}\.")" = "${VERSION}" ] && echo "minor=true" >> "$GITHUB_OUTPUT"
+          true
 
   image:
     name: ${{ matrix.image }}
@@ -79,9 +119,13 @@ jobs:
       # Everything but a pull request publishes.
       PUSH: ${{ github.event_name != 'pull_request' }}
       VERSION: ${{ needs.version.outputs.version }}
+      LATEST: ${{ needs.version.outputs.latest }}
+      MAJOR: ${{ needs.version.outputs.major }}
+      MINOR: ${{ needs.version.outputs.minor }}
     steps:
       - uses: actions/checkout@v7
         with:
+          ref: ${{ env.CHECKOUT }}
           persist-credentials: false
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
@@ -94,18 +138,20 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/ferrofolio-${{ matrix.image }}
-          # latest only for release tags, never for main.
+          # latest only for the newest release, never for main. :edge is set
+          # by the edge job below.
           flavor: latest=false
           tags: |
-            type=edge,branch=main,enable=${{ env.VERSION == '' }}
             type=sha,enable=${{ env.VERSION == '' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}},value=${{ env.VERSION }},enable=${{ env.VERSION != '' }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }},enable=${{ env.VERSION != '' }}
-            type=semver,pattern={{major}},value=${{ env.VERSION }},enable=${{ env.VERSION != '' && !startsWith(env.VERSION, '0.') }}
-            type=raw,value=latest,enable=${{ env.VERSION != '' }}
-      - id: build-date
-        name: Build date
-        run: echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+            type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }},enable=${{ env.MINOR == 'true' }}
+            type=semver,pattern={{major}},value=${{ env.VERSION }},enable=${{ env.MAJOR == 'true' }}
+            type=raw,value=latest,enable=${{ env.LATEST == 'true' }}
+      - id: build-info
+        name: Build date and commit
+        run: |
+          echo "date=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -116,9 +162,48 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
           build-args: |
             FERROFOLIO_BUILD_CHANNEL=${{ env.VERSION != '' && 'release' || github.ref == 'refs/heads/main' && 'edge' || 'dev' }}
-            FERROFOLIO_BUILD_COMMIT=${{ github.sha }}
-            FERROFOLIO_BUILD_DATE=${{ steps.build-date.outputs.date }}
+            FERROFOLIO_BUILD_COMMIT=${{ steps.build-info.outputs.commit }}
+            FERROFOLIO_BUILD_DATE=${{ steps.build-info.outputs.date }}
           cache-from: type=gha,scope=${{ matrix.image }}
           # Pull requests read the cache but do not write it, so they cannot
           # evict the layers main and releases build on.
           cache-to: ${{ env.PUSH == 'true' && format('type=gha,mode=max,scope={0}', matrix.image) || '' }}
+
+  # Builds for consecutive commits on main run in parallel, so :edge is moved
+  # here, one run at a time, and only while the commit is still main's head.
+  edge:
+    name: Move edge tag
+    needs: image
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.version == ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: docker-edge
+      cancel-in-progress: false
+    steps:
+      - id: head
+        name: Still the head of main?
+        run: |
+          head=$(git ls-remote "https://github.com/${{ github.repository }}.git" refs/heads/main | cut -f1)
+          if [ "${head}" = "${GITHUB_SHA}" ]; then
+            echo "current=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "main has moved on to ${head}; leaving :edge alone"
+          fi
+      - uses: docker/login-action@v3
+        if: steps.head.outputs.current == 'true'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+        if: steps.head.outputs.current == 'true'
+      - name: Point edge at this commit
+        if: steps.head.outputs.current == 'true'
+        run: |
+          for image in backend web; do
+            repo="ghcr.io/${{ github.repository_owner }}/ferrofolio-${image}"
+            docker buildx imagetools create --tag "${repo}:edge" "${repo}:sha-${GITHUB_SHA::7}"
+          done
