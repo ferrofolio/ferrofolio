@@ -26,8 +26,9 @@ struct Mock {
     psu: Vec<Option<String>>,
     deleted: Vec<String>,
     rate_limited: bool,
-    /// Holds a login start back, so a test can change things meanwhile.
-    slow_auth: bool,
+    /// Holds a login start back: notifies the first, then waits for the
+    /// second, so a test can change things meanwhile.
+    hold_auth: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -92,13 +93,14 @@ async fn auth(State(m): State<Shared>, Json(body): Json<Value>) -> impl IntoResp
             .unwrap()
             .ends_with("/api/v1/connections/enable-banking/callback")
     );
-    let slow = {
+    let hold = {
         let mut m = m.lock().unwrap();
         m.state = Some(body["state"].as_str().unwrap().to_owned());
-        m.slow_auth
+        m.hold_auth.clone()
     };
-    if slow {
-        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    if let Some(hold) = hold {
+        hold.0.notify_one();
+        hold.1.notified().await;
     }
     Json(json!({"url": "https://bank.example/login", "authorization_id": "a1"}))
 }
@@ -365,7 +367,8 @@ async fn connect_a_bank_and_sync() {
 
     // The application changes while a login starts: the login is refused,
     // since it was started with the old one.
-    m.lock().unwrap().slow_auth = true;
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_auth = Some(hold.clone());
     let connections = format!("{base}/connections");
     let start = s.call(
         Method::POST,
@@ -374,15 +377,16 @@ async fn connect_a_bank_and_sync() {
         Some(json!({"bank_name": "Testbank", "country": "DE"})),
     );
     let swap = async {
-        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        hold.0.notified().await;
         sqlx::query("UPDATE enable_banking_apps SET app_id = 'app-2'")
             .execute(&s.db)
             .await
             .unwrap();
+        hold.1.notify_one();
     };
     let ((status, body, _), ()) = tokio::join!(start, swap);
     assert_eq!(status, 409, "{body}");
-    m.lock().unwrap().slow_auth = false;
+    m.lock().unwrap().hold_auth = None;
     sqlx::query("UPDATE enable_banking_apps SET app_id = 'app-1'")
         .execute(&s.db)
         .await
