@@ -75,7 +75,9 @@ impl TestServer {
         let body = if bytes.is_empty() {
             Value::Null
         } else {
-            serde_json::from_slice(&bytes).unwrap()
+            // CSV downloads and other text come back as a string.
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| Value::String(String::from_utf8_lossy(&bytes).into_owned()))
         };
         Res {
             status,
@@ -1153,6 +1155,840 @@ async fn a_newer_manual_price_ends_the_quote_history() {
     let last = a.body["points"].as_array().unwrap().last().unwrap().clone();
     assert_eq!(last["day"], "2026-12-15", "{last}");
     assert_eq!(last["value"], "1500", "{last}");
+}
+
+#[tokio::test]
+async fn interest_on_a_savings_account() {
+    use chrono::{Datelike, Days, NaiveDate, Utc};
+
+    let s = TestServer::new(&[]).await;
+    let token = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&token), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let accounts = format!("/api/v1/portfolios/{pid}/accounts");
+    let res = s
+        .post(
+            &accounts,
+            Some(&token),
+            json!({"name": "Tagesgeld", "kind": "savings",
+                   "interest": {"rate": "3.00", "interval": "monthly"}}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(res.body["interest"]["rate"], "3");
+    assert_eq!(res.body["interest"]["auto_book"], false);
+    let aid = res.body["id"].as_str().unwrap().to_owned();
+    let account = format!("{accounts}/{aid}");
+
+    // A rate out of range is refused.
+    let bad = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "250", "interval": "yearly"}})),
+        )
+        .await;
+    assert_eq!(bad.status, 422);
+
+    // 12,000 since three months ago.
+    let today = Utc::now().date_naive();
+    let start = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .unwrap()
+        .checked_sub_months(chrono::Months::new(3))
+        .unwrap();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"amount": "12000", "as_of": start}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    // Interest, booked by hand, with taxes, raises the balance by the net.
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": start + Days::new(30), "amount": "30", "taxes": "7.91",
+                   "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let balances = s.get(&format!("{account}/balances"), &token).await.body;
+    assert_eq!(balances[0]["amount"]["amount"], "12022.09");
+    assert_eq!(balances[0]["source"], "booking");
+
+    // Changing the balance before a newer one is refused, without booking.
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "deposit", "day": start, "amount": "500", "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 422);
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "fee", "amount": "1", "taxes": "1"}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "taxes only on interest");
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let summary = s.get(&format!("{account}/interest"), &token).await;
+    assert_eq!(summary.status, 200, "{}", summary.body);
+    assert_eq!(summary.body["received"]["amount"], "30");
+    assert_eq!(summary.body["taxes"]["amount"], "7.91");
+    assert_eq!(summary.body["terms"]["interval"], "monthly");
+    assert!(summary.body["current"]["estimate"]["amount"].is_string());
+    assert!(summary.body["effective_rate"].is_string());
+
+    // Automatic booking starts with the running period: nothing is due yet.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(
+        ferrofolio_server::bookings::book_due(&s.db, today).await.unwrap(),
+        0
+    );
+    // The bank credited the running period already (a few days after its
+    // end): the scheduler leaves that period alone.
+    let month_end = NaiveDate::from_ymd_opt(today.year(), today.month(), 1)
+        .unwrap()
+        .checked_add_months(chrono::Months::new(1))
+        .unwrap()
+        .pred_opt()
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bookings (id, account_id, kind, day, amount, source) VALUES (?, ?, 'interest', ?, '29.5', 'manual')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(&aid)
+    .bind((month_end + Days::new(3)).format("%Y-%m-%d").to_string())
+    .execute(&s.db)
+    .await
+    .unwrap();
+    // Two months later only the other period that ended since is booked.
+    let later = today.checked_add_months(chrono::Months::new(2)).unwrap();
+    assert_eq!(
+        ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
+        1
+    );
+    assert_eq!(
+        ferrofolio_server::bookings::book_due(&s.db, later).await.unwrap(),
+        0
+    );
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list.as_array().unwrap().len(), 3);
+    assert_eq!(list[0]["source"], "calculated");
+    // The balance grew by the calculated credit.
+    let balances = s.get(&format!("{account}/balances"), &token).await.body;
+    let latest: f64 = balances[0]["amount"]["amount"].as_str().unwrap().parse().unwrap();
+    assert!(latest > 12_025.0 && latest < 12_060.0, "{latest}");
+    // Booking that period's interest by hand as well is refused: it would
+    // credit the balance twice.
+    let calculated = list[0]["day"].as_str().unwrap();
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": calculated, "amount": "29", "update_balance": true}),
+        )
+        .await;
+    assert_eq!(res.status, 409, "{}", res.body);
+
+    // A new interval keeps what automatic booking has done.
+    let until = || async {
+        sqlx::query_scalar::<_, String>("SELECT interest_booked_until FROM accounts WHERE id = ?")
+            .bind(&aid)
+            .fetch_one(&s.db)
+            .await
+            .unwrap()
+    };
+    let before = until().await;
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "quarterly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["interest"]["interval"], "quarterly");
+    assert_eq!(until().await, before);
+
+    // Removing the interest keeps that protection: it goes by the days the
+    // credit covered, not by the terms.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": null})),
+        )
+        .await;
+    assert_eq!(res.body["interest"], Value::Null);
+    let manual = json!({
+        "kind": "interest",
+        "day": calculated,
+        "amount": list[0]["amount"]["amount"],
+        "update_balance": true,
+    });
+    let res = s
+        .post(&format!("{account}/bookings"), Some(&token), manual.clone())
+        .await;
+    assert_eq!(res.status, 409, "{}", res.body);
+    // The way out it names depends on whether a newer balance exists.
+    assert!(res.body.to_string().contains("newer balance"), "{}", res.body);
+
+    // Deleting the automatic credit undoes its balance change, so booking
+    // that interest by hand afterwards credits it once.
+    let latest = || async {
+        let balances = s.get(&format!("{account}/balances"), &token).await.body;
+        balances[0]["amount"]["amount"].as_str().unwrap().to_owned()
+    };
+    let with_credit = latest().await;
+    let bid = list[0]["id"].as_str().unwrap();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_ne!(latest().await, with_credit);
+    let manual_template = manual.clone();
+    let res = s.post(&format!("{account}/bookings"), Some(&token), manual).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, with_credit);
+
+    // A balance recorded by hand that day replaces the booking's change:
+    // deleting the booking leaves it as recorded.
+    let bid = res.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"as_of": calculated, "amount": "20000"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "20000");
+
+    // That balance may already include the credit, so the replacement can be
+    // booked without changing it.
+    let mut replacement = manual_template;
+    replacement["update_balance"] = json!(false);
+    let res = s
+        .post(&format!("{account}/bookings"), Some(&token), replacement)
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, "20000");
+
+    // Same for an automatic credit with a balance recorded after it:
+    // deleting the credit keeps that balance, and so does its replacement.
+    let res = s
+        .send(
+            Method::PATCH,
+            &account,
+            Some(&token),
+            Some(json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let much_later = later.checked_add_months(chrono::Months::new(2)).unwrap();
+    assert!(
+        ferrofolio_server::bookings::book_due(&s.db, much_later)
+            .await
+            .unwrap()
+            > 0
+    );
+    let list = s.get(&format!("{account}/bookings"), &token).await.body;
+    assert_eq!(list[0]["source"], "calculated");
+    let auto_day = NaiveDate::parse_from_str(list[0]["day"].as_str().unwrap(), "%Y-%m-%d").unwrap();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"as_of": auto_day + Days::new(1), "amount": "30000"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let bid = list[0]["id"].as_str().unwrap();
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "30000");
+    let res = s
+        .post(
+            &format!("{account}/bookings"),
+            Some(&token),
+            json!({"kind": "interest", "day": auto_day, "amount": list[0]["amount"]["amount"],
+                   "update_balance": false}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, "30000");
+}
+
+#[tokio::test]
+async fn performance_of_the_securities() {
+    use chrono::{Days, Utc};
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let today = Utc::now().date_naive();
+    let year_ago = today - Days::new(365);
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Fonds", "asset_class": "fund", "quantity": "0",
+                   "price": "120", "price_as_of": today, "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(holding.status, 201, "{}", holding.body);
+    let hid = holding.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{base}/holdings/{hid}/transactions"),
+            Some(&t),
+            json!({"kind": "buy", "day": year_ago, "quantity": "10", "price": "100"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let p = s.get(&format!("{base}/performance"), &t).await;
+    assert_eq!(p.status, 200, "{}", p.body);
+    assert_eq!(p.body["range"], "max");
+    let total = &p.body["total"];
+    assert_eq!(total["net_inflow"]["amount"], "1000");
+    assert_eq!(total["end_value"]["amount"], "1200");
+    assert_eq!(total["gain"]["amount"], "200");
+    assert_eq!(total["ttwror"], "20");
+    // 20 % over exactly a year.
+    assert_eq!(total["xirr"], "20");
+    assert_eq!(p.body["accounts"][0]["account_id"], depot.as_str());
+    assert_eq!(p.body["holdings"][0]["holding_id"], hid.as_str());
+    assert_eq!(p.body["holdings"][0]["metrics"]["ttwror"], "20");
+
+    // Over the last month nothing moved.
+    let p = s.get(&format!("{base}/performance?range=1m"), &t).await;
+    assert_eq!(p.body["range"], "1m");
+    assert_eq!(p.body["total"]["ttwror"], "0");
+    assert_eq!(p.body["total"]["net_inflow"]["amount"], "0");
+    assert_eq!(
+        s.get(&format!("{base}/performance?range=2w"), &t).await.status,
+        400
+    );
+
+    // Bought within the period: the purchase is paid in, not gained. A
+    // position entered without purchases does not change the gain.
+    let holding = |name: &str, quantity: &str, price: &str| {
+        json!({"name": name, "asset_class": "stock", "quantity": quantity,
+               "price": price, "price_as_of": today, "price_mode": "manual"})
+    };
+    let new = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            holding("Neu", "0", "220"),
+        )
+        .await;
+    assert_eq!(new.status, 201, "{}", new.body);
+    let new = new.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{base}/holdings/{new}/transactions"),
+            Some(&t),
+            json!({"kind": "buy", "day": today - Days::new(10), "quantity": "1", "price": "200"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            holding("Alt", "5", "50"),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let p = s.get(&format!("{base}/performance?range=1m"), &t).await;
+    assert_eq!(p.status, 200, "{}", p.body);
+    let bought = p.body["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["holding_id"] == new.as_str())
+        .unwrap();
+    assert_eq!(bought["metrics"]["net_inflow"]["amount"], "200");
+    assert_eq!(bought["metrics"]["gain"]["amount"], "20");
+    assert_eq!(bought["metrics"]["ttwror"], "10");
+    assert!(bought["metrics"]["xirr"].is_string(), "{}", bought);
+    for metrics in [&p.body["total"], &p.body["accounts"][0]["metrics"]] {
+        assert_eq!(metrics["gain"]["amount"], "20", "{}", p.body);
+        assert_eq!(metrics["end_value"]["amount"], "1670", "{}", p.body);
+    }
+}
+
+#[tokio::test]
+async fn csv_import_of_broker_and_bank_exports() {
+    use base64::Engine;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let account = |name: &str, kind: &str| {
+        let s = &s;
+        let t = &t;
+        let base = &base;
+        let body = json!({"name": name, "kind": kind});
+        async move {
+            s.post(&format!("{base}/accounts"), Some(t), body).await.body["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        }
+    };
+    let depot = account("Depot", "brokerage").await;
+    let giro = account("Giro", "checking").await;
+
+    // A broker export: German numbers, a preamble line, a deposit to skip.
+    let broker = "Depotumsätze\n\
+        Datum;Typ;ISIN;Name;Stück;Kurs;Gebühren;Betrag\n\
+        02.01.2026;Kauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;10;80,00;1,00;-801,00\n\
+        01.02.2026;Einzahlung;;;;;;500,00\n\
+        15.03.2026;Dividende;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;;;;12,34\n\
+        01.04.2026;Verkauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;4;90,00;1,00;359,00\n\
+        05.04.2026;Kauf;XX;;1;1;;\n";
+    let url = format!("{base}/accounts/{depot}/import");
+    let preview = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let r = &preview.body;
+    assert_eq!(r["mapping"]["isin"], "ISIN");
+    assert_eq!(r["mapping"]["quantity"], "Stück");
+    assert_eq!(r["imported"], 3, "{r}");
+    assert_eq!(r["skipped"], 1, "{r}");
+    assert_eq!(r["new_positions"][0], "iShares Core MSCI World UCITS ETF");
+    // A dry run changes nothing.
+    assert_eq!(
+        s.get(&format!("{base}/holdings"), &t)
+            .await
+            .body
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    let done = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(done.status, 200, "{}", done.body);
+    assert_eq!(done.body["imported"], 3, "{}", done.body);
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let etf = holdings
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["isin"] == "IE00B4L5Y983")
+        .expect("the position was created");
+    assert_eq!(etf["asset_class"], "etf");
+    assert_eq!(etf["quantity"], "6");
+    let hid = etf["id"].as_str().unwrap();
+    let ledger = s
+        .get(&format!("{base}/holdings/{hid}/transactions"), &t)
+        .await
+        .body;
+    let kinds: Vec<_> = ledger["transactions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tx| tx["kind"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(kinds.len(), 3, "{ledger}");
+    assert!(kinds.contains(&"dividend".to_owned()));
+
+    // The same file again adds nothing.
+    let again = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(again.body["imported"], 0, "{}", again.body);
+    assert_eq!(again.body["duplicates"], 3);
+
+    // A bank statement in Windows-1252, newest first, with balances.
+    let bank = "Buchungstag;Empfänger;Verwendungszweck;Betrag;Saldo\n\
+        31.03.2026;Bank;Habenzinsen;1,50;2.451,50\n\
+        15.03.2026;Vermieter;Miete März;-800,00;2.450,00\n\
+        15.03.2026;Vermieter;Miete März;-800,00;3.250,00\n\
+        01.03.2026;Arbeitgeber;Gehalt;3.000,00;4.050,00\n";
+    let latin1: Vec<u8> = bank.chars().map(|c| c as u32 as u8).collect();
+    let url = format!("{base}/accounts/{giro}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(&latin1)}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+    assert_eq!(res.body["balances"], 3);
+    let bookings = s.get(&format!("{base}/accounts/{giro}/bookings"), &t).await.body;
+    let list = bookings.as_array().unwrap();
+    assert_eq!(list.len(), 4);
+    assert!(
+        list.iter()
+            .any(|b| b["kind"] == "interest" && b["amount"]["amount"] == "1.5"),
+        "{bookings}"
+    );
+    assert!(list.iter().any(|b| b["counterparty"] == "Vermieter"));
+    let again = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(&latin1)}),
+        )
+        .await;
+    assert_eq!(again.body["duplicates"], 4, "{}", again.body);
+    let acc = s.get(&format!("{base}/accounts/{giro}"), &t).await.body;
+    assert_eq!(acc["value"]["amount"], "2451.5", "{acc}");
+
+    // The preview already refuses selling more than held, and a sale of
+    // a position the account does not have.
+    let short = "Datum,Typ,ISIN,Name,Stück,Kurs\n\
+        2026-05-01,Sell,DE0007164600,SAP SE,2,230\n\
+        2026-05-02,Sell,IE00B4L5Y983,iShares Core MSCI World UCITS ETF,7,90\n";
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": b64(short.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.body["errors"], 2, "{}", res.body);
+
+    // Transactions only go into a securities account.
+    let wrong = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(wrong.status, 422);
+
+    // Export: the depot in German Excel format, without empty columns.
+    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    assert_eq!(csv.status, 200);
+    let text = csv.body.as_str().unwrap();
+    assert!(text.starts_with('\u{feff}'), "BOM for Excel");
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    assert_eq!(
+        lines.next().unwrap(),
+        "Datum;Typ;ISIN;Name;Stück;Kurs;Betrag;Gebühren;Währung"
+    );
+    assert_eq!(
+        lines.next().unwrap(),
+        "02.01.2026;Kauf;IE00B4L5Y983;iShares Core MSCI World UCITS ETF;10;80;800;1;EUR"
+    );
+    assert_eq!(text.lines().count(), 4, "{text}");
+
+    // The bank account, in English, imported again into a new account.
+    let csv = s
+        .get(&format!("{base}/accounts/{giro}/export?locale=en"), &t)
+        .await
+        .body
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        csv.starts_with("Date,Type,Amount,Counterparty,Note,Balance,Currency\n"),
+        "{csv}"
+    );
+    assert!(
+        csv.contains("2026-03-31,Interest,1.5,Bank,Habenzinsen,2451.5,EUR"),
+        "{csv}"
+    );
+    let copy = account("Giro (Kopie)", "checking").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "bookings", "content": b64(csv.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+    assert_eq!(res.body["balances"], 3, "{}", res.body);
+    let acc = s.get(&format!("{base}/accounts/{copy}"), &t).await.body;
+    assert_eq!(acc["value"]["amount"], "2451.5", "{acc}");
+
+    // The whole portfolio: movements of all accounts, and positions.
+    let all = s.get(&format!("{base}/export?locale=en"), &t).await.body;
+    let all = all.as_str().unwrap();
+    assert!(all.starts_with("Account,Account type,Date,Type,"), "{all}");
+    assert!(
+        all.contains("Depot,Brokerage,2026-04-01,Sell,IE00B4L5Y983"),
+        "{all}"
+    );
+    assert!(all.contains("Giro,Checking,2026-03-15,Withdrawal"), "{all}");
+    let pos = s.get(&format!("{base}/export?view=positions"), &t).await;
+    let pos = pos.body.as_str().unwrap();
+    assert!(
+        pos.contains("Depot;Depot;iShares Core MSCI World UCITS ETF;IE00B4L5Y983;"),
+        "{pos}"
+    );
+    assert!(pos.contains("Giro;Girokonto;Kontostand;"), "{pos}");
+    assert_eq!(s.get(&format!("{base}/export?view=nope"), &t).await.status, 400);
+
+    // German round trip: interest taxes, notes full of separators and a
+    // note a spreadsheet would run as a formula all come back unchanged.
+    let savings = account("Tagesgeld", "savings").await;
+    for body in [
+        json!({"kind": "deposit", "amount": "1000", "day": "2026-01-02",
+               "note": "=HYPERLINK(\"https://example.com\")"}),
+        json!({"kind": "interest", "amount": "10", "taxes": "2.64", "day": "2026-03-31",
+               "note": "Zinsen Q1; Abrechnung, 1, 2, 3, 4"}),
+    ] {
+        let res = s
+            .post(&format!("{base}/accounts/{savings}/bookings"), Some(&t), body)
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    let csv = s
+        .get(&format!("{base}/accounts/{savings}/export"), &t)
+        .await
+        .body
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(csv.contains(";\"'=HYPERLINK("), "{csv}");
+    let copy = account("Tagesgeld (Kopie)", "savings").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "bookings", "content": b64(csv.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    let list = s.get(&format!("{base}/accounts/{copy}/bookings"), &t).await.body;
+    let list = list.as_array().unwrap();
+    let interest = list.iter().find(|b| b["kind"] == "interest").expect("interest");
+    assert_eq!(interest["taxes"]["amount"], "2.64", "{interest}");
+    assert_eq!(interest["note"], "Zinsen Q1; Abrechnung, 1, 2, 3, 4");
+    assert!(
+        list.iter()
+            .any(|b| b["note"] == "=HYPERLINK(\"https://example.com\")"),
+        "{list:?}"
+    );
+}
+
+#[tokio::test]
+async fn csv_import_respects_existing_positions_and_choices() {
+    use base64::Engine;
+    let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let new_account = |kind: &str| json!({"name": kind, "kind": kind});
+    let depot = s
+        .post(&format!("{base}/accounts"), Some(&t), new_account("brokerage"))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let giro = s
+        .post(&format!("{base}/accounts"), Some(&t), new_account("checking"))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (name, isin, quantity) in [
+        ("Apple", "US0378331005", "10"),
+        ("Vanguard FTSE All-World", "IE00BK5BQT80", "0"),
+    ] {
+        let res = s
+            .post(
+                &format!("{base}/accounts/{depot}/holdings"),
+                Some(&t),
+                json!({"name": name, "isin": isin, "asset_class": "stock", "quantity": quantity,
+                       "cost_basis": "1000", "price": "100", "price_mode": "manual"}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+
+    // A note full of commas is no header; the hand-kept Apple units stay
+    // and are reported; the distributing share class with the same name
+    // becomes a position of its own.
+    let broker = "Datum,Typ,ISIN,Name,Stück,Kurs,Notiz\n\
+        2026-01-02,Kauf,US0378331005,Apple,5,150,\"Sparplan, monatlich, 1, 2, 3, 4, 5, 6\"\n\
+        2026-01-03,Kauf,IE00B3RBWM25,Vanguard FTSE All-World,2,100,\n";
+    let url = format!("{base}/accounts/{depot}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    assert_eq!(res.body["kept_by_hand"], json!(["Apple"]));
+    assert_eq!(res.body["new_positions"], json!(["Vanguard FTSE All-World"]));
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "transactions", "content": b64(broker.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let isins: Vec<_> = holdings
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["isin"].as_str().unwrap().to_owned(),
+                h["quantity"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert!(isins.contains(&("US0378331005".into(), "15".into())), "{isins:?}");
+    assert!(isins.contains(&("IE00BK5BQT80".into(), "0".into())), "{isins:?}");
+    assert!(isins.contains(&("IE00B3RBWM25".into(), "2".into())), "{isins:?}");
+
+    // A dividend keeps its amount even with units and a price per unit.
+    let dividend = "Datum;Typ;ISIN;Name;Stück;Kurs;Betrag\n\
+        15.03.2026;Dividende;US0378331005;Apple;15;0,25;3,75\n";
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": b64(dividend.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 1, "{}", res.body);
+
+    // An empty column name drops a detected column.
+    let bank = "Buchungstag;Verwendungszweck;Betrag;Saldo\n05.03.2026;Kaffee;-3,50;100,00\n";
+    let url = format!("{base}/accounts/{giro}/import");
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(bank.as_bytes()), "dry_run": true,
+                   "mapping": {"balance": ""}}),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["balances"], 0, "{}", res.body);
+    assert_eq!(res.body["mapping"]["balance"], "");
+    assert_eq!(res.body["rows"][0]["kind"], "withdrawal", "{}", res.body);
+
+    // Files up to 5 MB get past the request size limit.
+    let mut big = String::from("Buchungstag;Verwendungszweck;Betrag\n");
+    while big.len() < 3 * 1024 * 1024 {
+        big.push_str("05.03.2026;Eine recht lange Zeile, damit die Datei groß wird, Nummer xyz;-1,00\n");
+    }
+    let res = s
+        .post(
+            &url,
+            Some(&t),
+            json!({"target": "bookings", "content": b64(big.as_bytes()), "dry_run": true}),
+        )
+        .await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    assert_eq!(res.body["message"], "more than 20,000 rows; split the file");
 }
 
 /// On a public demo, one visitor must not be able to lock the shared login

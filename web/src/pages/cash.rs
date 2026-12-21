@@ -5,6 +5,7 @@ use ferrofolio_types::PortfolioRole;
 use ferrofolio_types::portfolio::Portfolio;
 use leptos::prelude::*;
 
+use super::banking::BankConnections;
 use super::dashboard::{Accounts, AddAccount, AddReserve, Reserves, load};
 use super::depot::error_view;
 use super::detail::instance_done;
@@ -18,6 +19,8 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let base_currency = portfolio.base_currency;
     let nav = Nav::get();
+    let session = crate::Session::get();
+    let bank_sync = move || session.system.get().is_some_and(|(_, s)| s.bank_sync);
     let version = RwSignal::new(0u32);
     let data = LocalResource::new(move || {
         version.track();
@@ -84,5 +87,8 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
                 }.into_any(),
             },
         }}
+        {move || (bank_sync() && nav.0.get() == Page::Accounts).then(|| view! {
+            <BankConnections pid can_edit reload_accounts=reload />
+        })}
     }
 }

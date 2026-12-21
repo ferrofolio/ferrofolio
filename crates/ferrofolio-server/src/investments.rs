@@ -293,6 +293,24 @@ pub async fn create_holding(
 ) -> ApiResult<(StatusCode, Json<Holding>)> {
     authorize(&state.db, id, &user, Action::EditData).await?;
     ensure_account(&state.db, id, account_id).await?;
+    let (holding_id, instrument) = insert_holding(&state, account_id, req).await?;
+    if let Some(i) = instrument {
+        crate::market::refresh_instrument(&state.db, &state.market, i).await;
+    }
+    let holding = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
+        .await?
+        .pop()
+        .ok_or(AppError::NotFound("holding"))?;
+    Ok((StatusCode::CREATED, Json(holding)))
+}
+
+/// Validates and adds a position to an account the caller may edit.
+/// Returns the instrument whose quotes are to be fetched, if any.
+pub(crate) async fn insert_holding(
+    state: &AppState,
+    account_id: Uuid,
+    req: CreateHolding,
+) -> ApiResult<(Uuid, Option<Uuid>)> {
     let name = clean_name("name", &req.name, 120)?;
     let quantity = non_negative("quantity", Some(req.quantity))?.unwrap_or_default();
     let cost = non_negative("cost_basis", req.cost_basis)?;
@@ -333,14 +351,7 @@ pub async fn create_holding(
         AppError::Conflict(_) => AppError::Conflict("this ISIN is already in the account".into()),
         other => other,
     })?;
-    if let (Some(i), PriceMode::Auto) = (instrument, mode) {
-        crate::market::refresh_instrument(&state.db, &state.market, i).await;
-    }
-    let holding = load_holdings(&mut *state.db.acquire().await?, id, Some(holding_id))
-        .await?
-        .pop()
-        .ok_or(AppError::NotFound("holding"))?;
-    Ok((StatusCode::CREATED, Json(holding)))
+    Ok((holding_id, instrument.filter(|_| mode == PriceMode::Auto)))
 }
 
 /// Update a position, e.g. a new price or quantity.

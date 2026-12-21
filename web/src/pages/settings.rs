@@ -30,7 +30,8 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
         <div class="grid gap-6 lg:grid-cols-2">
             <div class="grid content-start gap-6">
                 <LoginMethods passkeys />
-                {portfolio.map(|p| view! { <Sharing portfolio=p /> })}
+                {portfolio.clone().map(|p| view! { <Sharing portfolio=p /> })}
+                {portfolio.map(|p| view! { <ExportCard portfolio=p /> })}
             </div>
             <div class="grid content-start gap-6">
                 <CreatePortfolioCard />
@@ -124,6 +125,61 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                         <Button variant=ButtonVariant::Outline on_click=Callback::new(add_passkey)>"Passkey hinzufügen"</Button>
                     </div>
                 </Show>
+            </CardContent>
+        </Card>
+    }
+}
+
+/// The whole portfolio as CSV: every movement, or what is held today.
+#[component]
+fn ExportCard(portfolio: Portfolio) -> impl IntoView {
+    let pid = portfolio.id;
+    let name = portfolio.name.clone();
+    let locale = RwSignal::new("de".to_owned());
+    let error = RwSignal::new(None::<String>);
+    let pending = RwSignal::new(false);
+    let run = move |view: &'static str, suffix: &'static str| {
+        let file = api::file_name(&format!("{name}-{suffix}"));
+        let path = format!(
+            "/api/v1/portfolios/{pid}/export?view={view}&locale={}",
+            locale.get_untracked()
+        );
+        pending.set(true);
+        spawn_local(async move {
+            let res = api::download(&path, &file).await;
+            let _ = pending.try_set(false);
+            let _ = error.try_set(res.err().map(|e| e.message));
+        });
+    };
+    let run = StoredValue::new(run);
+    view! {
+        <Card>
+            <CardHeader>
+                <CardTitle>{format!("Export: {}", portfolio.name)}</CardTitle>
+                <CardDescription>
+                    "Alle Konten und Depots als CSV-Datei, zum Auswerten oder Sichern. Zum Wiedereinlesen den Export des einzelnen Kontos nehmen (auf der Kontoseite), sonst landen die Bewegungen aller Konten in einem."
+                </CardDescription>
+            </CardHeader>
+            <CardContent class="grid gap-4">
+                <Field label="Format" r#for="export-locale">
+                    <Select
+                        id="export-locale"
+                        value=locale
+                        options=vec![
+                            ("de".to_owned(), "Excel (deutsch): Semikolon, Dezimalkomma".to_owned()),
+                            ("en".to_owned(), "International: Komma, Dezimalpunkt, ISO-Datum".to_owned()),
+                        ]
+                    />
+                </Field>
+                <div class="flex flex-wrap gap-2">
+                    <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(move |_| run.with_value(|r| r("movements", "bewegungen")))>
+                        "Alle Bewegungen"
+                    </Button>
+                    <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(move |_| run.with_value(|r| r("positions", "positionen")))>
+                        "Positionen und Kontostände"
+                    </Button>
+                </div>
+                <ErrorAlert message=error.into() />
             </CardContent>
         </Card>
     }
