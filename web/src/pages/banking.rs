@@ -1,11 +1,13 @@
 //! Bank connections (Enable Banking) on the Konten page.
 
 use ferrofolio_types::banking::{
-    Bank, BankConnection, ConnectionStatus, StartConnection, StartedConnection, SyncReport,
+    Bank, BankConnection, ConnectionStatus, EnableBankingApp, EnableBankingSetup, SaveEnableBankingApp,
+    StartConnection, StartedConnection, SyncReport,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use uuid::Uuid;
+use wasm_bindgen::JsCast;
 
 use super::investments::local_time;
 use crate::api;
@@ -77,6 +79,16 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
         version.update(|v| *v += 1);
         reload_accounts.run(());
     });
+    let setup_version = RwSignal::new(0u32);
+    let setup = LocalResource::new(move || {
+        setup_version.track();
+        async move { api::get::<EnableBankingSetup>("/api/v1/enable-banking/app").await }
+    });
+    let has_app = move || matches!(setup.get(), Some(Ok(EnableBankingSetup { app: Some(_), .. })));
+    let reload_setup = Callback::new(move |_: ()| {
+        setup_version.update(|v| *v += 1);
+        version.update(|v| *v += 1);
+    });
     let adding = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<String>);
@@ -95,7 +107,7 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                         <CardTitle>"Bankverbindungen"</CardTitle>
                         <CardDescription>"Kontostände und Umsätze automatisch über Enable Banking"</CardDescription>
                     </div>
-                    <Show when=move || can_edit>
+                    <Show when=move || can_edit && has_app()>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
                             {move || if adding.get() { "Abbrechen" } else { "Bank verbinden" }}
                         </Button>
@@ -107,7 +119,12 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                     <div role="status" class="rounded-lg border px-4 py-3 text-sm">{m}</div>
                 })}
                 <ErrorAlert message=error.into() />
-                {move || adding.get().then(|| view! { <ConnectForm pid /> })}
+                {move || match setup.get() {
+                    None => None,
+                    Some(Err(e)) => Some(view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any()),
+                    Some(Ok(s)) => Some(view! { <AppSetup setup=s reload=reload_setup /> }.into_any()),
+                }}
+                {move || (adding.get() && has_app()).then(|| view! { <ConnectForm pid /> })}
                 {move || match connections.get() {
                     None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
                     Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
@@ -122,6 +139,240 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                 }}
             </CardContent>
         </Card>
+    }
+}
+
+/// The user's own Enable Banking application: a guide and the form until
+/// one is saved, then its status.
+#[component]
+fn AppSetup(setup: EnableBankingSetup, reload: Callback<()>) -> impl IntoView {
+    let editing = RwSignal::new(setup.app.is_none());
+    let redirect_url = setup.redirect_url.clone();
+    let app = setup.app.clone();
+    move || {
+        if editing.get() {
+            view! {
+                <AppForm
+                    redirect_url=redirect_url.clone()
+                    app_id=app.as_ref().map(|a| a.app_id.clone()).unwrap_or_default()
+                    has_app=app.is_some()
+                    on_saved=Callback::new(move |_| {
+                        editing.set(false);
+                        reload.run(());
+                    })
+                    on_cancel=Callback::new(move |_| editing.set(false))
+                />
+            }
+            .into_any()
+        } else if let Some(app) = app.clone() {
+            view! { <AppStatus app redirect_url=redirect_url.clone() reload on_edit=Callback::new(move |_| editing.set(true)) /> }
+                .into_any()
+        } else {
+            ().into_any()
+        }
+    }
+}
+
+#[component]
+fn AppStatus(
+    app: EnableBankingApp,
+    redirect_url: String,
+    reload: Callback<()>,
+    on_edit: Callback<()>,
+) -> impl IntoView {
+    let busy = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let confirm_remove = RwSignal::new(false);
+    let label = match (&app.name, &app.environment) {
+        (Some(n), Some(e)) => format!("{n} ({})", e.to_lowercase()),
+        (Some(n), None) => n.clone(),
+        _ => app.app_id.clone(),
+    };
+    let app_id = app.app_id.clone();
+    let check = move |_| {
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        let req = SaveEnableBankingApp {
+            app_id: app_id.clone(),
+            private_key: None,
+        };
+        spawn_local(async move {
+            match api::put::<_, EnableBankingApp>("/api/v1/enable-banking/app", &req).await {
+                Ok(_) => {
+                    let _ = reload.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                }
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    let remove = move |_| {
+        if !confirm_remove.get_untracked() {
+            confirm_remove.set(true);
+            return;
+        }
+        if busy.get_untracked() {
+            return;
+        }
+        busy.set(true);
+        spawn_local(async move {
+            match api::delete("/api/v1/enable-banking/app").await {
+                Ok(()) => {
+                    let _ = reload.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                }
+            }
+            let _ = busy.try_set(false);
+        });
+    };
+    view! {
+        <div class="grid gap-2 rounded-lg border p-3 text-sm">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                    <span class="text-muted-foreground">"Deine Enable-Banking-Anwendung: "</span>
+                    <span class="font-medium">{label}</span>
+                </div>
+                <div class="flex flex-wrap gap-1">
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(check)>"Erneut prüfen"</Button>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(move |_| on_edit.run(()))>"Ändern"</Button>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(remove)>
+                        {move || if confirm_remove.get() { "Wirklich entfernen?" } else { "Entfernen" }}
+                    </Button>
+                </div>
+            </div>
+            <div class="text-muted-foreground text-xs">{format!("geprüft {}", local_time(&app.checked_at))}</div>
+            {move || confirm_remove.get().then(|| view! {
+                <p class="text-xs">"Entfernen trennt auch die Banken, die du damit verbunden hast. Die Konten bleiben."</p>
+            })}
+            {(app.active == Some(false)).then(|| view! {
+                <p class="text-destructive text-xs">
+                    "Die Anwendung ist noch nicht aktiv. Aktiviere sie im Enable-Banking-Control-Panel mit „Activate by linking accounts“ und verknüpfe dort deine Konten."
+                </p>
+            })}
+            {(!app.redirect_registered).then(|| view! {
+                <p class="text-destructive text-xs">
+                    "Diese Rückleitungsadresse ist bei der Anwendung nicht eingetragen, die Bank kann dich sonst nicht zurückschicken: "
+                    <code class="break-all">{redirect_url.clone()}</code>
+                </p>
+            })}
+            <ErrorAlert message=error.into() />
+        </div>
+    }
+}
+
+const KEY_CLASS: &str = "border-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 min-h-24 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs shadow-xs outline-none focus-visible:ring-[3px]";
+
+#[component]
+fn AppForm(
+    redirect_url: String,
+    app_id: String,
+    has_app: bool,
+    on_saved: Callback<()>,
+    on_cancel: Callback<()>,
+) -> impl IntoView {
+    let app_id = RwSignal::new(app_id);
+    let key = RwSignal::new(String::new());
+    let pending = RwSignal::new(false);
+    let error = RwSignal::new(None::<String>);
+    let read_file = move |ev: leptos::ev::Event| {
+        let Some(input) = ev
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(file) = input.files().and_then(|f| f.get(0)) else {
+            return;
+        };
+        // Enable Banking names the file after the application id.
+        if let Some(id) = file.name().strip_suffix(".pem") {
+            app_id.set(id.to_owned());
+        }
+        spawn_local(async move {
+            if let Ok(text) = wasm_bindgen_futures::JsFuture::from(file.text()).await
+                && let Some(text) = text.as_string()
+            {
+                let _ = key.try_set(text);
+            }
+        });
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
+        pending.set(true);
+        let k = key.get_untracked();
+        let req = SaveEnableBankingApp {
+            app_id: app_id.get_untracked().trim().to_owned(),
+            private_key: (!k.trim().is_empty()).then_some(k),
+        };
+        spawn_local(async move {
+            match api::put::<_, EnableBankingApp>("/api/v1/enable-banking/app", &req).await {
+                Ok(_) => {
+                    let _ = on_saved.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.message));
+                }
+            }
+            let _ = pending.try_set(false);
+        });
+    };
+    view! {
+        <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=submit>
+            <div class="grid gap-2 text-sm">
+                <p class="font-medium">"Eigene Enable-Banking-Anwendung einrichten"</p>
+                <p class="text-muted-foreground">
+                    "Die Konten werden über Enable Banking abgerufen. Dafür brauchst du ein eigenes, kostenloses Konto dort. Im kostenlosen, eingeschränkten Modus liest eine Anwendung nur die Konten, die du selbst mit ihr verknüpft hast."
+                </p>
+                <ol class="text-muted-foreground list-decimal space-y-1 pl-5">
+                    <li>
+                        "Melde dich bei "
+                        <a class="underline" href="https://enablebanking.com/sign-in" target="_blank" rel="noopener noreferrer">"enablebanking.com"</a>
+                        " an und lege unter „API applications“ eine Anwendung mit der Umgebung „Production“ an. Wähle „Generate in the browser“ für den Schlüssel."
+                    </li>
+                    <li>
+                        "Trag als „Allowed redirect URL“ genau diese Adresse ein: "
+                        <code class="text-foreground break-all">{redirect_url.clone()}</code>
+                    </li>
+                    <li>"Nach „Register“ lädt der Browser eine .pem-Datei herunter. Sie ist der private Schlüssel, ihr Name ist die Application-ID."</li>
+                    <li>"Aktiviere die Anwendung mit „Activate by linking accounts“ und verknüpfe alle Konten, die du abrufen willst."</li>
+                    <li>"Wähle hier die .pem-Datei aus und speichere. Danach verbindest du deine Bank noch einmal über ferrofolio."</li>
+                </ol>
+            </div>
+            <Field label="Application-ID" r#for="eb_app_id">
+                <Input id="eb_app_id" value=app_id placeholder="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" autocomplete="off" required=true />
+            </Field>
+            <Field label="Privater Schlüssel (.pem)" r#for="eb_key_file">
+                <input id="eb_key_file" type="file" accept=".pem,application/x-pem-file,text/plain" class="text-sm" on:change=read_file />
+            </Field>
+            <textarea
+                class=KEY_CLASS
+                aria-label="Privater Schlüssel als Text"
+                spellcheck="false"
+                autocomplete="off"
+                placeholder=if has_app { "Leer lassen, um den gespeicherten Schlüssel zu behalten" } else { "-----BEGIN PRIVATE KEY----- …" }
+                prop:value=move || key.get()
+                on:input=move |ev| key.set(event_target_value(&ev))
+            ></textarea>
+            <p class="text-muted-foreground text-xs">
+                "Der Schlüssel wird vor dem Speichern bei Enable Banking geprüft und danach nicht mehr angezeigt."
+            </p>
+            <ErrorAlert message=error.into() />
+            <div class="flex flex-wrap gap-2">
+                <Button submit=true size=ButtonSize::Sm disabled=pending>"Prüfen und speichern"</Button>
+                {has_app.then(|| view! {
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| on_cancel.run(()))>"Abbrechen"</Button>
+                })}
+            </div>
+        </form>
     }
 }
 
