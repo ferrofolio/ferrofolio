@@ -205,6 +205,8 @@ CI only checks the release pull request when the repository has a
 fine-grained token with contents and pull-request write access in the
 `RELEASE_PLEASE_TOKEN` secret; without it, check the version bump by hand
 before merging.
+To build the images for a tag made by hand, run the "Docker images" workflow
+manually with its version.
 
 Pull requests are squash-merged, so their title has to follow
 [Conventional Commits](https://www.conventionalcommits.org): `feat: …` for a

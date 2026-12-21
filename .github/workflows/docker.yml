@@ -7,9 +7,10 @@ name: Docker images
 #                     Dockerfiles or the dependencies change. Changes are
 #                     tried out in the Cloudflare Workers preview instead.
 # Releases are made by release.yml (release-please), which calls this
-# workflow with the version. A v* tag pushed by hand builds the same images.
-# Versions follow SemVer (still 0.x) and must match Cargo.toml. There is no
-# beta channel: pre-release tags are not built.
+# workflow with the version and the tagged commit, so each release has one
+# publisher. For a tag made by hand, run this workflow manually with its
+# version. Versions follow SemVer (still 0.x) and must match Cargo.toml.
+# There is no beta channel.
 on:
   workflow_call:
     inputs:
@@ -17,9 +18,18 @@ on:
         description: Release version without the leading v, e.g. 0.3.0
         type: string
         required: true
+      sha:
+        description: Commit the release tag points at
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version without the leading v; the tag v<version> must exist
+        type: string
+        required: true
   push:
     branches: [main]
-    tags: ["v[0-9]+.[0-9]+.[0-9]+"]
   pull_request:
     paths:
       - docker/**
@@ -33,14 +43,21 @@ on:
 permissions:
   contents: read
 
+# Pull requests cancel their older runs. Everything else gets a group of its
+# own, so no push to main is dropped and every commit gets its sha- image.
 concurrency:
-  group: docker-${{ github.ref }}-${{ inputs.version }}
+  group: docker-${{ github.event_name == 'pull_request' && github.ref || format('{0}-{1}', github.sha, inputs.version) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # What to build: the release commit, the tag of a manual release, or the
+  # commit that started the run.
+  CHECKOUT: ${{ inputs.sha || (inputs.version && format('refs/tags/v{0}', inputs.version)) || github.sha }}
 
 jobs:
   version:
     name: Check release version
-    if: inputs.version != '' || startsWith(github.ref, 'refs/tags/v')
+    if: inputs.version != ''
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
@@ -51,14 +68,14 @@ jobs:
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}.git"
-          git fetch --quiet --depth=1 --no-tags origin "${{ github.sha }}"
+          git fetch --quiet --depth=1 --no-tags origin "${CHECKOUT}"
           git checkout --quiet --detach FETCH_HEAD
       - id: check
         name: Version matches Cargo.toml
         env:
           INPUT_VERSION: ${{ inputs.version }}
         run: |
-          tag="${INPUT_VERSION:-${GITHUB_REF_NAME#v}}"
+          tag="${INPUT_VERSION}"
           crate=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
           echo "tag ${tag}, Cargo.toml ${crate}"
           if [ "${tag}" != "${crate}" ]; then
@@ -91,7 +108,7 @@ jobs:
         run: |
           git init --quiet --object-format=sha256 .
           git remote add origin "https://github.com/${{ github.repository }}.git"
-          git fetch --quiet --depth=1 --no-tags origin "${{ github.sha }}"
+          git fetch --quiet --depth=1 --no-tags origin "${CHECKOUT}"
           git checkout --quiet --detach FETCH_HEAD
           git log -1 --format='Checked out %H'
       - uses: docker/setup-buildx-action@v3
