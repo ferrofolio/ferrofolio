@@ -240,7 +240,9 @@ pub async fn create_booking(
     {
         return Err(AppError::Conflict(format!(
             "the interest of this period was booked automatically on {calculated}; \
-             to replace it, delete that booking first (that undoes its balance change too)"
+             to replace it, delete that booking first; that undoes its balance change unless a \
+             newer balance was recorded since, in which case book the replacement without \
+             changing the balance"
         )));
     }
     let amount = req.amount.normalize();
