@@ -51,43 +51,40 @@ pub fn performance(
     flows: &[(NaiveDate, Decimal)],
     from: Option<NaiveDate>,
 ) -> Option<Performance> {
-    let last = values.last()?;
-    // Without a start date and without a payment on the first day (e.g. a
-    // position entered without its purchases), the first value is where
-    // the period starts.
+    // Days before anything was held (quotes reach back further than the
+    // first purchase) are not part of the investment.
+    let first_flow = flows.iter().map(|(d, _)| *d).min();
+    let skip = values
+        .iter()
+        .take_while(|(d, v)| v.is_zero() && first_flow.is_none_or(|f| *d < f))
+        .count();
+    let values = &values[skip..];
+    let last = *values.last()?;
     let first = values.first()?.0;
-    let from = from.or_else(|| (!flows.iter().any(|(d, _)| *d <= first)).then_some(first));
-    // The value at the start: the last one on or before `from`.
-    let (start_day, start_value) = match from {
-        Some(from) => match values.iter().rev().find(|(d, _)| *d <= from) {
-            Some((_, v)) => (from, *v),
-            None => (values.first()?.0.max(from), Decimal::ZERO),
-        },
-        None => (values.first()?.0, Decimal::ZERO),
+    // The value at the start: the last one on or before `from`. Without
+    // one (bought within the period, or no data back then) the period
+    // starts with the first value.
+    let at_from = from.and_then(|f| values.iter().rev().find(|(d, _)| *d <= f).map(|(_, v)| (f, *v)));
+    // `opening`: flows up to the first value count as paid in on that day.
+    let (start_day, start_value, opening) = match at_from {
+        Some((day, value)) => (day, value, false),
+        None if flows.iter().any(|(d, _)| *d <= first) => (first, Decimal::ZERO, true),
+        // A position entered without its purchases: its first value is
+        // where the period starts.
+        None => (first, values[0].1, false),
     };
     if start_day > last.0 {
         return None;
     }
-    // Without a start date, the first value counts as paid in on that day.
+    let counts = |d: NaiveDate| if opening { true } else { d > start_day };
     let inside: Vec<&(NaiveDate, Decimal)> = values
         .iter()
-        .filter(|(d, _)| {
-            if from.is_some() {
-                *d > start_day
-            } else {
-                *d >= start_day
-            }
-        })
+        .filter(|(d, _)| if opening { *d >= start_day } else { *d > start_day })
         .collect();
 
     let mut by_day: BTreeMap<NaiveDate, Decimal> = BTreeMap::new();
     for (d, f) in flows {
-        let in_period = if from.is_some() {
-            *d > start_day
-        } else {
-            *d >= start_day
-        };
-        if in_period && *d <= last.0 {
+        if counts(*d) && *d <= last.0 {
             // Onto the first valuation on or after the flow.
             let day = inside.iter().map(|(v, _)| *v).find(|v| v >= d).unwrap_or(last.0);
             *by_day.entry(day).or_default() += *f;
@@ -281,6 +278,52 @@ mod tests {
         assert!(p.ttwror_annualized().is_none());
         assert!(p.xirr.unwrap() > 0.2, "half a year of 10 % is more a year");
         assert_eq!(performance(&values, &flows, Some(d(2027, 1, 1))), None);
+    }
+
+    #[test]
+    fn a_buy_within_the_period_is_paid_in_not_gained() {
+        let values = [(d(2026, 3, 1), dec!(1000)), (d(2026, 6, 30), dec!(1100))];
+        let flows = [(d(2026, 3, 1), dec!(1000))];
+        let p = performance(&values, &flows, Some(d(2026, 1, 1))).unwrap();
+        assert_eq!(p.from, d(2026, 3, 1));
+        assert_eq!(p.start_value, Decimal::ZERO);
+        assert_eq!(p.net_inflow, dec!(1000));
+        assert_eq!(p.gain, dec!(100));
+        assert!(close(p.ttwror.unwrap(), 0.1));
+        assert!(p.xirr.unwrap() > 0.1);
+    }
+
+    #[test]
+    fn quotes_before_the_first_buy_do_not_count() {
+        let values = [
+            (d(2026, 1, 1), Decimal::ZERO),
+            (d(2026, 2, 1), Decimal::ZERO),
+            (d(2026, 3, 1), dec!(1000)),
+            (d(2026, 6, 30), dec!(1100)),
+        ];
+        let flows = [(d(2026, 3, 1), dec!(1000))];
+        let p = performance(&values, &flows, None).unwrap();
+        assert_eq!(p.from, d(2026, 3, 1));
+        assert_eq!(p.gain, dec!(100));
+        assert!(close(p.ttwror.unwrap(), 0.1));
+    }
+
+    #[test]
+    fn selling_out_and_buying_again_keeps_the_chain() {
+        let values = [
+            (d(2025, 1, 1), dec!(1000)),
+            (d(2025, 6, 1), Decimal::ZERO),
+            (d(2025, 9, 1), dec!(500)),
+            (d(2026, 1, 1), dec!(550)),
+        ];
+        let flows = [
+            (d(2025, 1, 1), dec!(1000)),
+            (d(2025, 6, 1), dec!(-1100)),
+            (d(2025, 9, 1), dec!(500)),
+        ];
+        let p = performance(&values, &flows, None).unwrap();
+        assert_eq!(p.gain, dec!(150));
+        assert!(close(p.ttwror.unwrap(), 1.1 * 1.1 - 1.0));
     }
 
     #[test]
