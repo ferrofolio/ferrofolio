@@ -1334,7 +1334,8 @@ async fn interest_on_a_savings_account() {
     assert_eq!(res.body["interest"]["interval"], "quarterly");
     assert_eq!(until().await, before);
 
-    // Removing the interest.
+    // Removing the interest keeps that protection: it goes by the days the
+    // credit covered, not by the terms.
     let res = s
         .send(
             Method::PATCH,
@@ -1344,7 +1345,24 @@ async fn interest_on_a_savings_account() {
         )
         .await;
     assert_eq!(res.body["interest"], Value::Null);
-    // Deleting a booking.
+    let manual = json!({
+        "kind": "interest",
+        "day": calculated,
+        "amount": list[0]["amount"]["amount"],
+        "update_balance": true,
+    });
+    let res = s
+        .post(&format!("{account}/bookings"), Some(&token), manual.clone())
+        .await;
+    assert_eq!(res.status, 409, "{}", res.body);
+
+    // Deleting the automatic credit undoes its balance change, so booking
+    // that interest by hand afterwards credits it once.
+    let latest = || async {
+        let balances = s.get(&format!("{account}/balances"), &token).await.body;
+        balances[0]["amount"]["amount"].as_str().unwrap().to_owned()
+    };
+    let with_credit = latest().await;
     let bid = list[0]["id"].as_str().unwrap();
     let res = s
         .send(
@@ -1355,6 +1373,10 @@ async fn interest_on_a_savings_account() {
         )
         .await;
     assert_eq!(res.status, 204);
+    assert_ne!(latest().await, with_credit);
+    let res = s.post(&format!("{account}/bookings"), Some(&token), manual).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    assert_eq!(latest().await, with_credit);
 }
 
 #[tokio::test]

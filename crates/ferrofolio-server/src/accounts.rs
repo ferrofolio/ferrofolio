@@ -392,6 +392,18 @@ pub async fn update_account(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<UpdateAccount>,
 ) -> ApiResult<Json<Account>> {
+    if req.interest.is_some() {
+        // Periods that ended are booked with the terms that held then,
+        // before new terms replace them.
+        let mut db = state.db.acquire().await?;
+        authorize(&mut *db, id, &user, Action::EditData).await?;
+        ensure_account(&mut *db, id, account_id).await?;
+        drop(db);
+        let today = chrono::Utc::now().date_naive();
+        if let Err(e) = crate::bookings::book_account(&state.db, &account_id.to_string(), today).await {
+            tracing::warn!(account = %account_id, error = %e, "booking due interest before a terms change failed");
+        }
+    }
     let mut tx = state.db.begin().await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
