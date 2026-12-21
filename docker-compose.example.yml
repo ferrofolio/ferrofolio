@@ -61,8 +61,10 @@ services:
       FERROFOLIO_FX_RATES: ecb
 
       # Twice a day, ask GitHub for the latest release so the web UI can point
-      # to updates. The request carries nothing but the version (user agent).
+      # to updates. The request carries nothing but the version (user agent);
+      # GitHub sees the server's IP address. "false" turns it off.
       FERROFOLIO_UPDATE_CHECK: "true"
+
       # Bank sync through Enable Banking needs FERROFOLIO_PUBLIC_URL; each
       # user sets up their own Enable Banking application in the web UI.
       # Background reads (min. 1h, or off). Banks often allow four a day.

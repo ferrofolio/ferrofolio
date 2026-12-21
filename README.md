@@ -213,7 +213,10 @@ the commit for `edge` builds and the pull request for previews, each linked
 to GitHub. Settings, "Über ferrofolio", adds the channel and build date of the
 web UI and the backend. Twice a day the backend asks GitHub's API for the
 latest release (`api.github.com`), and the footer points to it when it is
-newer. `FERROFOLIO_UPDATE_CHECK=false` turns that off.
+newer. The request carries only the version, but GitHub sees the server's IP
+address; `FERROFOLIO_UPDATE_CHECK=false` turns it off, and
+`FERROFOLIO_UPDATE_CHECK_URL` points it at another endpoint with the same
+answer as GitHub's latest-release API.
 
 </details>
 

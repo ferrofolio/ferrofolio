@@ -87,6 +87,7 @@ pub fn spawn_checker(state: AppState) {
             return;
         }
     };
+    info!(url = %state.config.update_check_url, "checking for new releases twice a day");
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(30)).await;
         loop {
