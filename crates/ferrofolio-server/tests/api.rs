@@ -1376,6 +1376,7 @@ async fn interest_on_a_savings_account() {
         .await;
     assert_eq!(res.status, 204);
     assert_ne!(latest().await, with_credit);
+    let manual_template = manual.clone();
     let res = s.post(&format!("{account}/bookings"), Some(&token), manual).await;
     assert_eq!(res.status, 201, "{}", res.body);
     assert_eq!(latest().await, with_credit);
@@ -1400,6 +1401,16 @@ async fn interest_on_a_savings_account() {
         )
         .await;
     assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "20000");
+
+    // That balance may already include the credit, so the replacement can be
+    // booked without changing it.
+    let mut replacement = manual_template;
+    replacement["update_balance"] = json!(false);
+    let res = s
+        .post(&format!("{account}/bookings"), Some(&token), replacement)
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
     assert_eq!(latest().await, "20000");
 }
 
