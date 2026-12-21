@@ -178,8 +178,8 @@ Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
 Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 `ghcr.io/ferrofolio/ferrofolio-web`. Tags:
 
-- `latest`, `<version>` (e.g. `0.3.0`), `<major>.<minor>` (`0.3`) and
-  `<major>` (`0`) for releases.
+- `latest`, `<version>` (e.g. `0.3.0`) and `<major>.<minor>` (`0.3`) for
+  releases, from 1.0 on also `<major>`.
 - `edge` for the current main branch, and `sha-<commit>` for every commit on
   main. Use the `sha-<commit>` tags to be sure that backend and web come from
   the same commit.
@@ -197,6 +197,10 @@ Releases are prepared by [release-please](https://github.com/googleapis/release-
 it keeps a release pull request open that bumps the version and updates
 `CHANGELOG.md` from the commits merged since the last release. Merging it tags
 the release, publishes the GitHub release and builds the release images.
+CI only checks the release pull request when the repository has a
+fine-grained token with contents and pull-request write access in the
+`RELEASE_PLEASE_TOKEN` secret; without it, check the version bump by hand
+before merging.
 
 Pull requests are squash-merged, so their title has to follow
 [Conventional Commits](https://www.conventionalcommits.org): `feat: …` for a
