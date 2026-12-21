@@ -73,7 +73,8 @@ function api(request: Request, url: URL): Promise<Response> | Response {
   }
   if (pathname === "/api/v1/instruments/search") return json([]);
 
-  const recorded = data.responses[`GET ${pathname}`];
+  // Recorded with the query string where it matters (e.g. ?range=1y).
+  const recorded = data.responses[`GET ${pathname}${url.search}`] ?? data.responses[`GET ${pathname}`];
   if (!recorded) return apiError(404, "not_found", "Gibt es in der Demo nicht.");
   return json(recorded.body, recorded.status);
 }

@@ -13,6 +13,7 @@ pub mod error;
 pub mod history;
 pub mod investments;
 pub mod market;
+pub mod performance;
 pub mod portfolios;
 pub mod transactions;
 pub mod util;

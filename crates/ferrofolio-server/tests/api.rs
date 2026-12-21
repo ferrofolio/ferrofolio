@@ -1463,6 +1463,126 @@ async fn interest_on_a_savings_account() {
     assert_eq!(latest().await, "30000");
 }
 
+#[tokio::test]
+async fn performance_of_the_securities() {
+    use chrono::{Days, Utc};
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let pid = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base = format!("/api/v1/portfolios/{pid}");
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await
+        .body["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let today = Utc::now().date_naive();
+    let year_ago = today - Days::new(365);
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            json!({"name": "Fonds", "asset_class": "fund", "quantity": "0",
+                   "price": "120", "price_as_of": today, "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(holding.status, 201, "{}", holding.body);
+    let hid = holding.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{base}/holdings/{hid}/transactions"),
+            Some(&t),
+            json!({"kind": "buy", "day": year_ago, "quantity": "10", "price": "100"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let p = s.get(&format!("{base}/performance"), &t).await;
+    assert_eq!(p.status, 200, "{}", p.body);
+    assert_eq!(p.body["range"], "max");
+    let total = &p.body["total"];
+    assert_eq!(total["net_inflow"]["amount"], "1000");
+    assert_eq!(total["end_value"]["amount"], "1200");
+    assert_eq!(total["gain"]["amount"], "200");
+    assert_eq!(total["ttwror"], "20");
+    // 20 % over exactly a year.
+    assert_eq!(total["xirr"], "20");
+    assert_eq!(p.body["accounts"][0]["account_id"], depot.as_str());
+    assert_eq!(p.body["holdings"][0]["holding_id"], hid.as_str());
+    assert_eq!(p.body["holdings"][0]["metrics"]["ttwror"], "20");
+
+    // Over the last month nothing moved.
+    let p = s.get(&format!("{base}/performance?range=1m"), &t).await;
+    assert_eq!(p.body["range"], "1m");
+    assert_eq!(p.body["total"]["ttwror"], "0");
+    assert_eq!(p.body["total"]["net_inflow"]["amount"], "0");
+    assert_eq!(
+        s.get(&format!("{base}/performance?range=2w"), &t).await.status,
+        400
+    );
+
+    // Bought within the period: the purchase is paid in, not gained. A
+    // position entered without purchases does not change the gain.
+    let holding = |name: &str, quantity: &str, price: &str| {
+        json!({"name": name, "asset_class": "stock", "quantity": quantity,
+               "price": price, "price_as_of": today, "price_mode": "manual"})
+    };
+    let new = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            holding("Neu", "0", "220"),
+        )
+        .await;
+    assert_eq!(new.status, 201, "{}", new.body);
+    let new = new.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{base}/holdings/{new}/transactions"),
+            Some(&t),
+            json!({"kind": "buy", "day": today - Days::new(10), "quantity": "1", "price": "200"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s
+        .post(
+            &format!("{base}/accounts/{depot}/holdings"),
+            Some(&t),
+            holding("Alt", "5", "50"),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let p = s.get(&format!("{base}/performance?range=1m"), &t).await;
+    assert_eq!(p.status, 200, "{}", p.body);
+    let bought = p.body["holdings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["holding_id"] == new.as_str())
+        .unwrap();
+    assert_eq!(bought["metrics"]["net_inflow"]["amount"], "200");
+    assert_eq!(bought["metrics"]["gain"]["amount"], "20");
+    assert_eq!(bought["metrics"]["ttwror"], "10");
+    assert!(bought["metrics"]["xirr"].is_string(), "{}", bought);
+    for metrics in [&p.body["total"], &p.body["accounts"][0]["metrics"]] {
+        assert_eq!(metrics["gain"]["amount"], "20", "{}", p.body);
+        assert_eq!(metrics["end_value"]["amount"], "1670", "{}", p.body);
+    }
+}
+
 /// On a public demo, one visitor must not be able to lock the shared login
 /// for everyone else, neither by failed logins nor by changing its login
 /// methods.

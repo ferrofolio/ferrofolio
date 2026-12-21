@@ -17,6 +17,7 @@ use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, k
 use super::depot::error_view;
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
+use super::performance::EntityPerformance;
 use super::shell::{Nav, Page};
 use crate::api;
 use crate::format::{amount, money, parse_amount, totals};
@@ -645,6 +646,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                 total_return.as_ref().map(gain_class).unwrap_or(""),
             )}
         </div>
+        <EntityPerformance pid holding=hid />
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
                 <Transactions pid hid=h.id ledger=ledger.transactions currency can_edit reload />
@@ -1095,6 +1097,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                 .into_any()
             }
         }
+        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
                 {brokerage.then(|| {
