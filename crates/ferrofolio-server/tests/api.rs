@@ -1375,6 +1375,28 @@ async fn interest_on_a_savings_account() {
     let res = s.post(&format!("{account}/bookings"), Some(&token), manual).await;
     assert_eq!(res.status, 201, "{}", res.body);
     assert_eq!(latest().await, with_credit);
+
+    // A balance recorded by hand that day replaces the booking's change:
+    // deleting the booking leaves it as recorded.
+    let bid = res.body["id"].as_str().unwrap().to_owned();
+    let res = s
+        .post(
+            &format!("{account}/balances"),
+            Some(&token),
+            json!({"as_of": calculated, "amount": "20000"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let res = s
+        .send(
+            Method::DELETE,
+            &format!("{account}/bookings/{bid}"),
+            Some(&token),
+            None,
+        )
+        .await;
+    assert_eq!(res.status, 204);
+    assert_eq!(latest().await, "20000");
 }
 
 #[tokio::test]
