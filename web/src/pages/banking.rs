@@ -27,14 +27,21 @@ const COUNTRIES: [(&str, &str); 8] = [
     ("FI", "Finnland"),
 ];
 
-/// `bank=connected` or `bank_error=…` in the hash route, set by the server
-/// after the bank's login.
-fn outcome_from_hash() -> Option<Result<(), String>> {
+/// `bank=connected&connection={id}` or `bank_error=…` in the hash route,
+/// set by the server after the bank's login.
+fn outcome_from_hash() -> Option<Result<Option<Uuid>, String>> {
     let hash = window().location().hash().ok()?;
     let (_, query) = hash.split_once('?')?;
-    for (k, v) in query.split('&').filter_map(|kv| kv.split_once('=')) {
+    let params: Vec<(&str, &str)> = query.split('&').filter_map(|kv| kv.split_once('=')).collect();
+    for &(k, v) in &params {
         match k {
-            "bank" if v == "connected" => return Some(Ok(())),
+            "bank" if v == "connected" => {
+                let id = params
+                    .iter()
+                    .find(|(k, _)| *k == "connection")
+                    .and_then(|(_, v)| Uuid::parse_str(v).ok());
+                return Some(Ok(id));
+            }
             "bank_error" => {
                 return Some(Err(match v {
                     "denied" => "Die Bank hat den Zugriff nicht freigegeben.".into(),
@@ -60,6 +67,42 @@ async fn sleep(ms: i32) {
 /// A connection that was just made, before its first sync settled.
 fn first_sync_running(c: &BankConnection) -> bool {
     c.status == ConnectionStatus::Active && c.last_sync_at.is_none() && c.last_error.is_none()
+}
+
+/// Waits for the first sync of a new connection and reports how it went.
+async fn watch_first_sync(
+    pid: Uuid,
+    id: Uuid,
+    message: RwSignal<Option<String>>,
+    error: RwSignal<Option<String>>,
+) {
+    for _ in 0..20 {
+        sleep(3000).await;
+        let Ok(list) =
+            api::get::<Vec<BankConnection>>(&format!("/api/v1/portfolios/{pid}/connections")).await
+        else {
+            continue;
+        };
+        let Some(c) = list.iter().find(|c| c.id == id) else {
+            return;
+        };
+        if first_sync_running(c) {
+            continue;
+        }
+        match (&c.last_sync_at, &c.last_error) {
+            (None, Some(e)) => {
+                let _ = message.try_set(None);
+                let _ = error.try_set(Some(format!("Der erste Abruf ist fehlgeschlagen: {e}")));
+            }
+            _ => {
+                let _ = message.try_set(Some("Bank verbunden und abgerufen.".into()));
+            }
+        }
+        return;
+    }
+    let _ = message.try_set(Some(
+        "Der erste Abruf dauert länger. Bitte die Seite später neu laden oder „Jetzt abrufen“ nutzen.".into(),
+    ));
 }
 
 /// Where the bank's login sends the browser back: this page.
@@ -105,41 +148,18 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
     let message = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<String>);
     match outcome_from_hash() {
-        Some(Ok(())) => {
+        Some(Ok(id)) => {
             message.set(Some(
                 "Bank verbunden. Kontostände und Umsätze werden gerade abgerufen.".into(),
             ));
             // The first sync runs after the redirect; show its outcome.
-            spawn_local(async move {
-                for _ in 0..20 {
-                    sleep(3000).await;
-                    let Ok(list) =
-                        api::get::<Vec<BankConnection>>(&format!("/api/v1/portfolios/{pid}/connections"))
-                            .await
-                    else {
-                        continue;
-                    };
-                    if list.iter().any(first_sync_running) {
-                        continue;
-                    }
-                    let failed = list
-                        .iter()
-                        .filter(|c| c.last_sync_at.is_none())
-                        .find_map(|c| c.last_error.clone());
-                    match failed {
-                        Some(e) => {
-                            let _ = message.try_set(None);
-                            let _ = error.try_set(Some(format!("Der erste Abruf ist fehlgeschlagen: {e}")));
-                        }
-                        None => {
-                            let _ = message.try_set(Some("Bank verbunden und abgerufen.".into()));
-                        }
-                    }
-                    break;
-                }
-                let _ = version.try_update(|v| *v += 1);
-                reload_accounts.run(());
-            });
+            if let Some(id) = id {
+                spawn_local(async move {
+                    watch_first_sync(pid, id, message, error).await;
+                    let _ = version.try_update(|v| *v += 1);
+                    reload_accounts.run(());
+                });
+            }
         }
         Some(Err(e)) => error.set(Some(e)),
         None => {}
@@ -555,9 +575,13 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
     let chosen = RwSignal::new(String::new());
     let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
+    // Each list keeps its country: while another loads, the old one stays.
     let banks = LocalResource::new(move || {
         let c = country.get();
-        async move { api::get::<Vec<Bank>>(&format!("/api/v1/banks?country={c}")).await }
+        async move {
+            let list = api::get::<Vec<Bank>>(&format!("/api/v1/banks?country={c}")).await;
+            (c, list)
+        }
     });
     Effect::watch(
         move || country.get(),
@@ -574,12 +598,16 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
             return;
         }
         let bank = chosen.get_untracked();
-        if bank.is_empty() {
+        let country = country.get_untracked();
+        let listed = matches!(
+            banks.get_untracked(),
+            Some((c, Ok(list))) if c == country && list.iter().any(|b| b.name == bank)
+        );
+        if !listed {
             error.set(Some("Bitte eine Bank auswählen.".into()));
             return;
         }
         pending.set(true);
-        let country = country.get_untracked();
         spawn_local(async move {
             if let Err(e) = start(pid, bank, country).await {
                 let _ = error.try_set(Some(e.message));
@@ -593,9 +621,10 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
             <Field label="Suche" r#for="eb_search"><Input id="eb_search" value=search placeholder="z. B. Sparkasse" /></Field>
             <div class="sm:col-span-2">
                 {move || match banks.get() {
+                    Some((c, _)) if c != country.get() => view! { <p class="text-muted-foreground text-sm">"Lade Banken …"</p> }.into_any(),
                     None => view! { <p class="text-muted-foreground text-sm">"Lade Banken …"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
-                    Some(Ok(list)) => {
+                    Some((_, Err(e))) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
+                    Some((_, Ok(list))) => {
                         let needle = search.get().to_lowercase();
                         let shown: Vec<Bank> = list
                             .into_iter()

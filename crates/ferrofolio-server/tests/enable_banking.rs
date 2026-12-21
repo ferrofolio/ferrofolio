@@ -401,9 +401,10 @@ async fn connect_a_bank_and_sync() {
     let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
     let (status, _, headers) = s.call(Method::GET, &callback, None, None).await;
     assert_eq!(status, 303);
-    assert_eq!(
-        headers[header::LOCATION].to_str().unwrap(),
-        "https://finanzen.example/#/portfolio/x/konten?bank=connected"
+    let location = headers[header::LOCATION].to_str().unwrap().to_owned();
+    assert!(
+        location.starts_with("https://finanzen.example/#/portfolio/x/konten?bank=connected&connection="),
+        "{location}"
     );
     // Used up.
     let (_, _, headers) = s.call(Method::GET, &callback, None, None).await;
@@ -417,6 +418,7 @@ async fn connect_a_bank_and_sync() {
     let (_, list, _) = s.call(Method::GET, &format!("{base}/connections"), t, None).await;
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
     let connection = &list[0];
+    assert!(location.ends_with(connection["id"].as_str().unwrap()));
     assert_eq!(connection["status"], "active");
     assert_eq!(connection["bank_name"], "Testbank");
     let linked: Vec<&str> = connection["accounts"]
