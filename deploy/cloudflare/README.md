@@ -36,6 +36,10 @@ plan's 2 vCPUs, within the 20-minute limit. The demo is then at
 be added in the Worker's settings. Prices in the snapshot are those of the
 last build; "Retry build" on the latest deployment refreshes them.
 
+`build-info.mjs` tells the build which version it is: on `main` the
+footer shows the commit, on other branches the pull request (looked up by
+`WORKERS_CI_BRANCH`), with a "PR 26" badge beside the logo.
+
 Preview builds of other branches name the pull request in the browser tab,
 such as "ferrofolio · PR 26 · Fix the chart", so several open previews can
 be told apart. `preview-title.mjs` looks the pull request up by

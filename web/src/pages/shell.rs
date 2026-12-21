@@ -317,7 +317,10 @@ pub fn Shell() -> impl IntoView {
             // right of them. Narrower: the sections get a row of their own.
             <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
                 <div class="flex min-w-0 items-center gap-x-4">
-                    <Logo />
+                    <span class="flex items-center gap-2">
+                        <Logo />
+                        <super::about::PreviewBadge />
+                    </span>
                     <PortfolioSwitcher />
                 </div>
                 <nav class="order-last flex w-full gap-1 overflow-x-auto md:justify-center lg:order-none lg:w-auto">
@@ -365,6 +368,7 @@ pub fn Shell() -> impl IntoView {
                 }}
             </Show>
         </main>
+        <super::about::Footer />
     }
 }
 
