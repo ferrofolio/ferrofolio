@@ -38,10 +38,15 @@ and the effective yield of the last twelve months.
 
 The CSV import takes the file base64-encoded (UTF-8 or Windows-1252,
 separated by `;`, `,` or tabs, up to 5 MB). Columns are recognised by their
-German or English headers; `mapping` corrects single columns by header name.
-Transactions need a date and an ISIN or name; positions that do not exist yet
-are created. Bookings need a date and an amount; a balance column records the
-closing balance of each day. Every row gets an id from its content, so a file
+German or English headers; `mapping` corrects single columns by header name,
+and an empty name drops a column. Transactions need a date and an ISIN or
+name; positions that do not exist yet are created, and their quotes are
+fetched afterwards. A position kept by hand keeps its units as the opening
+balance, with the imported trades on top (`kept_by_hand` names them).
+Bookings need a date and an amount; a balance column records the closing
+balance of each day, and interest of a period already booked automatically is
+skipped. Rows are imported one by one: every row gets an id from its content,
+so after an interruption the same file can be imported again, and a file
 imported twice, or two overlapping exports, add nothing twice. The answer
 lists each row with what became of it (`new`, `duplicate`, `skipped`,
 `error`).

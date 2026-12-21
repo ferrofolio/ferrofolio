@@ -35,11 +35,21 @@ use crate::portfolios::authorize;
 use crate::util::{from_db, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(import))
+    OpenApiRouter::new()
+        .routes(routes!(import))
+        .layer(axum::extract::DefaultBodyLimit::max(MAX_REQUEST))
 }
 
-/// At most this much CSV (after base64).
+/// At most this much CSV.
 const MAX_BYTES: usize = 5 * 1024 * 1024;
+
+/// The request carries the file in base64, a third larger.
+pub const MAX_REQUEST: usize = MAX_BYTES / 3 * 4 + 64 * 1024;
+
+/// Whether the mapping names a column; an empty name means "none".
+fn set(column: &Option<String>) -> bool {
+    column.as_ref().is_some_and(|c| !c.is_empty())
+}
 
 fn hash(parts: &[&str]) -> String {
     let digest = Sha256::digest(parts.join("\u{1f}").as_bytes());
@@ -67,7 +77,7 @@ struct Row<'a> {
 
 impl Row<'_> {
     fn get(&self, column: &Option<String>) -> Option<&str> {
-        let column = column.as_ref()?;
+        let column = column.as_ref().filter(|c| !c.is_empty())?;
         let i = self.table.headers.iter().position(|h| h == column)?;
         self.fields.get(i).map(String::as_str).filter(|s| !s.is_empty())
     }
@@ -75,7 +85,7 @@ impl Row<'_> {
     fn number(&self, column: &Option<String>) -> Result<Option<Decimal>, String> {
         match self.get(column) {
             None => Ok(None),
-            Some(s) => parse::number(s, self.table.decimal_comma())
+            Some(s) => parse::number(s, self.table.decimal_comma)
                 .map(Some)
                 .ok_or_else(|| format!("{:?} is not a number", s)),
         }
@@ -85,7 +95,10 @@ impl Row<'_> {
 fn transaction_kind(text: &str) -> Option<Option<TransactionKind>> {
     let t = text.to_lowercase();
     let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
-    if has(&["verkauf", "sell", "sale"]) {
+    if has(&["storno", "cancel", "reversal", "rueckbuchung", "rückbuchung"]) {
+        // A reversal undoes a row; it is not a trade of its own.
+        Some(None)
+    } else if has(&["verkauf", "sell", "sale"]) {
         Some(Some(TransactionKind::Sell))
     } else if has(&[
         "kauf",
@@ -120,7 +133,9 @@ fn booking_kind(kind: Option<&str>, note: Option<&str>, amount: Decimal) -> Book
         && (text.contains("entgelt")
             || text.contains("gebuehr")
             || text.contains("gebühr")
-            || text.contains("fee"))
+            || text
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|w| w == "fee" || w == "fees"))
     {
         BookingKind::Fee
     } else if amount < Decimal::ZERO {
@@ -215,15 +230,15 @@ pub async fn import(
             .await?;
     let (kind, _) = row.ok_or(AppError::NotFound("account"))?;
     let kind: AccountKind = from_db(&kind)?;
-    if req.content.len() > MAX_BYTES {
-        return Err(AppError::invalid("the file is larger than 5 MB"));
-    }
     let bytes = STANDARD
         .decode(req.content.trim())
         .map_err(|_| AppError::invalid("content must be base64"))?;
+    if bytes.len() > MAX_BYTES {
+        return Err(AppError::invalid("the file is larger than 5 MB"));
+    }
     let table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
     let mapping = parse::mapping(&table.headers, req.mapping.as_ref());
-    if mapping.date.is_none() {
+    if !set(&mapping.date) {
         return Err(AppError::invalid("no date column found; set it in the mapping"));
     }
     let report = match req.target {
@@ -251,6 +266,7 @@ fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<Import
         rows,
         new_positions: Vec::new(),
         balances: 0,
+        kept_by_hand: Vec::new(),
     }
 }
 
@@ -365,7 +381,7 @@ async fn transactions(
     mapping: ColumnMapping,
     dry_run: bool,
 ) -> ApiResult<ImportReport> {
-    if mapping.isin.is_none() && mapping.name.is_none() {
+    if !set(&mapping.isin) && !set(&mapping.name) {
         return Err(AppError::invalid(
             "no ISIN or name column found; set one in the mapping",
         ));
@@ -388,26 +404,42 @@ async fn transactions(
     // Oldest first, so sales come after the buys they sell.
     trades.sort_by_key(|t| t.day);
 
-    // Positions of the account by ISIN and by name.
-    let existing: Vec<(String, String, Option<String>, String)> =
-        sqlx::query_as("SELECT id, name, isin, quantity FROM holdings WHERE account_id = ?")
-            .bind(account.to_string())
-            .fetch_all(&state.db)
-            .await?;
+    // Positions of the account by ISIN and by name (with their ISIN).
+    let existing: Vec<(String, String, Option<String>, String, bool)> = sqlx::query_as(
+        "SELECT id, name, isin, quantity,
+                NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id)
+         FROM holdings WHERE account_id = ?",
+    )
+    .bind(account.to_string())
+    .fetch_all(&state.db)
+    .await?;
     let mut by_isin: HashMap<String, Option<Uuid>> = HashMap::new();
-    let mut by_name: HashMap<String, Option<Uuid>> = HashMap::new();
+    let mut by_name: HashMap<String, (Option<Uuid>, Option<String>)> = HashMap::new();
     // Units held, for the preview: by position id, or by ISIN or name for
     // positions the import would create.
     let mut held: HashMap<String, Decimal> = HashMap::new();
-    for (hid, name, isin, quantity) in existing {
-        held.insert(hid.clone(), quantity.parse().unwrap_or_default());
+    // Positions with units but no ledger, by id, with their name.
+    let mut by_hand: HashMap<Uuid, String> = HashMap::new();
+    for (hid, name, isin, quantity, no_ledger) in existing {
+        let quantity: Decimal = quantity.parse().unwrap_or_default();
+        held.insert(hid.clone(), quantity);
         let hid = Uuid::parse_str(&hid).ok();
-        if let Some(isin) = isin {
-            by_isin.insert(isin.to_ascii_uppercase(), hid);
+        if let Some(h) = hid
+            && no_ledger
+            && quantity > Decimal::ZERO
+        {
+            by_hand.insert(h, name.clone());
         }
-        by_name.insert(name.to_lowercase(), hid);
+        let isin = isin.map(|i| i.to_ascii_uppercase());
+        if let Some(isin) = &isin {
+            by_isin.insert(isin.clone(), hid);
+        }
+        by_name.insert(name.to_lowercase(), (hid, isin));
     }
     let mut new_positions = Vec::new();
+    let mut kept_by_hand = Vec::new();
+    let mut created: Vec<Uuid> = Vec::new();
+    let mut instruments: Vec<Uuid> = Vec::new();
     for t in trades {
         let mut r = row(t.line);
         r.day = Some(t.day);
@@ -415,12 +447,15 @@ async fn transactions(
         r.label = t.name.clone().or_else(|| t.isin.clone());
         r.quantity = t.quantity;
         r.amount = t.amount.or_else(|| Some((t.quantity? * t.price?).round_dp(2)));
-        let known = t
-            .isin
-            .as_ref()
-            .and_then(|i| by_isin.get(i))
-            .or_else(|| t.name.as_ref().and_then(|n| by_name.get(&n.to_lowercase())))
-            .copied();
+        // By name only where the ISINs don't differ: share classes (Acc,
+        // Dist) often have the same name.
+        let known = t.isin.as_ref().and_then(|i| by_isin.get(i)).copied().or_else(|| {
+            let (h, isin) = by_name.get(&t.name.as_ref()?.to_lowercase())?;
+            match (isin, &t.isin) {
+                (Some(a), Some(b)) if a != b => None,
+                _ => Some(*h),
+            }
+        });
         let holding = match known {
             Some(h) => h,
             None => {
@@ -445,7 +480,11 @@ async fn transactions(
                         price_mode: Some(PriceMode::Auto),
                     };
                     match crate::investments::insert_holding(state, account, req).await {
-                        Ok(h) => Some(h),
+                        Ok((h, instrument)) => {
+                            created.push(h);
+                            instruments.extend(instrument);
+                            Some(h)
+                        }
                         Err(e) => {
                             out.push(error(r, format!("cannot add the position: {e}")));
                             continue;
@@ -456,11 +495,16 @@ async fn transactions(
                     by_isin.insert(i.clone(), created);
                 }
                 if let Some(n) = &t.name {
-                    by_name.insert(n.to_lowercase(), created);
+                    by_name.insert(n.to_lowercase(), (created, t.isin.clone()));
                 }
                 created
             }
         };
+        if let Some(name) = holding.and_then(|h| by_hand.get(&h))
+            && !kept_by_hand.contains(name)
+        {
+            kept_by_hand.push(name.clone());
+        }
         let key = match holding {
             Some(h) => h.to_string(),
             None => t
@@ -527,10 +571,31 @@ async fn transactions(
             Err(e) => out.push(error(r, e.to_string())),
         }
     }
+    // A position added for rows that then all failed is not left behind.
+    for h in created {
+        sqlx::query(
+            "DELETE FROM holdings WHERE id = ?
+                 AND NOT EXISTS (SELECT 1 FROM transactions WHERE holding_id = holdings.id)",
+        )
+        .bind(h.to_string())
+        .execute(&state.db)
+        .await?;
+    }
+    // Quotes of new positions are fetched afterwards, so a long file does
+    // not wait for them; until then the positions show their trade prices.
+    if !instruments.is_empty() {
+        let (db, market) = (state.db.clone(), state.market.clone());
+        tokio::spawn(async move {
+            for i in instruments {
+                crate::market::refresh_instrument(&db, &market, i).await;
+            }
+        });
+    }
     out.sort_by_key(|r| r.line);
     let mut rep = report(table, mapping, dry_run, out);
     new_positions.dedup();
     rep.new_positions = new_positions;
+    rep.kept_by_hand = kept_by_hand;
     Ok(rep)
 }
 
@@ -541,7 +606,7 @@ async fn bookings(
     mapping: ColumnMapping,
     dry_run: bool,
 ) -> ApiResult<ImportReport> {
-    if mapping.amount.is_none() {
+    if !set(&mapping.amount) {
         return Err(AppError::invalid("no amount column found; set it in the mapping"));
     }
     let mut ids = Ids::default();
@@ -594,6 +659,15 @@ async fn bookings(
             .get(&mapping.counterparty)
             .map(|c| c.chars().take(140).collect::<String>());
         let kind = booking_kind(r.get(&mapping.kind), note.as_deref(), amount);
+        let taxes = match r.number(&mapping.taxes) {
+            Ok(t) => t.map(|t| t.abs()).filter(|t| !t.is_zero()),
+            Err(e) => {
+                out.push(error(item, e));
+                continue;
+            }
+        };
+        // Only interest carries taxes, as with bookings entered by hand.
+        let taxes = taxes.filter(|t| kind == BookingKind::Interest && *t <= amount.abs());
         item.kind = Some(to_db(&kind));
         item.label = counterparty.clone().or_else(|| note.clone());
         item.amount = Some(amount);
@@ -614,21 +688,37 @@ async fn bookings(
             out.push(item);
             continue;
         }
+        if kind == BookingKind::Interest
+            && let Some(on) =
+                crate::bookings::calculated_for(&mut *state.db.acquire().await?, account, day).await?
+        {
+            item.status = ImportStatus::Skipped;
+            item.message = Some(format!(
+                "the interest of this period was booked automatically on {on}"
+            ));
+            out.push(item);
+            continue;
+        }
         if !dry_run {
-            sqlx::query(
-                "INSERT OR IGNORE INTO bookings (id, account_id, kind, day, amount, note, source, external_id, counterparty)
-                 VALUES (?, ?, ?, ?, ?, ?, 'csv', ?, ?)",
+            let done = sqlx::query(
+                "INSERT OR IGNORE INTO bookings (id, account_id, kind, day, amount, taxes, note, source, external_id,
+                                                 counterparty)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, 'csv', ?, ?)",
             )
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
             .bind(to_db(&kind))
             .bind(day.format("%Y-%m-%d").to_string())
             .bind(amount.abs().normalize().to_string())
+            .bind(taxes.map(|t| t.normalize().to_string()))
             .bind(&note)
             .bind(&id)
             .bind(&counterparty)
             .execute(&state.db)
             .await?;
+            if done.rows_affected() == 0 {
+                item.status = ImportStatus::Duplicate;
+            }
         }
         out.push(item);
     }
@@ -688,6 +778,15 @@ mod tests {
             Some(Some(TransactionKind::Dividend))
         );
         assert_eq!(transaction_kind("Einzahlung"), Some(None));
+        assert_eq!(transaction_kind("Storno Kauf"), Some(None));
+        assert_eq!(
+            booking_kind(None, Some("Kaffee"), -Decimal::ONE),
+            BookingKind::Withdrawal
+        );
+        assert_eq!(
+            booking_kind(None, Some("Monthly fee"), -Decimal::ONE),
+            BookingKind::Fee
+        );
         assert_eq!(
             booking_kind(None, Some("Habenzinsen"), Decimal::ONE),
             BookingKind::Interest

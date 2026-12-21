@@ -16,15 +16,12 @@ pub fn decode(bytes: &[u8]) -> String {
 }
 
 fn windows_1252(b: u8) -> char {
+    const HIGH: [char; 32] = [
+        '€', '\u{81}', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '\u{8d}', 'Ž', '\u{8f}',
+        '\u{90}', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '\u{9d}', 'ž', 'Ÿ',
+    ];
     match b {
-        0x80 => '€',
-        0x84 => '„',
-        0x93 => '“',
-        0x94 => '”',
-        0x96 => '–',
-        0x97 => '—',
-        0x9A => 'š',
-        0x9E => 'ž',
+        0x80..=0x9F => HIGH[usize::from(b - 0x80)],
         // Latin-1 for the rest.
         b => b as char,
     }
@@ -32,49 +29,94 @@ fn windows_1252(b: u8) -> char {
 
 /// A parsed table: headers and rows (with their line numbers).
 pub struct Table {
-    pub delimiter: u8,
     pub headers: Vec<String>,
     pub rows: Vec<(u32, Vec<String>)>,
+    /// `1.234,56` rather than `1,234.56`.
+    pub decimal_comma: bool,
 }
 
-impl Table {
-    /// Decimal comma: German exports separate fields with `;`.
-    pub fn decimal_comma(&self) -> bool {
-        self.delimiter == b';'
-    }
+fn reader(text: &str, delimiter: u8, has_headers: bool) -> csv::Reader<&[u8]> {
+    csv::ReaderBuilder::new()
+        .delimiter(delimiter)
+        .flexible(true)
+        .has_headers(has_headers)
+        .from_reader(text.as_bytes())
+}
+
+/// Whether a header names a field this import knows.
+fn known(header: &str) -> bool {
+    let h = normalize(header);
+    FIELDS
+        .iter()
+        .flat_map(|keys| keys.iter())
+        .any(|k| h == *k || h.starts_with(&format!("{k} ")))
 }
 
 /// Finds the separator and the header line (exports often start with a
 /// few lines about the account) and reads the rows.
+///
+/// Each of the first 30 lines is tried as the header with each separator,
+/// with quoted fields read as such: the best has the most known column
+/// names, then the most following rows of the same width, then the most
+/// columns.
 pub fn table(text: &str) -> Result<Table, String> {
-    let lines: Vec<&str> = text.lines().collect();
-    let count = |line: &str, d: char| line.matches(d).count();
-    // The header is the first of the first 30 lines with the most fields.
-    let mut best: Option<(usize, u8, usize)> = None;
-    for (i, line) in lines.iter().take(30).enumerate() {
-        for d in [';', '\t', ','] {
-            let n = count(line, d);
-            if n >= 2 && best.is_none_or(|(_, _, m)| n > m) {
-                best = Some((i, d as u8, n));
+    let mut starts = Vec::new();
+    let mut offset = 0;
+    for (i, line) in text.split_inclusive('\n').enumerate().take(30) {
+        if !line.trim().is_empty() {
+            starts.push((i, offset));
+        }
+        offset += line.len();
+    }
+    // (score, line, offset, delimiter)
+    type Candidate = ((usize, usize, usize), usize, usize, u8);
+    let mut best: Option<Candidate> = None;
+    for &(line, offset) in &starts {
+        for delimiter in *b";\t," {
+            let mut records = reader(&text[offset..], delimiter, false)
+                .into_records()
+                .take(21)
+                .map_while(Result::ok);
+            let Some(header) = records.next() else { continue };
+            let width = header.len();
+            if width < 3 {
+                continue;
+            }
+            let score = (
+                header.iter().filter(|h| known(h)).count(),
+                records.filter(|r| r.len() == width).count(),
+                width,
+            );
+            if best.is_none_or(|(b, ..)| score > b) {
+                best = Some((score, line, offset, delimiter));
             }
         }
     }
-    let (start, delimiter, _) = best.ok_or("no table found: expected columns separated by ; , or tabs")?;
-    let body = lines[start..].join("\n");
-    let mut reader = csv::ReaderBuilder::new()
-        .delimiter(delimiter)
-        .flexible(true)
-        .has_headers(true)
-        .from_reader(body.as_bytes());
-    let headers = reader
+    let (_, first_line, offset, delimiter) =
+        best.ok_or("no table found: expected columns separated by ; , or tabs")?;
+    let mut reader = reader(&text[offset..], delimiter, true);
+    let mut headers: Vec<String> = Vec::new();
+    for h in reader
         .headers()
         .map_err(|e| format!("cannot read the header: {e}"))?
-        .iter()
-        .map(|h| h.trim().to_owned())
-        .collect::<Vec<_>>();
+    {
+        let h = h.trim();
+        // Columns are chosen by header, so each needs its own.
+        let mut name = h.to_owned();
+        let mut n = 1;
+        while headers.contains(&name) {
+            n += 1;
+            name = format!("{h} ({n})");
+        }
+        headers.push(name);
+    }
     let mut rows = Vec::new();
-    for (i, record) in reader.records().enumerate() {
-        let record = record.map_err(|e| format!("line {}: {e}", start + i + 2))?;
+    for record in reader.records() {
+        let record = record.map_err(|e| {
+            let line = e.position().map_or(0, |p| p.line() as usize);
+            format!("line {}: {e}", first_line + line)
+        })?;
+        let line = first_line + record.position().map_or(0, |p| p.line() as usize);
         let fields: Vec<String> = record.iter().map(|f| f.trim().to_owned()).collect();
         if fields.iter().all(String::is_empty) {
             continue;
@@ -82,13 +124,47 @@ pub fn table(text: &str) -> Result<Table, String> {
         if rows.len() >= 20_000 {
             return Err("more than 20,000 rows; split the file".into());
         }
-        rows.push(((start + i + 2) as u32, fields));
+        rows.push((line as u32, fields));
     }
+    let decimal_comma = decimal_comma(&rows).unwrap_or(delimiter != b',');
     Ok(Table {
-        delimiter,
         headers,
         rows,
+        decimal_comma,
     })
+}
+
+/// Whether the numbers of the file use a decimal comma, by the fields with
+/// a separator followed by other than three digits (`12,50`, `0.5`); `None`
+/// when they don't tell.
+fn decimal_comma(rows: &[(u32, Vec<String>)]) -> Option<bool> {
+    let (mut comma, mut dot) = (0usize, 0usize);
+    for field in rows.iter().take(500).flat_map(|(_, f)| f.iter()) {
+        let digits: String = field
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£' | '-' | '+' | '−' | '(' | ')'))
+            .collect();
+        let digits = digits.trim_start_matches(|c: char| c.is_ascii_alphabetic());
+        let digits = digits.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+        if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',') {
+            continue;
+        }
+        if date(field).is_some() {
+            continue;
+        }
+        let Some(i) = digits.rfind(['.', ',']) else {
+            continue;
+        };
+        if digits[i + 1..].len() == 3 || i == 0 {
+            continue;
+        }
+        if digits.as_bytes()[i] == b',' {
+            comma += 1;
+        } else {
+            dot += 1;
+        }
+    }
+    (comma != dot).then_some(comma > dot)
 }
 
 /// Lower case, umlauts spelled out, only letters, digits and spaces.
@@ -200,6 +276,20 @@ const COUNTERPARTY: &[&str] = &[
     "partner",
 ];
 const BALANCE: &[&str] = &["saldo", "kontostand", "balance", "saldo nach buchung"];
+const FIELDS: &[&[&str]] = &[
+    DATE,
+    KIND,
+    ISIN,
+    NAME,
+    QUANTITY,
+    PRICE,
+    AMOUNT,
+    FEES,
+    TAXES,
+    NOTE,
+    COUNTERPARTY,
+    BALANCE,
+];
 
 /// The header of the column for one field: an exact match first, then one
 /// that starts with a key (e.g. "Betrag (EUR)").
@@ -373,7 +463,7 @@ mod tests {
     fn finds_the_header_after_preamble_lines() {
         let text = "Kontonummer;123\nZeitraum;2026\n\nBuchungstag;Valuta;Verwendungszweck;Betrag (EUR);Saldo\n05.03.2026;05.03.2026;Miete;-800,00;1.200,00\n";
         let t = table(text).unwrap();
-        assert_eq!(t.delimiter, b';');
+        assert!(t.decimal_comma);
         assert_eq!(t.headers.len(), 5);
         assert_eq!(t.rows.len(), 1);
         assert_eq!(t.rows[0].0, 5);
@@ -382,6 +472,44 @@ mod tests {
         assert_eq!(m.amount.as_deref(), Some("Betrag (EUR)"));
         assert_eq!(m.balance.as_deref(), Some("Saldo"));
         assert_eq!(m.note.as_deref(), Some("Verwendungszweck"));
+    }
+
+    #[test]
+    fn separators_inside_quotes_do_not_count() {
+        let text = "Datum,Notiz,Betrag\n2026-03-05,\"Miete, Strom, Wasser, Gas, Internet\",-800.00\n\
+                    2026-03-06,\"a;b;c;d;e;f\",12.50\n";
+        let t = table(text).unwrap();
+        assert_eq!(t.headers, ["Datum", "Notiz", "Betrag"]);
+        assert_eq!(t.rows.len(), 2);
+        assert_eq!(t.rows[1].0, 3);
+        assert!(!t.decimal_comma);
+
+        let text = "Buchungstag;Verwendungszweck;Betrag\n05.03.2026;Ref 1,2,3,4,5,6,7;-12,50\n";
+        let t = table(text).unwrap();
+        assert_eq!(t.headers, ["Buchungstag", "Verwendungszweck", "Betrag"]);
+        assert!(t.decimal_comma);
+    }
+
+    #[test]
+    fn line_numbers_follow_quoted_line_breaks() {
+        let text = "Datum;Notiz;Betrag\n05.03.2026;\"zwei\nZeilen\";1,00\n06.03.2026;x;y\n";
+        let t = table(text).unwrap();
+        assert_eq!(t.rows[0].0, 2);
+        assert_eq!(t.rows[1].0, 4);
+    }
+
+    #[test]
+    fn the_decimal_mark_comes_from_the_numbers() {
+        let text = "Date\tAmount\tNote\n2026-03-05\t1,234.50\tx\n2026-03-06\t12.5\ty\n";
+        assert!(!table(text).unwrap().decimal_comma);
+        let text = "Datum\tBetrag\tNotiz\n05.03.2026\t1.234,50\tx\n";
+        assert!(table(text).unwrap().decimal_comma);
+    }
+
+    #[test]
+    fn duplicate_headers_get_their_own_names() {
+        let t = table("Datum;Betrag;Betrag\n05.03.2026;1;2\n").unwrap();
+        assert_eq!(t.headers, ["Datum", "Betrag", "Betrag (2)"]);
     }
 
     #[test]
@@ -419,6 +547,7 @@ mod tests {
     #[test]
     fn decodes_windows_1252() {
         assert_eq!(decode(b"Geb\xfchr \x80"), "Gebühr €");
+        assert_eq!(decode(b"\x8a\x91x\x92 \x85"), "Š‘x’ …");
         assert_eq!(decode("\u{feff}Gebühr".as_bytes()), "Gebühr");
     }
 }
