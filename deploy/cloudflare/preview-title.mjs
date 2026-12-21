@@ -42,7 +42,7 @@ const pr = await openPullRequest();
 const title = pr ? `${BASE} · PR ${pr.number} · ${pr.title}` : `${BASE} · ${branch}`;
 
 const html = await readFile(file, "utf8");
-const updated = html.replace(/<title>[^<]*<\/title>/, `<title>${escapeHtml(title)}</title>`);
+const updated = html.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(title)}</title>`);
 if (updated === html) throw new Error(`No <title> found in ${file}`);
 await writeFile(file, updated);
 console.log(`Page title: ${title}`);
