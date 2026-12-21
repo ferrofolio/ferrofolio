@@ -375,7 +375,7 @@ fn PortfolioSwitcher() -> impl IntoView {
     view! {
         <Show when=move || { portfolios.list.with(|l| l.len() > 1) }>
             <select
-                class="border-input dark:bg-input/30 h-8 max-w-48 min-w-0 truncate rounded-md border bg-transparent px-2 text-sm"
+                class="border-input dark:bg-input/30 h-8 max-w-48 min-w-0 rounded-md border bg-transparent px-2 text-sm"
                 on:change=move |ev| {
                     if let Ok(id) = Uuid::parse_str(&event_target_value(&ev)) {
                         portfolios.selected.set(Some(id));
