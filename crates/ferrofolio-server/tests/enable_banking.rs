@@ -38,6 +38,38 @@ fn authorized(headers: &HeaderMap) -> bool {
         .is_some_and(|jwt| jwt.split('.').count() == 3)
 }
 
+/// The `kid` of the request's JWT: the application id.
+fn kid(headers: &HeaderMap) -> Option<String> {
+    use base64::Engine;
+    let jwt = headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")?;
+    let head = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(jwt.split('.').next()?)
+        .ok()?;
+    let head: Value = serde_json::from_slice(&head).ok()?;
+    head["kid"].as_str().map(str::to_owned)
+}
+
+async fn application(headers: HeaderMap) -> impl IntoResponse {
+    if kid(&headers).as_deref() != Some("app-1") {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "UNAUTHORIZED", "message": "bad jwt"})),
+        )
+            .into_response();
+    }
+    Json(json!({
+        "name": "My ferrofolio",
+        "environment": "PRODUCTION",
+        "active": true,
+        "redirect_urls": ["https://finanzen.example/api/v1/connections/enable-banking/callback"]
+    }))
+    .into_response()
+}
+
 async fn aspsps(headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> impl IntoResponse {
     if !authorized(&headers) {
         return StatusCode::UNAUTHORIZED.into_response();
@@ -137,6 +169,7 @@ async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl
 
 async fn mock(m: Shared) -> String {
     let app = Router::new()
+        .route("/application", get(application))
         .route("/aspsps", get(aspsps))
         .route("/auth", post(auth))
         .route("/sessions", post(sessions))
@@ -153,6 +186,8 @@ async fn mock(m: Shared) -> String {
 struct Server {
     app: Router,
     dir: std::path::PathBuf,
+    /// The private key of the user's Enable Banking application.
+    pem: String,
 }
 
 impl Drop for Server {
@@ -171,8 +206,6 @@ impl Server {
             ("QUOTES_PROVIDERS", "off".into()),
             ("FX_RATES", "off".into()),
             ("PUBLIC_URL", "https://finanzen.example".into()),
-            ("ENABLE_BANKING_APP_ID", "app-1".into()),
-            ("ENABLE_BANKING_KEY", pem),
             ("ENABLE_BANKING_URL", eb_url.into()),
         ]
         .into_iter()
@@ -183,6 +216,7 @@ impl Server {
         Server {
             app: app::router(config, pool).unwrap(),
             dir,
+            pem,
         }
     }
 
@@ -252,6 +286,70 @@ async fn connect_a_bank_and_sync() {
         )
         .await;
     let giro = giro["id"].as_str().unwrap().to_owned();
+
+    // Each user brings their own Enable Banking application.
+    let (status, _, _) = s.call(Method::GET, "/api/v1/banks?country=de", t, None).await;
+    assert_eq!(status, 409, "no application yet");
+    let (status, setup, _) = s.call(Method::GET, "/api/v1/enable-banking/app", t, None).await;
+    assert_eq!(status, 200, "{setup}");
+    assert_eq!(
+        setup["redirect_url"],
+        "https://finanzen.example/api/v1/connections/enable-banking/callback"
+    );
+    assert_eq!(setup["app"], Value::Null);
+    let save = |app_id: &str, key: Option<&str>| json!({"app_id": app_id, "private_key": key});
+    let (status, body, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(save("app-2", Some(&s.pem))),
+        )
+        .await;
+    assert_eq!(status, 422, "Enable Banking refuses another id: {body}");
+    let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+    let (status, body, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(save("app-1", Some(cert))),
+        )
+        .await;
+    assert_eq!(status, 422);
+    assert!(body.to_string().contains("certificate"), "{body}");
+    let (status, _, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(save("app-1", None)),
+        )
+        .await;
+    assert_eq!(status, 422, "no key saved yet");
+    let (status, app, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(save(" app-1 ", Some(&s.pem))),
+        )
+        .await;
+    assert_eq!(status, 200, "{app}");
+    assert_eq!(app["app_id"], "app-1");
+    assert_eq!(app["name"], "My ferrofolio");
+    assert_eq!(app["redirect_registered"], true);
+    assert!(app.get("private_key").is_none());
+    // Checking again keeps the saved key.
+    let (status, _, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(save("app-1", None)),
+        )
+        .await;
+    assert_eq!(status, 200);
 
     let (status, banks, _) = s.call(Method::GET, "/api/v1/banks?country=de", t, None).await;
     assert_eq!(status, 200, "{banks}");
@@ -406,31 +504,36 @@ async fn connect_a_bank_and_sync() {
     assert_eq!(m.lock().unwrap().deleted, vec!["s1".to_owned()]);
     let (_, accounts, _) = s.call(Method::GET, &format!("{base}/accounts"), t, None).await;
     assert_eq!(accounts.as_array().unwrap().len(), 2);
+
+    // Removing the application removes its key.
+    let (status, _, _) = s
+        .call(Method::DELETE, "/api/v1/enable-banking/app", t, None)
+        .await;
+    assert_eq!(status, 204);
+    let (_, setup, _) = s.call(Method::GET, "/api/v1/enable-banking/app", t, None).await;
+    assert_eq!(setup["app"], Value::Null);
 }
 
-#[tokio::test]
-async fn without_configuration_bank_sync_is_off() {
-    let dir = std::env::temp_dir().join(format!("ferrofolio-eb-{}", uuid::Uuid::now_v7()));
-    let map: HashMap<String, String> = [
-        (
-            "FERROFOLIO_DATA_DIR".to_owned(),
-            dir.to_string_lossy().into_owned(),
-        ),
-        ("FERROFOLIO_QUOTES_PROVIDERS".to_owned(), "off".to_owned()),
-    ]
-    .into();
-    let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
-    assert!(config.enable_banking.is_none());
-    // A key without an id, or a broken key, is refused at start.
-    let half: HashMap<String, String> = [("FERROFOLIO_ENABLE_BANKING_KEY".to_owned(), "x".to_owned())].into();
-    assert!(Config::from_lookup(|k| half.get(k).cloned()).is_err());
-    let broken: HashMap<String, String> = [
-        ("FERROFOLIO_ENABLE_BANKING_KEY".to_owned(), "not a key".to_owned()),
-        ("FERROFOLIO_ENABLE_BANKING_APP_ID".to_owned(), "a".to_owned()),
-        ("FERROFOLIO_PUBLIC_URL".to_owned(), "https://x.example".to_owned()),
-    ]
-    .into();
-    let err = Config::from_lookup(|k| broken.get(k).cloned()).unwrap_err();
-    assert!(err.to_string().contains("ENABLE_BANKING_KEY"), "{err}");
-    let _ = std::fs::remove_dir_all(dir);
+#[test]
+fn sync_interval_is_configurable() {
+    let config = |pairs: &[(&str, &str)]| {
+        let map: HashMap<String, String> = pairs
+            .iter()
+            .map(|(k, v)| (format!("FERROFOLIO_{k}"), (*v).to_owned()))
+            .collect();
+        Config::from_lookup(|k| map.get(k).cloned())
+    };
+    let default = config(&[]).unwrap();
+    assert_eq!(
+        default.enable_banking.sync_interval,
+        Some(std::time::Duration::from_secs(6 * 3600))
+    );
+    assert!(
+        config(&[("ENABLE_BANKING_SYNC", "off")])
+            .unwrap()
+            .enable_banking
+            .sync_interval
+            .is_none()
+    );
+    assert!(config(&[("ENABLE_BANKING_SYNC", "30m")]).is_err());
 }

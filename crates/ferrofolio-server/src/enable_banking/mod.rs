@@ -1,9 +1,11 @@
 //! Bank sync through Enable Banking (PSD2 account information).
 //!
-//! The admin brings their own Enable Banking application
-//! (`FERROFOLIO_ENABLE_BANKING_APP_ID` and `…_KEY`). A user picks a bank,
-//! logs in there, and the bank sends the browser back to
+//! Each user brings their own Enable Banking application: in restricted
+//! (free) mode an application only reads the accounts its owner linked to
+//! it in the Enable Banking control panel. The user saves its id and private
+//! key, picks a bank, logs in there, and the bank sends the browser back to
 //! `{FERROFOLIO_PUBLIC_URL}/api/v1/connections/enable-banking/callback`.
+//! A connection keeps using the application of the user who made it.
 //! Each account the user shared becomes an account in the portfolio (or is
 //! linked to one with the same IBAN). Syncs record the balance and add the
 //! booked transactions as bookings, deduplicated by the bank's id.
@@ -26,7 +28,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use ferrofolio_core::{AccountKind, Action, Currency};
 use ferrofolio_types::banking::{
-    Bank, BankConnection, ConnectedAccount, ConnectionStatus, StartConnection, StartedConnection, SyncReport,
+    Bank, BankConnection, ConnectedAccount, ConnectionStatus, EnableBankingApp, EnableBankingSetup,
+    SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -37,7 +40,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use self::client::{Client, EbError, EbTransaction, Psu};
+use self::client::{Banking, Client, EbError, EbTransaction, Psu};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, new_token};
 use crate::error::{ApiResult, AppError, JsonBody};
@@ -62,13 +65,45 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_connection))
         .routes(routes!(sync_now))
         .routes(routes!(callback))
+        .routes(routes!(get_app, save_app, delete_app))
 }
 
-fn client(state: &AppState) -> ApiResult<&Client> {
+fn banking(state: &AppState) -> ApiResult<&Banking> {
     state
         .banking
         .as_deref()
-        .ok_or_else(|| AppError::forbidden("bank sync is not configured on this server"))
+        .ok_or_else(|| AppError::forbidden("bank sync needs FERROFOLIO_PUBLIC_URL on this server"))
+}
+
+/// A client for the Enable Banking application of a user.
+async fn client_of(state: &AppState, user_id: &str) -> ApiResult<Client> {
+    let banking = banking(state)?;
+    let row: Option<(String, String)> =
+        sqlx::query_as("SELECT app_id, private_key FROM enable_banking_apps WHERE user_id = ?")
+            .bind(user_id)
+            .fetch_optional(&state.db)
+            .await?;
+    let (app_id, key) =
+        row.ok_or_else(|| AppError::Conflict("set up your Enable Banking application first".into()))?;
+    banking
+        .client(&app_id, &key)
+        .map_err(|e| AppError::Internal(e.context("the saved Enable Banking key")))
+}
+
+/// The client of the user who made a connection.
+async fn connection_client(state: &AppState, connection_id: &str) -> ApiResult<Client> {
+    let (owner,): (String,) = sqlx::query_as("SELECT created_by FROM bank_connections WHERE id = ?")
+        .bind(connection_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or(AppError::NotFound("connection"))?;
+    client_of(state, &owner).await.map_err(|e| match e {
+        AppError::Conflict(_) => AppError::Conflict(
+            "the Enable Banking application this connection was made with is gone; connect the bank again"
+                .into(),
+        ),
+        other => other,
+    })
 }
 
 fn upstream(e: EbError) -> AppError {
@@ -131,11 +166,12 @@ fn country_code(c: Option<&str>) -> ApiResult<String> {
 )]
 pub async fn list_banks(
     State(state): State<AppState>,
-    _user: CurrentUser,
+    user: CurrentUser,
     Query(q): Query<BanksQuery>,
 ) -> ApiResult<Json<Vec<Bank>>> {
     let country = country_code(q.country.as_deref())?;
-    let mut banks: Vec<Bank> = client(&state)?
+    let mut banks: Vec<Bank> = client_of(&state, &user.id.to_string())
+        .await?
         .aspsps(&country)
         .await
         .map_err(upstream)?
@@ -249,6 +285,173 @@ fn callback_url(state: &AppState) -> ApiResult<String> {
     ))
 }
 
+// ------------------------------------------------------------ application
+
+type AppRow = (String, Option<String>, Option<String>, String, Option<bool>, i64);
+
+fn app_view(redirect_url: &str, row: AppRow) -> EnableBankingApp {
+    let (app_id, name, environment, redirect_urls, active, checked_at) = row;
+    let urls: Vec<String> = serde_json::from_str(&redirect_urls).unwrap_or_default();
+    EnableBankingApp {
+        app_id,
+        name,
+        environment,
+        active,
+        redirect_registered: urls.iter().any(|u| u == redirect_url),
+        checked_at: timestamp(Some(checked_at)).unwrap_or_else(Utc::now),
+    }
+}
+
+async fn load_app(db: &sqlx::SqlitePool, user_id: &str) -> ApiResult<Option<AppRow>> {
+    Ok(sqlx::query_as(
+        "SELECT app_id, name, environment, redirect_urls, active, checked_at
+         FROM enable_banking_apps WHERE user_id = ?",
+    )
+    .bind(user_id)
+    .fetch_optional(db)
+    .await?)
+}
+
+/// The current user's Enable Banking application and the return address to
+/// declare on it.
+#[utoipa::path(
+    get,
+    path = "/api/v1/enable-banking/app",
+    tag = "connections",
+    responses((status = 200, description = "Setup", body = EnableBankingSetup)),
+    security(("session" = []))
+)]
+pub async fn get_app(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<Json<EnableBankingSetup>> {
+    banking(&state)?;
+    let redirect_url = callback_url(&state)?;
+    let app = load_app(&state.db, &user.id.to_string())
+        .await?
+        .map(|row| app_view(&redirect_url, row));
+    Ok(Json(EnableBankingSetup { redirect_url, app }))
+}
+
+/// Saves the current user's Enable Banking application. Enable Banking is
+/// asked first which application the id and key open; a refused pair
+/// changes nothing. Without a key, the saved one is checked again.
+#[utoipa::path(
+    put,
+    path = "/api/v1/enable-banking/app",
+    tag = "connections",
+    request_body = SaveEnableBankingApp,
+    responses(
+        (status = 200, description = "Saved", body = EnableBankingApp),
+        (status = 422, description = "Not a usable key, or Enable Banking refused the pair")
+    ),
+    security(("session" = []))
+)]
+pub async fn save_app(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    JsonBody(req): JsonBody<SaveEnableBankingApp>,
+) -> ApiResult<Json<EnableBankingApp>> {
+    let banking = banking(&state)?;
+    let redirect_url = callback_url(&state)?;
+    let user_id = user.id.to_string();
+    let app_id = req.app_id.trim().to_owned();
+    if app_id.is_empty() || app_id.len() > 100 {
+        return Err(AppError::invalid("enter the application id"));
+    }
+    let key = match req
+        .private_key
+        .map(|k| k.trim().replace("\r\n", "\n"))
+        .filter(|k| !k.is_empty())
+    {
+        Some(key) => key,
+        None => {
+            let saved: Option<(String,)> =
+                sqlx::query_as("SELECT private_key FROM enable_banking_apps WHERE user_id = ?")
+                    .bind(&user_id)
+                    .fetch_optional(&state.db)
+                    .await?;
+            saved
+                .map(|(k,)| k)
+                .ok_or_else(|| AppError::invalid("add the private key (.pem)"))?
+        }
+    };
+    let eb = banking
+        .client(&app_id, &key)
+        .map_err(|e| AppError::invalid(format!("private key: {e}")))?;
+    let app = eb.application().await.map_err(|e| match e {
+        EbError::Api { status, .. } if (400..500).contains(&status) => AppError::invalid(
+            "Enable Banking refused this application id and key; use the id the .pem file is named after",
+        ),
+        other => upstream(other),
+    })?;
+    let checked_at = now();
+    sqlx::query(
+        "INSERT INTO enable_banking_apps
+             (user_id, app_id, private_key, name, environment, redirect_urls, active, checked_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT (user_id) DO UPDATE SET
+             app_id = excluded.app_id, private_key = excluded.private_key, name = excluded.name,
+             environment = excluded.environment, redirect_urls = excluded.redirect_urls,
+             active = excluded.active, checked_at = excluded.checked_at",
+    )
+    .bind(&user_id)
+    .bind(&app_id)
+    .bind(&key)
+    .bind(&app.name)
+    .bind(&app.environment)
+    .bind(serde_json::to_string(&app.redirect_urls).map_err(anyhow::Error::from)?)
+    .bind(app.active)
+    .bind(checked_at)
+    .execute(&state.db)
+    .await?;
+    let row = (
+        app_id,
+        app.name,
+        app.environment,
+        serde_json::to_string(&app.redirect_urls).map_err(anyhow::Error::from)?,
+        app.active,
+        checked_at,
+    );
+    Ok(Json(app_view(&redirect_url, row)))
+}
+
+/// Removes the current user's Enable Banking application and disconnects
+/// the banks connected with it. Their accounts stay.
+#[utoipa::path(
+    delete,
+    path = "/api/v1/enable-banking/app",
+    tag = "connections",
+    responses((status = 204, description = "Removed")),
+    security(("session" = []))
+)]
+pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<StatusCode> {
+    let user_id = user.id.to_string();
+    let sessions: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id, session_id FROM bank_connections WHERE created_by = ?")
+            .bind(&user_id)
+            .fetch_all(&state.db)
+            .await?;
+    if state.banking.is_some() {
+        for (id, session) in &sessions {
+            if let Some(session) = session {
+                end_session(&state, id, session).await;
+            }
+        }
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ?")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Connect a bank: returns the bank's login page. Connecting a bank again
 /// renews the consent; accounts are matched by IBAN.
 #[utoipa::path(
@@ -268,7 +471,7 @@ pub async fn start_connection(
     JsonBody(req): JsonBody<StartConnection>,
 ) -> ApiResult<(StatusCode, Json<StartedConnection>)> {
     authorize(&state.db, id, &user, Action::EditData).await?;
-    let eb = client(&state)?;
+    let eb = client_of(&state, &user.id.to_string()).await?;
     let country = country_code(Some(&req.country))?;
     let return_to = crate::auth::oidc::return_url(&state, req.return_to.as_deref())?;
     let redirect = callback_url(&state)?;
@@ -428,7 +631,11 @@ fn account_kind(cash_account_type: Option<&str>) -> AccountKind {
 
 /// Creates the session and links each shared account.
 async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code: &str) -> ApiResult<()> {
-    let session = client(state)?.create_session(code).await.map_err(upstream)?;
+    let session = connection_client(state, connection_id)
+        .await?
+        .create_session(code)
+        .await
+        .map_err(upstream)?;
     let pid = parse_uuid(portfolio_id)?;
     let base = base_currency(&state.db, pid).await?;
     let mut tx = state.db.begin().await?;
@@ -569,7 +776,6 @@ pub async fn sync_now(
 ) -> ApiResult<Json<SyncReport>> {
     authorize(&state.db, id, &user, Action::EditData).await?;
     ensure_connection(&state.db, id, connection_id).await?;
-    client(&state)?;
     let report = sync_connection(&state, &connection_id.to_string(), Some(&psu(&headers))).await?;
     Ok(Json(report))
 }
@@ -599,17 +805,26 @@ pub async fn delete_connection(
             .bind(connection_id.to_string())
             .fetch_optional(&state.db)
             .await?;
-    if let (Some((Some(session_id),)), Some(eb)) = (session, state.banking.as_deref())
-        && let Err(e) = eb.delete_session(&session_id).await
-    {
-        // An expired session cannot be ended; disconnect anyway.
-        tracing::info!(error = %e, "ending the bank session failed");
+    if let Some((Some(session_id),)) = session {
+        end_session(&state, &connection_id.to_string(), &session_id).await;
     }
     sqlx::query("DELETE FROM bank_connections WHERE id = ?")
         .bind(connection_id.to_string())
         .execute(&state.db)
         .await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// Ends a session at the bank. An expired session cannot be ended, so a
+/// failure only gets logged.
+async fn end_session(state: &AppState, connection_id: &str, session_id: &str) {
+    let result = match connection_client(state, connection_id).await {
+        Ok(eb) => eb.delete_session(session_id).await.map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    };
+    if let Err(e) = result {
+        tracing::info!(error = %e, "ending the bank session failed");
+    }
 }
 
 // -------------------------------------------------------------------- sync
@@ -680,7 +895,6 @@ pub async fn sync_connection(
     connection_id: &str,
     psu: Option<&Psu>,
 ) -> ApiResult<SyncReport> {
-    let eb = client(state)?;
     let row: Option<(String, Option<String>, Option<i64>)> =
         sqlx::query_as("SELECT status, session_id, valid_until FROM bank_connections WHERE id = ?")
             .bind(connection_id)
@@ -702,7 +916,16 @@ pub async fn sync_connection(
             "the bank connection has expired; connect the bank again".into(),
         ));
     }
-    match read(state, eb, connection_id, psu).await {
+    let eb = match connection_client(state, connection_id).await {
+        Ok(eb) => eb,
+        Err(e) => {
+            if let AppError::Conflict(message) = &e {
+                mark(state, connection_id, Some("error"), Some(message), None).await?;
+            }
+            return Err(e);
+        }
+    };
+    match read(state, &eb, connection_id, psu).await {
         Ok(report) => {
             sqlx::query(
                 "UPDATE bank_connections SET status = 'active', last_sync_at = ?, last_error = NULL, paused_until = NULL
@@ -919,7 +1142,7 @@ pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {
 
 /// Background syncs every `FERROFOLIO_ENABLE_BANKING_SYNC`.
 pub fn spawn_scheduler(state: AppState) {
-    let Some(every) = state.config.enable_banking.as_ref().and_then(|c| c.sync_interval) else {
+    let Some(every) = state.config.enable_banking.sync_interval else {
         return;
     };
     if state.banking.is_none() {

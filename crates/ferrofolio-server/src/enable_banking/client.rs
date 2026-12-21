@@ -1,6 +1,6 @@
 //! A small client for the Enable Banking API: every request carries a JWT
-//! signed with the application's private key (RS256, `kid` = application
-//! id, one hour at most).
+//! signed with the user's application key (RS256, `kid` = application id,
+//! one hour at most).
 //!
 //! API reference: <https://enablebanking.com/docs/api/reference/>
 
@@ -19,12 +19,49 @@ use serde_json::{Value, json};
 
 use crate::config::EnableBankingConfig;
 
-/// Reads the application's private key, PKCS#8 or PKCS#1 PEM.
+/// Reads an application's private key, PKCS#8 or PKCS#1 PEM.
 pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
-    let key = RsaPrivateKey::from_pkcs8_pem(pem)
-        .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem))
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if pem.contains("BEGIN CERTIFICATE") {
+        anyhow::bail!("this is a certificate, not the private key");
+    }
+    if pem.contains("ENCRYPTED") {
+        anyhow::bail!("the key is encrypted with a passphrase; remove it first");
+    }
+    let key = RsaPrivateKey::from_pkcs8_pem(pem.trim())
+        .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem.trim()))
+        .map_err(|_| anyhow::anyhow!("not an RSA private key in PEM format"))?;
     Ok(SigningKey::<Sha256>::new(key))
+}
+
+/// The connection to the Enable Banking API, shared by all users; each
+/// request is signed for one user's application with [`Banking::client`].
+pub struct Banking {
+    http: reqwest::Client,
+    base: String,
+}
+
+impl Banking {
+    pub fn new(config: &EnableBankingConfig) -> anyhow::Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(60))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent(concat!("ferrofolio/", env!("CARGO_PKG_VERSION")))
+            .build()?;
+        Ok(Self {
+            http,
+            base: config.api_url.clone(),
+        })
+    }
+
+    /// A client for one application.
+    pub fn client(&self, app_id: &str, private_key: &str) -> anyhow::Result<Client> {
+        Ok(Client {
+            http: self.http.clone(),
+            base: self.base.clone(),
+            app_id: app_id.to_owned(),
+            key: signing_key(private_key)?,
+        })
+    }
 }
 
 /// Errors from Enable Banking or the bank behind it.
@@ -58,20 +95,6 @@ pub struct Client {
 }
 
 impl Client {
-    pub fn new(config: &EnableBankingConfig) -> anyhow::Result<Self> {
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(60))
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("ferrofolio/", env!("CARGO_PKG_VERSION")))
-            .build()?;
-        Ok(Self {
-            http,
-            base: config.api_url.clone(),
-            app_id: config.app_id.clone(),
-            key: signing_key(config.private_key.expose())?,
-        })
-    }
-
     /// A fresh JWT for one request.
     fn jwt(&self) -> String {
         let now = chrono::Utc::now().timestamp();
@@ -153,6 +176,11 @@ impl Client {
                 format!("{code}: {message}")
             },
         })
+    }
+
+    /// The application the id and key belong to.
+    pub async fn application(&self) -> Result<Application, EbError> {
+        self.send(Method::GET, "/application", &[], None, None).await
     }
 
     /// Banks of a country.
@@ -265,6 +293,19 @@ impl Client {
         )
         .await
     }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Application {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// `PRODUCTION` or `SANDBOX`.
+    #[serde(default)]
+    pub environment: Option<String>,
+    #[serde(default)]
+    pub redirect_urls: Vec<String>,
+    #[serde(default)]
+    pub active: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,12 +435,10 @@ mod tests {
         let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
         let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
         let config = EnableBankingConfig {
-            app_id: "app-123".into(),
-            private_key: crate::config::Secret::new(pem.to_string()),
             api_url: "http://localhost".into(),
             sync_interval: None,
         };
-        let client = Client::new(&config).unwrap();
+        let client = Banking::new(&config).unwrap().client("app-123", &pem).unwrap();
         let jwt = client.jwt();
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
@@ -420,5 +459,14 @@ mod tests {
         verifying
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
+    }
+
+    #[test]
+    fn refuses_certificates_and_encrypted_keys() {
+        let cert = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n";
+        assert!(signing_key(cert).unwrap_err().to_string().contains("certificate"));
+        let enc = "-----BEGIN ENCRYPTED PRIVATE KEY-----\nMIIB\n-----END ENCRYPTED PRIVATE KEY-----\n";
+        assert!(signing_key(enc).unwrap_err().to_string().contains("passphrase"));
+        assert!(signing_key("nonsense").is_err());
     }
 }

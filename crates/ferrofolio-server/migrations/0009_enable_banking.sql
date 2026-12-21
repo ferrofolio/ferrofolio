@@ -1,5 +1,18 @@
 -- Bank connections through Enable Banking and the accounts they feed.
 
+-- Each user's own Enable Banking application. In restricted (free) mode an
+-- application only reads the accounts its owner linked to it.
+CREATE TABLE enable_banking_apps (
+    user_id        TEXT PRIMARY KEY NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    app_id         TEXT NOT NULL,
+    private_key    TEXT NOT NULL,                        -- PEM, never returned
+    name           TEXT,
+    environment    TEXT,
+    redirect_urls  TEXT NOT NULL DEFAULT '[]',           -- JSON, at the last check
+    active         INTEGER,
+    checked_at     INTEGER NOT NULL
+);
+
 CREATE TABLE bank_connections (
     id            TEXT PRIMARY KEY NOT NULL,
     portfolio_id  TEXT NOT NULL REFERENCES portfolios (id) ON DELETE CASCADE,
@@ -16,7 +29,8 @@ CREATE TABLE bank_connections (
     -- No background reads before this (after the bank's rate limit).
     paused_until  INTEGER,
     last_error    TEXT,
-    created_by    TEXT REFERENCES users (id) ON DELETE SET NULL,
+    -- The user whose Enable Banking application holds the session.
+    created_by    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     created_at    INTEGER NOT NULL
 );
 CREATE INDEX bank_connections_portfolio ON bank_connections (portfolio_id);

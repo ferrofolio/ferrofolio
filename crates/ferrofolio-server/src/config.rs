@@ -44,7 +44,7 @@ pub struct Config {
     pub quotes: QuotesConfig,
 
     /// Bank sync through Enable Banking; `None` when not configured.
-    pub enable_banking: Option<EnableBankingConfig>,
+    pub enable_banking: EnableBankingConfig,
 
     /// Public demo: seeds a sample portfolio, shows the demo login on the
     /// login screen and turns off sign-up and password changes.
@@ -71,13 +71,11 @@ pub struct QuotesConfig {
     pub ecb_url: String,
 }
 
-/// The admin's own Enable Banking application: its id and private key from
-/// the Enable Banking control panel.
+/// Bank sync through Enable Banking. Each user brings their own Enable
+/// Banking application, so only the API and the schedule are configured
+/// here.
 #[derive(Debug, Clone, Serialize)]
 pub struct EnableBankingConfig {
-    pub app_id: String,
-    /// The application's RSA private key, PEM (PKCS#8 or PKCS#1).
-    pub private_key: Secret,
     pub api_url: String,
     /// Background sync of all connections; `None` turns it off. Banks
     /// often allow only four background reads a day.
@@ -312,12 +310,6 @@ impl Config {
                 "at_rest and user_keys are not implemented yet; use off for now",
             ));
         }
-        if self.enable_banking.is_some() && self.public_url.is_none() {
-            return Err(invalid(
-                "PUBLIC_URL",
-                "required for Enable Banking (the bank redirects back to it)",
-            ));
-        }
         if self.auth_passkeys && self.public_url.is_none() {
             tracing::warn!(
                 "FERROFOLIO_PUBLIC_URL is not set, so passkeys are disabled (it is the relying party origin)"
@@ -410,34 +402,7 @@ fn quotes_config(env: &Env) -> Result<QuotesConfig, ConfigError> {
     })
 }
 
-fn enable_banking_config(env: &Env) -> Result<Option<EnableBankingConfig>, ConfigError> {
-    let (app_id, key) = match (
-        env.string("ENABLE_BANKING_APP_ID")?,
-        env.string("ENABLE_BANKING_KEY")?,
-    ) {
-        (None, None) => return Ok(None),
-        (Some(id), Some(key)) => (id, key),
-        (None, Some(_)) => {
-            return Err(invalid(
-                "ENABLE_BANKING_APP_ID",
-                "required with ENABLE_BANKING_KEY",
-            ));
-        }
-        (Some(_), None) => {
-            return Err(invalid(
-                "ENABLE_BANKING_KEY",
-                "required with ENABLE_BANKING_APP_ID (the .pem, e.g. via ENABLE_BANKING_KEY_FILE)",
-            ));
-        }
-    };
-    // A key pasted into one line of an .env file keeps its line breaks as \n.
-    let key = key.replace("\\n", "\n");
-    if let Err(e) = crate::enable_banking::client::signing_key(&key) {
-        return Err(invalid(
-            "ENABLE_BANKING_KEY",
-            format!("not an RSA private key: {e}"),
-        ));
-    }
+fn enable_banking_config(env: &Env) -> Result<EnableBankingConfig, ConfigError> {
     let sync_interval = match env.string("ENABLE_BANKING_SYNC")? {
         None => Some(Duration::from_secs(6 * 3600)),
         Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "0") => None,
@@ -454,16 +419,14 @@ fn enable_banking_config(env: &Env) -> Result<Option<EnableBankingConfig>, Confi
             Some(d)
         }
     };
-    Ok(Some(EnableBankingConfig {
-        app_id,
-        private_key: Secret(key),
+    Ok(EnableBankingConfig {
         api_url: env
             .string("ENABLE_BANKING_URL")?
             .unwrap_or_else(|| "https://api.enablebanking.com".into())
             .trim_end_matches('/')
             .to_owned(),
         sync_interval,
-    }))
+    })
 }
 
 struct Env<'a> {
