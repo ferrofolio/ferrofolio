@@ -9,13 +9,15 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub mod auth;
+pub mod banking;
 pub mod market;
 pub mod portfolio;
 pub mod version;
 
 pub use chrono::{DateTime, NaiveDate, Utc};
 pub use ferrofolio_core::{
-    AccountKind, Allocation, AssetClass, Currency, Money, PortfolioRole, ReserveKind, SavingsInterval,
+    AccountKind, Allocation, AssetClass, Currency, InterestInterval, Money, PortfolioRole, ReserveKind,
+    SavingsInterval,
 };
 
 /// Response of `GET /healthz`.
@@ -48,6 +50,9 @@ pub struct SystemInfo {
     pub setup: bool,
     pub admin_dashboard: bool,
     pub encryption: EncryptionMode,
+    /// Banks can be connected (Enable Banking is configured).
+    #[serde(default)]
+    pub bank_sync: bool,
     /// Present on a public demo server: the shared login to show on the
     /// login screen. Demo data is reset from time to time.
     #[serde(default, skip_serializing_if = "Option::is_none")]

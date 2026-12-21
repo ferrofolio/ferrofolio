@@ -34,6 +34,12 @@ jobs:
       - id: release
         uses: googleapis/release-please-action@v4
         with:
+          # The workflow token opens the release pull request, but pull
+          # requests it opens start no workflows, so CI does not check the
+          # version bump in Cargo.toml and Cargo.lock. A fine-grained token
+          # (contents and pull requests: write) in RELEASE_PLEASE_TOKEN lets
+          # CI run on it.
+          token: ${{ secrets.RELEASE_PLEASE_TOKEN || github.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
 

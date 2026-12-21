@@ -43,6 +43,9 @@ pub struct Config {
 
     pub quotes: QuotesConfig,
 
+    /// Bank sync through Enable Banking; `None` when not configured.
+    pub enable_banking: EnableBankingConfig,
+
     /// Public demo: seeds a sample portfolio, shows the demo login on the
     /// login screen and turns off sign-up and password changes.
     pub demo: bool,
@@ -72,6 +75,18 @@ pub struct QuotesConfig {
     pub ecb_url: String,
 }
 
+/// Bank sync through Enable Banking. Each user brings their own Enable
+/// Banking application, so only the API and the schedule are configured
+/// here.
+#[derive(Debug, Clone, Serialize)]
+pub struct EnableBankingConfig {
+    pub api_url: String,
+    /// Background sync of all connections; `None` turns it off. Banks
+    /// often allow only four background reads a day.
+    #[serde(with = "duration_secs_opt")]
+    pub sync_interval: Option<Duration>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct OidcConfig {
     pub issuer: String,
@@ -89,6 +104,10 @@ pub struct OidcConfig {
 pub struct Secret(String);
 
 impl Secret {
+    pub fn new(value: String) -> Self {
+        Self(value)
+    }
+
     pub fn expose(&self) -> &str {
         &self.0
     }
@@ -249,6 +268,7 @@ impl Config {
             },
             master_key: env.string("MASTER_KEY")?.map(Secret),
             quotes: quotes_config(&env)?,
+            enable_banking: enable_banking_config(&env)?,
             demo,
             demo_reset,
             update_check: env.bool("UPDATE_CHECK", true)?,
@@ -388,6 +408,52 @@ fn quotes_config(env: &Env) -> Result<QuotesConfig, ConfigError> {
         ecb_url: env
             .string("FX_ECB_URL")?
             .unwrap_or_else(|| ferrofolio_quotes::fx::DEFAULT_URL.into()),
+    })
+}
+
+fn enable_banking_config(env: &Env) -> Result<EnableBankingConfig, ConfigError> {
+    let sync_interval = match env.string("ENABLE_BANKING_SYNC")? {
+        None => Some(Duration::from_secs(6 * 3600)),
+        Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "0") => None,
+        Some(s) => {
+            let d = parse_duration(&s).ok_or_else(|| {
+                invalid(
+                    "ENABLE_BANKING_SYNC",
+                    format!("expected e.g. 6h or off, got {s:?}"),
+                )
+            })?;
+            if d < Duration::from_secs(3600) {
+                return Err(invalid("ENABLE_BANKING_SYNC", "must be at least 1h"));
+            }
+            Some(d)
+        }
+    };
+    let api_url = env
+        .string("ENABLE_BANKING_URL")?
+        .unwrap_or_else(|| "https://api.enablebanking.com".into())
+        .trim_end_matches('/')
+        .to_owned();
+    // Requests carry the application's JWT and bank data: plain HTTP only
+    // to a local mock.
+    let secure = url::Url::parse(&api_url).is_ok_and(|u| match u.scheme() {
+        "https" => true,
+        "http" => match u.host() {
+            Some(url::Host::Domain(d)) => d == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        },
+        _ => false,
+    });
+    if !secure {
+        return Err(invalid(
+            "ENABLE_BANKING_URL",
+            "must be an https URL (http only for localhost)",
+        ));
+    }
+    Ok(EnableBankingConfig {
+        api_url,
+        sync_interval,
     })
 }
 

@@ -47,10 +47,10 @@ fn dec(s: &str) -> ApiResult<Decimal> {
 }
 
 /// ECB rates by currency and day, for converting on past days.
-struct Rates(HashMap<String, BTreeMap<NaiveDate, Decimal>>);
+pub(crate) struct Rates(HashMap<String, BTreeMap<NaiveDate, Decimal>>);
 
 impl Rates {
-    async fn load(db: &SqlitePool) -> ApiResult<Self> {
+    pub(crate) async fn load(db: &SqlitePool) -> ApiResult<Self> {
         let rows: Vec<(String, String, String)> = sqlx::query_as("SELECT currency, day, rate FROM fx_rates")
             .fetch_all(db)
             .await?;
@@ -73,7 +73,7 @@ impl Rates {
             .map(|(_, r)| *r)
     }
 
-    fn convert(&self, amount: Decimal, from: &str, to: &str, on: NaiveDate) -> Option<Decimal> {
+    pub(crate) fn convert(&self, amount: Decimal, from: &str, to: &str, on: NaiveDate) -> Option<Decimal> {
         ferrofolio_quotes::fx::convert(amount, from, to, |c| self.on(c, on))
     }
 }
@@ -396,14 +396,26 @@ fn add(slot: &mut Decimal, amount: Decimal) -> ApiResult<()> {
 /// quote with its first one. A position with transactions counts with the
 /// quantity and cost it had that day, one without with today's.
 async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> ApiResult<Vec<HistoryPoint>> {
+    Ok(position_values(db, account, currency, None).await?.0)
+}
+
+/// Like [`positions_value`], for all positions of the account or only
+/// `only`; also returns their transactions, read from the same snapshot.
+pub(crate) async fn position_values(
+    db: &SqlitePool,
+    account: Uuid,
+    currency: Currency,
+    only: Option<Uuid>,
+) -> ApiResult<(Vec<HistoryPoint>, Vec<ferrofolio_types::portfolio::Transaction>)> {
     // Positions and their ledgers from one snapshot, so a trade committed
     // in between cannot pair old holding fields with a new ledger.
     let mut snapshot = db.begin().await?;
     let positions: Vec<PositionRow> = sqlx::query_as(
         "SELECT id, quantity, instrument_id, price, cost_basis, price_mode, price_as_of, created_at
-         FROM holdings WHERE account_id = ?",
+         FROM holdings WHERE account_id = ? AND (?2 IS NULL OR id = ?2)",
     )
     .bind(account.to_string())
+    .bind(only.map(|o| o.to_string()))
     .fetch_all(&mut *snapshot)
     .await?;
     let rates = Rates::load(db).await?;
@@ -418,6 +430,7 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
         created: Option<NaiveDate>,
     }
     let mut series = Vec::new();
+    let mut transactions = Vec::new();
     for (id, quantity, instrument, manual, cost, mode, as_of, created) in positions {
         let id = Uuid::parse_str(&id).map_err(|e| bad_data("id", e))?;
         // Quantity and cost per day from one read of the ledger, so both
@@ -445,6 +458,7 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
                 cost: None,
             });
         }
+        transactions.extend(ledger.iter().cloned());
         series.push(Series {
             quantity: dec(&quantity)?,
             cost: cost.as_deref().map(dec).transpose()?.unwrap_or_default(),
@@ -520,7 +534,7 @@ async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> 
             cost: None,
         });
     }
-    Ok(out)
+    Ok((out, transactions))
 }
 
 /// Quantity changes of a position by day, oldest first.

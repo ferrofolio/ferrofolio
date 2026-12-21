@@ -117,6 +117,39 @@ market-data crate; the code is our own.
 </details>
 
 <details>
+<summary><b>Bank sync (Enable Banking)</b></summary>
+
+Current and savings accounts can be read from the bank through
+[Enable Banking](https://enablebanking.com) (PSD2 account information): the
+balance and the booked transactions, which become bookings on the account;
+interest credits are recognised as interest.
+
+Each user brings their own Enable Banking application, since in the free,
+restricted production mode an application only reads the accounts its owner
+linked to it. Under *Konten* the card *Bankverbindungen* walks through it:
+create a production application in the Enable Banking control panel,
+register the return address it shows
+(`<FERROFOLIO_PUBLIC_URL>/api/v1/connections/enable-banking/callback`),
+activate the application by linking your accounts, then choose its `.pem`
+file. ferrofolio checks the id and key with Enable Banking before it saves
+them and never shows the key again. The key is stored unencrypted in the
+database, so the database file and its backups now give read access to the
+linked bank accounts: keep them as private as the key itself. Bank sync needs
+`FERROFOLIO_PUBLIC_URL` and is off on a public demo.
+
+Then you pick your bank and log in there. Accounts with an IBAN
+that is already tracked are taken over (bank bookings start the day after
+the last booking kept by hand), the others are created. The backend
+reads every six hours (`FERROFOLIO_ENABLE_BANKING_SYNC`), since banks often
+allow only four reads a day without you; *Jetzt abrufen* reads at once and
+does not count against that limit. After a bank's rate limit a connection
+pauses for six hours. Consents run out after 90 to 180 days, depending on the
+bank: *Erneuern* asks the bank again and keeps the accounts. The backend must
+be able to reach `api.enablebanking.com`.
+
+</details>
+
+<details>
 <summary><b>Login methods</b></summary>
 
 - **Passkeys** are the preferred way in. An account can be created with a
@@ -145,8 +178,8 @@ Images for `linux/amd64` and `linux/arm64` are public on GitHub Container
 Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 `ghcr.io/ferrofolio/ferrofolio-web`. Tags:
 
-- `latest`, `<version>` (e.g. `0.3.0`), `<major>.<minor>` (`0.3`) and
-  `<major>` (`0`) for releases.
+- `latest`, `<version>` (e.g. `0.3.0`) and `<major>.<minor>` (`0.3`) for
+  releases, from 1.0 on also `<major>`.
 - `edge` for the current main branch, and `sha-<commit>` for every commit on
   main. Use the `sha-<commit>` tags to be sure that backend and web come from
   the same commit.
@@ -164,6 +197,10 @@ Releases are prepared by [release-please](https://github.com/googleapis/release-
 it keeps a release pull request open that bumps the version and updates
 `CHANGELOG.md` from the commits merged since the last release. Merging it tags
 the release, publishes the GitHub release and builds the release images.
+CI only checks the release pull request when the repository has a
+fine-grained token with contents and pull-request write access in the
+`RELEASE_PLEASE_TOKEN` secret; without it, check the version bump by hand
+before merging.
 
 Pull requests are squash-merged, so their title has to follow
 [Conventional Commits](https://www.conventionalcommits.org): `feat: …` for a
