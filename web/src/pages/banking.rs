@@ -31,7 +31,11 @@ const COUNTRIES: [(&str, &str); 8] = [
 /// set by the server after the bank's login.
 fn outcome_from_hash() -> Option<Result<Option<Uuid>, String>> {
     let hash = window().location().hash().ok()?;
-    let (_, query) = hash.split_once('?')?;
+    let (route, query) = hash.split_once('?')?;
+    // Read once: a reload must not report the login again.
+    let _ = window()
+        .history()
+        .and_then(|h| h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some(route)));
     let params: Vec<(&str, &str)> = query.split('&').filter_map(|kv| kv.split_once('=')).collect();
     for &(k, v) in &params {
         match k {
@@ -524,10 +528,16 @@ fn ConnectionRow(
             }
         });
     };
+    let confirming = RwSignal::new(false);
     let disconnect = move |_| {
         if busy.get_untracked() {
             return;
         }
+        if !confirming.get_untracked() {
+            confirming.set(true);
+            return;
+        }
+        confirming.set(false);
         busy.set(true);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/connections/{cid}")).await {
@@ -557,7 +567,9 @@ fn ConnectionRow(
                             <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=busy on_click=Callback::new(sync)>"Jetzt abrufen"</Button>
                         })}
                         <Button variant=if renew_needed { ButtonVariant::Default } else { ButtonVariant::Ghost } size=ButtonSize::Sm disabled=busy on_click=Callback::new(renew.clone())>"Erneuern"</Button>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(disconnect)>"Trennen"</Button>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(disconnect)>
+                            {move || if confirming.get() { "Wirklich trennen?" } else { "Trennen" }}
+                        </Button>
                     </div>
                 </Show>
             </div>

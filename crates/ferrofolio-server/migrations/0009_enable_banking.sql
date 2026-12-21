@@ -43,6 +43,9 @@ CREATE TABLE bank_accounts (
     uid            TEXT NOT NULL,                        -- Enable Banking account uid
     account_id     TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
     synced_until   TEXT,                                 -- YYYY-MM-DD, last booking day read
+    -- YYYY-MM-DD: first day of bank bookings for an account kept by hand
+    -- before it was connected.
+    not_before     TEXT,
     UNIQUE (connection_id, uid)
 );
 CREATE INDEX bank_accounts_account ON bank_accounts (account_id);
