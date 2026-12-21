@@ -665,6 +665,8 @@ pub async fn callback(
     };
     match finish(&state, &connection_id, &portfolio_id, &code).await {
         Ok(()) => {
+            let back = with_param(return_to, "bank", "connected");
+            let back = with_param(back, "connection", &connection_id);
             // The user is present: banks don't count this first read.
             let state = state.clone();
             let psu = psu(&headers);
@@ -673,7 +675,7 @@ pub async fn callback(
                     tracing::warn!(connection = %connection_id, error = %e, "first bank sync failed");
                 }
             });
-            Ok(redirect(&with_param(return_to, "bank", "connected")))
+            Ok(redirect(&back))
         }
         Err(e) => {
             tracing::warn!(error = %e, "connecting a bank failed");
