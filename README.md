@@ -183,7 +183,8 @@ Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 `ghcr.io/ferrofolio/ferrofolio-web`. Tags:
 
 - `latest`, `<version>` (e.g. `0.3.0`), `<major>.<minor>` (`0.3`) and
-  `<major>` (`0`) for releases.
+  `<major>` (`0`) for releases The floating tags only ever move forward: rebuilding an
+  older release does not change them.
 - `edge` for the current main branch, and `sha-<commit>` for every commit on
   main. Use the `sha-<commit>` tags to be sure that backend and web come from
   the same commit.
