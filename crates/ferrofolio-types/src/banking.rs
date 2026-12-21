@@ -118,7 +118,7 @@ pub struct EnableBankingSetup {
 }
 
 /// Saves the current user's application after Enable Banking accepts it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct SaveEnableBankingApp {
     pub app_id: String,
@@ -126,4 +126,13 @@ pub struct SaveEnableBankingApp {
     /// to check the application again.
     #[serde(default)]
     pub private_key: Option<String>,
+}
+
+impl std::fmt::Debug for SaveEnableBankingApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SaveEnableBankingApp")
+            .field("app_id", &self.app_id)
+            .field("private_key", &self.private_key.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
 }
