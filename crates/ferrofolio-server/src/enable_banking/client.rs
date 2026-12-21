@@ -36,6 +36,16 @@ pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
     Ok(key)
 }
 
+/// One path segment, percent-encoded.
+fn segment(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
 /// The connection to the Enable Banking API, shared by all users; each
 /// request is signed for one user's application with [`Banking::client`].
 pub struct Banking {
@@ -270,7 +280,7 @@ impl Client {
         let _: Value = self
             .send(
                 Method::DELETE,
-                &format!("/sessions/{session_id}"),
+                &format!("/sessions/{}", segment(session_id)),
                 &[],
                 None,
                 None,
@@ -288,7 +298,7 @@ impl Client {
         let res: Res = self
             .send(
                 Method::GET,
-                &format!("/accounts/{account}/balances"),
+                &format!("/accounts/{}/balances", segment(account)),
                 &[],
                 None,
                 psu,
@@ -311,7 +321,7 @@ impl Client {
         }
         self.send(
             Method::GET,
-            &format!("/accounts/{account}/transactions"),
+            &format!("/accounts/{}/transactions", segment(account)),
             &query,
             None,
             psu,

@@ -155,6 +155,10 @@ async fn transactions(
     }
     match q.get("continuation_key").map(String::as_str) {
         None => Json(json!({"continuation_key": "page2", "transactions": [
+            // Before the account was connected: kept by hand already.
+            {"entry_reference": "g-0", "transaction_amount": {"currency": "EUR", "amount": "70"},
+             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(15),
+             "remittance_information": ["Alt"]},
             {"entry_reference": "g-1", "transaction_amount": {"currency": "EUR", "amount": "3000"},
              "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(10),
              "debtor": {"name": "Arbeitgeber GmbH"}, "remittance_information": ["Gehalt"]},
@@ -163,7 +167,10 @@ async fn transactions(
              "creditor": {"name": "Supermarkt"}}
         ]})),
         Some(_) => Json(json!({"transactions": [
-            // No id: deduplicated by its content.
+            // No id: deduplicated by its content; two equal ones stay two.
+            {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
+             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(2),
+             "creditor": {"name": "Streaming"}},
             {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
              "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(2),
              "creditor": {"name": "Streaming"}},
@@ -300,6 +307,16 @@ async fn connect_a_bank_and_sync() {
         )
         .await;
     let giro = giro["id"].as_str().unwrap().to_owned();
+    let twelve_days_ago = chrono::Utc::now().date_naive() - chrono::Days::new(12);
+    let (status, body, _) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts/{giro}/bookings"),
+            t,
+            Some(json!({"kind": "deposit", "day": twelve_days_ago, "amount": "50", "note": "Bar"})),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
 
     // Each user brings their own Enable Banking application.
     let (status, _, _) = s.call(Method::GET, "/api/v1/banks?country=de", t, None).await;
@@ -519,8 +536,17 @@ async fn connect_a_bank_and_sync() {
         .call(Method::GET, &format!("{base}/accounts/{giro}/bookings"), t, None)
         .await;
     let bookings = bookings.as_array().unwrap();
-    // Three booked; the pending one is left out.
-    assert_eq!(bookings.len(), 3, "{bookings:?}");
+    // The one by hand, four booked by the bank; the pending one and the one
+    // before the hand-kept booking are left out.
+    assert_eq!(bookings.len(), 5, "{bookings:?}");
+    assert!(!bookings.iter().any(|b| b["note"] == "Alt"));
+    assert_eq!(
+        bookings
+            .iter()
+            .filter(|b| b["counterparty"] == "Streaming")
+            .count(),
+        2
+    );
     let salary = bookings.iter().find(|b| b["note"] == "Gehalt").unwrap();
     assert_eq!(salary["kind"], "deposit");
     assert_eq!(salary["counterparty"], "Arbeitgeber GmbH");

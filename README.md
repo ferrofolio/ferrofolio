@@ -135,11 +135,14 @@ register the return address it shows
 (`<FERROFOLIO_PUBLIC_URL>/api/v1/connections/enable-banking/callback`),
 activate the application by linking your accounts, then choose its `.pem`
 file. ferrofolio checks the id and key with Enable Banking before it saves
-them and never shows the key again. Bank sync needs `FERROFOLIO_PUBLIC_URL`
-and is off on a public demo.
+them and never shows the key again. The key is stored unencrypted in the
+database, so the database file and its backups now give read access to the
+linked bank accounts: keep them as private as the key itself. Bank sync needs
+`FERROFOLIO_PUBLIC_URL` and is off on a public demo.
 
 Then you pick your bank and log in there. Accounts with an IBAN
-that is already tracked are taken over, the others are created. The backend
+that is already tracked are taken over (bank bookings start the day after
+the last booking kept by hand), the others are created. The backend
 reads every six hours (`FERROFOLIO_ENABLE_BANKING_SYNC`), since banks often
 allow only four reads a day without you; *Jetzt abrufen* reads at once and
 does not count against that limit. After a bank's rate limit a connection
