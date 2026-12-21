@@ -400,9 +400,8 @@ pub async fn update_account(
         ensure_account(&mut *db, id, account_id).await?;
         drop(db);
         let today = chrono::Utc::now().date_naive();
-        if let Err(e) = crate::bookings::book_account(&state.db, &account_id.to_string(), today).await {
-            tracing::warn!(account = %account_id, error = %e, "booking due interest before a terms change failed");
-        }
+        // Fails rather than replacing the terms a period still needs.
+        crate::bookings::book_account(&state.db, &account_id.to_string(), today).await?;
     }
     let mut tx = state.db.begin().await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
@@ -552,8 +551,9 @@ pub async fn record_balance(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<RecordBalance>,
 ) -> ApiResult<(StatusCode, Json<Balance>)> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
-    let currency = ensure_account(&state.db, id, account_id).await?;
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::EditData).await?;
+    let currency = ensure_account(&mut *tx, id, account_id).await?;
     let as_of = req.as_of.unwrap_or_else(|| chrono::Utc::now().date_naive());
     let amount = req.amount.normalize();
     let balance_id = Uuid::now_v7();
@@ -566,8 +566,10 @@ pub async fn record_balance(
     .bind(account_id.to_string())
     .bind(as_of.format("%Y-%m-%d").to_string())
     .bind(amount.to_string())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    unapply_bookings(&mut tx, account_id, &as_of.format("%Y-%m-%d").to_string()).await?;
+    tx.commit().await?;
     Ok((
         StatusCode::CREATED,
         Json(Balance {
@@ -597,17 +599,30 @@ pub async fn delete_balance(
     user: CurrentUser,
     Path((id, account_id, balance_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
-    ensure_account(&state.db, id, account_id).await?;
-    let done = sqlx::query("DELETE FROM balances WHERE id = ? AND account_id = ?")
-        .bind(balance_id.to_string())
-        .bind(account_id.to_string())
-        .execute(&state.db)
-        .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("balance"));
-    }
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::EditData).await?;
+    ensure_account(&mut *tx, id, account_id).await?;
+    let as_of: Option<String> =
+        sqlx::query_scalar("DELETE FROM balances WHERE id = ? AND account_id = ? RETURNING as_of")
+            .bind(balance_id.to_string())
+            .bind(account_id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+    let as_of = as_of.ok_or(AppError::NotFound("balance"))?;
+    unapply_bookings(&mut tx, account_id, &as_of).await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+/// A balance recorded or deleted by hand on `day` replaces what bookings of
+/// that day added to it: deleting them later must not change it.
+async fn unapply_bookings(db: &mut sqlx::SqliteConnection, account_id: Uuid, day: &str) -> ApiResult<()> {
+    sqlx::query("UPDATE bookings SET balance_applied = 0 WHERE account_id = ? AND day = ?")
+        .bind(account_id.to_string())
+        .bind(day)
+        .execute(&mut *db)
+        .await?;
+    Ok(())
 }
 
 // ------------------------------------------------------------- allocations
