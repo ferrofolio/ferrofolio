@@ -518,7 +518,8 @@ pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) ->
     type Terms = (Option<String>, Option<String>, bool, Option<String>);
     let row: Option<Terms> = sqlx::query_as(
         "SELECT interest_rate, interest_interval, interest_auto, interest_booked_until
-         FROM accounts WHERE id = ? AND archived = 0",
+         FROM accounts WHERE id = ? AND archived = 0
+             AND id NOT IN (SELECT account_id FROM bank_accounts)",
     )
     .bind(id)
     .fetch_optional(&mut *tx)
