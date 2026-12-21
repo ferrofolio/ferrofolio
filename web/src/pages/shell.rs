@@ -312,14 +312,19 @@ pub fn Shell() -> impl IntoView {
             <div class="bg-primary text-primary-foreground px-4 py-1.5 text-center text-xs">{text}</div>
         })}
         <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
-            <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2">
-                <Logo />
-                <PortfolioSwitcher />
-                <nav class="order-last flex w-full gap-1 overflow-x-auto md:order-none md:w-auto">
+            // Wide screens: three columns with equal outer ones, so the
+            // sections sit in the middle of the header whatever is left and
+            // right of them. Narrower: the sections get a row of their own.
+            <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+                <div class="flex min-w-0 items-center gap-x-4">
+                    <Logo />
+                    <PortfolioSwitcher />
+                </div>
+                <nav class="order-last flex w-full gap-1 overflow-x-auto md:justify-center lg:order-none lg:w-auto">
                     {move || Section::ALL.into_iter().map(nav).collect_view()}
                 </nav>
-                <div class="ml-auto flex items-center gap-2">
-                    <span class="text-muted-foreground hidden text-sm sm:inline">{user_name}</span>
+                <div class="ml-auto flex min-w-0 items-center justify-end gap-2">
+                    <span class="text-muted-foreground hidden truncate text-sm sm:inline">{user_name}</span>
                     <ThemeToggle />
                     <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(logout)>
                         "Abmelden"
@@ -370,7 +375,7 @@ fn PortfolioSwitcher() -> impl IntoView {
     view! {
         <Show when=move || { portfolios.list.with(|l| l.len() > 1) }>
             <select
-                class="border-input dark:bg-input/30 h-8 rounded-md border bg-transparent px-2 text-sm"
+                class="border-input dark:bg-input/30 h-8 max-w-48 min-w-0 rounded-md border bg-transparent px-2 text-sm"
                 on:change=move |ev| {
                     if let Ok(id) = Uuid::parse_str(&event_target_value(&ev)) {
                         portfolios.selected.set(Some(id));
@@ -393,7 +398,7 @@ fn PortfolioSwitcher() -> impl IntoView {
             </select>
         </Show>
         <Show when=move || { portfolios.list.with(|l| l.len() == 1) }>
-            <span class="text-sm font-medium">{move || portfolios.current().map(|p| p.name)}</span>
+            <span class="truncate text-sm font-medium">{move || portfolios.current().map(|p| p.name)}</span>
         </Show>
     }
 }
