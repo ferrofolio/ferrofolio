@@ -120,6 +120,8 @@ fn message_text(m: &str) -> String {
         "weder ISIN noch Name".into()
     } else if m.starts_with("cannot tell whether") {
         "Art unklar: Kauf, Verkauf oder Dividende?".into()
+    } else if m == "only a balance" {
+        "nur Kontostand".into()
     } else if m == "no amount" {
         "kein Betrag".into()
     } else if let Some(rest) = m.strip_prefix("on ")
@@ -268,19 +270,36 @@ fn preview(pid: Uuid, aid: Uuid, target: ImportTarget, state: ImportState) {
 pub fn ImportCard(
     pid: Uuid,
     aid: Uuid,
+    /// Account name, for the export's file name.
+    name: String,
     target: ImportTarget,
     currency: Currency,
+    /// Viewers only get the export.
+    can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
     let state = expect_context::<ImportState>();
     let input = NodeRef::<leptos::html::Input>::new();
-    let description = match target {
-        ImportTarget::Transactions => {
-            "Käufe, Verkäufe und Dividenden aus dem Export deiner Bank oder deines Brokers"
+    let description = match (can_edit, target) {
+        (false, _) => "Alle Bewegungen dieses Kontos als CSV-Datei, z. B. für Excel",
+        (true, ImportTarget::Transactions) => {
+            "Käufe, Verkäufe und Dividenden aus dem Export deiner Bank oder deines Brokers einlesen, oder alle Bewegungen exportieren"
         }
-        ImportTarget::Bookings => {
-            "Umsätze aus dem Kontoauszug deiner Bank, mit Saldo, wenn die Datei einen hat"
+        (true, ImportTarget::Bookings) => {
+            "Umsätze aus dem Kontoauszug deiner Bank einlesen, mit Saldo, wenn die Datei einen hat, oder alle Bewegungen exportieren"
         }
+    };
+    let exporting = RwSignal::new(false);
+    let export = move |_| {
+        let file = api::file_name(&name);
+        exporting.set(true);
+        spawn_local(async move {
+            let res = api::download(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/export"), &file).await;
+            let _ = exporting.try_set(false);
+            if let Err(e) = res {
+                let _ = state.error.try_set(Some(e.message));
+            }
+        });
     };
     let on_file = move |_| {
         let Some(el) = input.get() else { return };
@@ -326,12 +345,19 @@ pub fn ImportCard(
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"CSV-Import"</CardTitle>
+                        <CardTitle>{if can_edit { "CSV-Import und -Export" } else { "CSV-Export" }}</CardTitle>
                         <CardDescription>{description}</CardDescription>
                     </div>
-                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=state.pending on_click=Callback::new(choose)>
-                        "Datei wählen"
-                    </Button>
+                    <div class="flex gap-2">
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=exporting on_click=Callback::new(export)>
+                            "Exportieren"
+                        </Button>
+                        <Show when=move || can_edit>
+                            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=state.pending on_click=Callback::new(choose)>
+                                "Datei wählen"
+                            </Button>
+                        </Show>
+                    </div>
                     <input
                         node_ref=input
                         type="file"
@@ -360,7 +386,7 @@ pub fn ImportCard(
                     let file = state.file.get();
                     let r = state.report.get();
                     match (file, r) {
-                        (None, _) => (state.done.get().is_none()).then(|| view! {
+                        (None, _) => (can_edit && state.done.get().is_none()).then(|| view! {
                             <p class="text-muted-foreground text-sm">
                                 "Spalten werden an ihren Überschriften erkannt, deutsch oder englisch. "
                                 "Vor dem Import siehst du, was übernommen wird; schon importierte Zeilen werden erkannt."

@@ -650,11 +650,22 @@ async fn bookings(
             continue;
         };
         item.day = Some(day);
+        // A row with only a balance (e.g. a statement's closing line)
+        // still records it.
+        let balance = r.number(&mapping.balance).ok().flatten();
         let amount = match r.number(&mapping.amount) {
             Ok(Some(a)) if !a.is_zero() => a,
             Ok(_) => {
+                balances.extend(balance.map(|b| (day, b)));
                 item.status = ImportStatus::Skipped;
-                item.message = Some("no amount".into());
+                item.message = Some(
+                    if balance.is_some() {
+                        "only a balance"
+                    } else {
+                        "no amount"
+                    }
+                    .into(),
+                );
                 out.push(item);
                 continue;
             }
@@ -663,9 +674,6 @@ async fn bookings(
                 continue;
             }
         };
-        if let Ok(Some(b)) = r.number(&mapping.balance) {
-            balances.push((day, b));
-        }
         let note = r.get(&mapping.note).map(|n| {
             n.split_whitespace()
                 .collect::<Vec<_>>()
@@ -691,6 +699,8 @@ async fn bookings(
             out.push(error(item, "taxes must be between 0 and the amount"));
             continue;
         }
+        // Only from rows that are read, not from rows in error.
+        balances.extend(balance.map(|b| (day, b)));
         item.kind = Some(to_db(&kind));
         item.label = counterparty.clone().or_else(|| note.clone());
         item.amount = Some(amount);

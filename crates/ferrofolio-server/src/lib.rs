@@ -10,6 +10,7 @@ pub mod db;
 pub mod demo;
 pub mod enable_banking;
 pub mod error;
+pub mod export;
 pub mod history;
 pub mod import;
 pub mod investments;

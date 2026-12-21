@@ -16,6 +16,7 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE`), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
+| CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=de\|en` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
 | Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
 | Admin | `admin/invitations` |
@@ -49,5 +50,14 @@ so after an interruption the same file can be imported again, and a file
 imported twice, or two overlapping exports, add nothing twice. The answer
 lists each row with what became of it (`new`, `duplicate`, `skipped`,
 `error`).
+
+The CSV export writes movements (trades, dividends, bookings, recorded
+balances) in the columns the import reads, so an exported account can be
+imported elsewhere. Booking amounts are signed (credits positive); a day's
+recorded balance stands in the `Saldo` column of its last movement, or on a
+row of its own. `locale=de` (default) suits German Excel (`;`, decimal comma,
+`dd.mm.yyyy`, UTF-8 with BOM), `locale=en` writes `,`, decimal point and ISO
+dates. The portfolio export adds the account columns; `view=positions` lists
+what each account holds today, with balances for accounts without positions.
 Amounts are decimal strings and are summed per currency; there is no currency
 conversion yet.

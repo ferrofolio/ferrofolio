@@ -1202,15 +1202,15 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                 {interest.filter(|_| cash).map(|summary| view! {
                     <InterestCard pid aid summary can_edit reload />
                 })}
-                {(can_edit && (brokerage || cash)).then(|| view! {
-                    <ImportCard
-                        pid
-                        aid
-                        target=if brokerage { ImportTarget::Transactions } else { ImportTarget::Bookings }
-                        currency=a.currency
-                        reload
-                    />
-                })}
+                <ImportCard
+                    pid
+                    aid
+                    name=a.name.clone()
+                    target=if brokerage { ImportTarget::Transactions } else { ImportTarget::Bookings }
+                    currency=a.currency
+                    can_edit
+                    reload
+                />
                 {(!reserves.is_empty()).then(|| view! {
                     <Card>
                         <CardHeader>

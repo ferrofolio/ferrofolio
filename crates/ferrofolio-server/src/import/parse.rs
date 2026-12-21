@@ -119,7 +119,7 @@ pub fn table(text: &str) -> Result<Table, String> {
             format!("line {}: {e}", first_line + line)
         })?;
         let line = first_line + record.position().map_or(0, |p| p.line() as usize);
-        let fields: Vec<String> = record.iter().map(|f| f.trim().to_owned()).collect();
+        let fields: Vec<String> = record.iter().map(|f| unguard(f.trim()).to_owned()).collect();
         if fields.iter().all(String::is_empty) {
             continue;
         }
@@ -134,6 +134,15 @@ pub fn table(text: &str) -> Result<Table, String> {
         rows,
         decimal_comma,
     })
+}
+
+/// Drops the `'` that exports put before text a spreadsheet would run as a
+/// formula.
+fn unguard(field: &str) -> &str {
+    match field.strip_prefix('\'') {
+        Some(rest) if rest.starts_with(['=', '+', '-', '@', '\t', '\r']) => rest,
+        _ => field,
+    }
 }
 
 /// Whether the numbers of the file use a decimal comma, by the fields with
@@ -274,6 +283,7 @@ const COUNTERPARTY: &[&str] = &[
     "counterparty",
     "payee",
     "gegenseite",
+    "gegenpartei",
     "partner",
 ];
 const BALANCE: &[&str] = &["saldo", "kontostand", "balance", "saldo nach buchung"];

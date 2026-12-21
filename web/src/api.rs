@@ -137,6 +137,81 @@ pub async fn delete(path: &str) -> Result<(), Error> {
     send(Method::DELETE, path, None).await.map(|_| ())
 }
 
+/// Fetches a file (e.g. a CSV export) and hands it to the browser as a
+/// download under `filename`. The bytes are kept as they are, so a BOM
+/// for Excel survives.
+pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
+    use wasm_bindgen::JsCast;
+    let url = format!("{}{path}", base().await?);
+    let res = RequestBuilder::new(&url)
+        .method(Method::GET)
+        .credentials(RequestCredentials::Include)
+        .build()
+        .map_err(|e| Error::network(e.to_string()))?
+        .send()
+        .await
+        .map_err(|e| Error::network(format!("Backend nicht erreichbar: {e}")))?;
+    if !res.ok() {
+        let status = res.status();
+        let text = res.text().await.unwrap_or_default();
+        let message = serde_json::from_str::<ApiError>(&text)
+            .map(|e| translate(&e.message))
+            .unwrap_or_else(|_| format!("Backend antwortete mit HTTP {status}"));
+        return Err(Error {
+            status,
+            code: "http".into(),
+            message,
+        });
+    }
+    let bytes = res.binary().await.map_err(|e| Error::network(e.to_string()))?;
+    let fail = |_| Error::network("Download fehlgeschlagen".into());
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice()));
+    let options = web_sys::BlobPropertyBag::new();
+    options.set_type("text/csv;charset=utf-8");
+    let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).map_err(fail)?;
+    let href = web_sys::Url::create_object_url_with_blob(&blob).map_err(fail)?;
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or_else(|| fail(wasm_bindgen::JsValue::NULL))?;
+    let a: web_sys::HtmlAnchorElement = document.create_element("a").map_err(fail)?.unchecked_into();
+    a.set_href(&href);
+    a.set_download(filename);
+    a.click();
+    let _ = web_sys::Url::revoke_object_url(&href);
+    Ok(())
+}
+
+/// `ferrofolio-<name>-<today>.csv`, as the backend names its exports.
+pub fn file_name(name: &str) -> String {
+    let today: String = String::from(js_sys::Date::new_0().to_iso_string())
+        .chars()
+        .take(10)
+        .collect();
+    format!("ferrofolio-{}-{today}.csv", slug(name))
+}
+
+/// `Haushalt & Depot` → `haushalt-depot`, for file names.
+fn slug(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars().flat_map(char::to_lowercase) {
+        match c {
+            'ä' => out.push_str("ae"),
+            'ö' => out.push_str("oe"),
+            'ü' => out.push_str("ue"),
+            'ß' => out.push_str("ss"),
+            c if c.is_ascii_alphanumeric() => out.push(c),
+            _ if !out.ends_with('-') && !out.is_empty() => out.push('-'),
+            _ => {}
+        }
+    }
+    let out = out.trim_end_matches('-');
+    if out.is_empty() {
+        "export".into()
+    } else {
+        out.chars().take(60).collect()
+    }
+}
+
 /// German texts for the backend's most common messages.
 fn translate(message: &str) -> String {
     let known = [
