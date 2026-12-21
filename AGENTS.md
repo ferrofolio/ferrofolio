@@ -2,7 +2,8 @@
 
 ## Language and tone
 
-- Write in English only.
+- Code, comments, commits, pull requests and documentation are in English.
+  Text in the web UI is German.
 - Keep all written text polite and to the point. Be direct about problems and
   disagree when there is reason to.
 
@@ -17,18 +18,20 @@
 
 - Commit messages and PR titles follow Conventional Commits; release-please
   derives versions and the changelog from them.
-- Allowed types: `feat`, `fix`, `chore`, `docs`, `refactor`, `test`, `ci`.
-  Mark breaking changes with `!` or a `BREAKING CHANGE:` footer.
-- PRs are squash-merged, so the PR title becomes the commit on `main`.
+- Types: `feat`, `fix`, `perf`, `revert`, `docs`, `refactor`, `test`, `build`,
+  `ci`, `chore`, `style`, optionally with a scope (`fix(web): …`). Mark
+  breaking changes with `!` or a `BREAKING CHANGE:` footer.
+- PRs are squash-merged with the PR title as the commit on `main`, and a CI
+  check enforces the format of the title.
 
 ## Pull requests
 
-- Open every PR as a draft. CodeRabbit has a review limit and reviews every
-  push to a ready PR.
-- Mark a PR ready for review only after a maintainer approves it.
+- Open every PR as a draft and mark it ready for review only after a
+  maintainer approves it.
 - Never push to `main` or merge a PR.
 
 ## Repository quirks
 
-- README screenshots are generated with `node scripts/screenshots.mjs`; never
-  edit or replace them by hand.
+- README screenshots are generated with `node scripts/screenshots.mjs` from a
+  running demo (setup in the script's header); never edit or replace them by
+  hand.
