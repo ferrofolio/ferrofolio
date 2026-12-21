@@ -84,7 +84,7 @@ macro_rules! account_select {
     };
 }
 
-async fn load_accounts(
+pub(crate) async fn load_accounts(
     db: &sqlx::SqlitePool,
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
@@ -417,6 +417,12 @@ pub async fn update_account(
         .map(|v| clean_optional("institution", Some(v), 100))
         .transpose()?;
     let iban = req.iban.as_deref().map(|v| clean_iban(Some(v))).transpose()?;
+    // Checked before the first write: a transaction dropped after writing
+    // holds the write lock until its rollback, which runs later.
+    let interest = req
+        .interest
+        .map(|i| i.map(check_interest).transpose())
+        .transpose()?;
     // COALESCE keeps fields that were not sent; an empty string clears
     // institution and IBAN.
     sqlx::query(
@@ -438,8 +444,7 @@ pub async fn update_account(
     .bind(account_id.to_string())
     .execute(&mut *tx)
     .await?;
-    if let Some(interest) = req.interest {
-        let interest = interest.map(check_interest).transpose()?;
+    if let Some(interest) = interest {
         let (old_auto, old_until): (bool, Option<String>) =
             sqlx::query_as("SELECT interest_auto, interest_booked_until FROM accounts WHERE id = ?")
                 .bind(account_id.to_string())

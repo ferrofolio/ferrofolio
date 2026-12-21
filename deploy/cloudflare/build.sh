@@ -35,6 +35,7 @@ eval "$(node "$REPO_ROOT/deploy/cloudflare/build-info.mjs")"
 
 echo "Building the web UI"
 (cd "$REPO_ROOT/web" && trunk build --release --locked)
+node "$REPO_ROOT/deploy/cloudflare/preview-title.mjs" "$REPO_ROOT/web/dist/index.html"
 
 echo "Recording the demo snapshot"
 # The dev profile builds much faster than release, and the snapshot only

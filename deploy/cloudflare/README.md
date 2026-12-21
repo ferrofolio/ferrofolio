@@ -40,6 +40,11 @@ last build; "Retry build" on the latest deployment refreshes them.
 footer shows the commit, on other branches the pull request (looked up by
 `WORKERS_CI_BRANCH`), with a "PR 26" badge beside the logo.
 
+Preview builds of other branches name the pull request in the browser tab,
+such as "ferrofolio · PR 26 · Fix the chart", so several open previews can
+be told apart. `preview-title.mjs` looks the pull request up by
+`WORKERS_CI_BRANCH` in GitHub's public API and falls back to the branch name.
+
 The GitHub workflow `.github/workflows/demo.yml` only checks that the demo
 still builds; it does not deploy.
 
