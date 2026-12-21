@@ -26,6 +26,8 @@ struct Mock {
     psu: Vec<Option<String>>,
     deleted: Vec<String>,
     rate_limited: bool,
+    /// Holds a login start back, so a test can change things meanwhile.
+    slow_auth: bool,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -54,7 +56,7 @@ fn kid(headers: &HeaderMap) -> Option<String> {
 }
 
 async fn application(headers: HeaderMap) -> impl IntoResponse {
-    if kid(&headers).as_deref() != Some("app-1") {
+    if !matches!(kid(&headers).as_deref(), Some("app-1" | "app-2")) {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({"error": "UNAUTHORIZED", "message": "bad jwt"})),
@@ -90,7 +92,14 @@ async fn auth(State(m): State<Shared>, Json(body): Json<Value>) -> impl IntoResp
             .unwrap()
             .ends_with("/api/v1/connections/enable-banking/callback")
     );
-    m.lock().unwrap().state = Some(body["state"].as_str().unwrap().to_owned());
+    let slow = {
+        let mut m = m.lock().unwrap();
+        m.state = Some(body["state"].as_str().unwrap().to_owned());
+        m.slow_auth
+    };
+    if slow {
+        tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    }
     Json(json!({"url": "https://bank.example/login", "authorization_id": "a1"}))
 }
 
@@ -188,6 +197,7 @@ struct Server {
     dir: std::path::PathBuf,
     /// The private key of the user's Enable Banking application.
     pem: String,
+    db: sqlx::SqlitePool,
 }
 
 impl Drop for Server {
@@ -214,9 +224,10 @@ impl Server {
         let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
         Server {
-            app: app::router(config, pool).unwrap(),
+            app: app::router(config, pool.clone()).unwrap(),
             dir,
             pem,
+            db: pool,
         }
     }
 
@@ -304,7 +315,7 @@ async fn connect_a_bank_and_sync() {
             Method::PUT,
             "/api/v1/enable-banking/app",
             t,
-            Some(save("app-2", Some(&s.pem))),
+            Some(save("app-x", Some(&s.pem))),
         )
         .await;
     assert_eq!(status, 422, "Enable Banking refuses another id: {body}");
@@ -351,6 +362,31 @@ async fn connect_a_bank_and_sync() {
         )
         .await;
     assert_eq!(status, 200);
+
+    // The application changes while a login starts: the login is refused,
+    // since it was started with the old one.
+    m.lock().unwrap().slow_auth = true;
+    let connections = format!("{base}/connections");
+    let start = s.call(
+        Method::POST,
+        &connections,
+        t,
+        Some(json!({"bank_name": "Testbank", "country": "DE"})),
+    );
+    let swap = async {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        sqlx::query("UPDATE enable_banking_apps SET app_id = 'app-2'")
+            .execute(&s.db)
+            .await
+            .unwrap();
+    };
+    let ((status, body, _), ()) = tokio::join!(start, swap);
+    assert_eq!(status, 409, "{body}");
+    m.lock().unwrap().slow_auth = false;
+    sqlx::query("UPDATE enable_banking_apps SET app_id = 'app-1'")
+        .execute(&s.db)
+        .await
+        .unwrap();
 
     let (status, banks, _) = s.call(Method::GET, "/api/v1/banks?country=de", t, None).await;
     assert_eq!(status, 200, "{banks}");
