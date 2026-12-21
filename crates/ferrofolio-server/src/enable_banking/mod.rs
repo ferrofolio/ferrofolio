@@ -79,6 +79,11 @@ fn banking(state: &AppState) -> ApiResult<&Banking> {
 
 /// A client for the Enable Banking application of a user.
 async fn client_of(state: &AppState, user_id: &str) -> ApiResult<Client> {
+    Ok(app_client(state, user_id).await?.0)
+}
+
+/// A user's application id and a client for it.
+async fn app_client(state: &AppState, user_id: &str) -> ApiResult<(Client, String)> {
     let banking = banking(state)?;
     let row: Option<(String, String)> =
         sqlx::query_as("SELECT app_id, private_key FROM enable_banking_apps WHERE user_id = ?")
@@ -87,9 +92,10 @@ async fn client_of(state: &AppState, user_id: &str) -> ApiResult<Client> {
             .await?;
     let (app_id, key) =
         row.ok_or_else(|| AppError::Conflict("set up your Enable Banking application first".into()))?;
-    banking
+    let client = banking
         .client(&app_id, &key)
-        .map_err(|e| AppError::Internal(e.context("the saved Enable Banking key")))
+        .map_err(|e| AppError::Internal(e.context("the saved Enable Banking key")))?;
+    Ok((client, app_id))
 }
 
 /// The client of the user who made a connection.
@@ -440,14 +446,18 @@ pub async fn save_app(
         other => upstream(other),
     })?;
     let checked_at = now();
-    sqlx::query(
+    let saved = sqlx::query(
         "INSERT INTO enable_banking_apps
              (user_id, app_id, private_key, name, environment, redirect_urls, active, checked_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT (user_id) DO UPDATE SET
              app_id = excluded.app_id, private_key = excluded.private_key, name = excluded.name,
              environment = excluded.environment, redirect_urls = excluded.redirect_urls,
-             active = excluded.active, checked_at = excluded.checked_at",
+             active = excluded.active, checked_at = excluded.checked_at
+         -- Checked again in the same statement: a connection started since
+         -- the check above keeps its application.
+         WHERE enable_banking_apps.app_id = excluded.app_id
+            OR NOT EXISTS (SELECT 1 FROM bank_connections WHERE created_by = excluded.user_id)",
     )
     .bind(&user_id)
     .bind(&app_id)
@@ -459,6 +469,12 @@ pub async fn save_app(
     .bind(checked_at)
     .execute(&state.db)
     .await?;
+    if saved.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "banks are connected with the current application; disconnect them or remove the application first"
+                .into(),
+        ));
+    }
     let row = (
         app_id,
         app.name,
@@ -525,7 +541,7 @@ pub async fn start_connection(
     JsonBody(req): JsonBody<StartConnection>,
 ) -> ApiResult<(StatusCode, Json<StartedConnection>)> {
     authorize(&state.db, id, &user, Action::EditData).await?;
-    let eb = client_of(&state, &user.id.to_string()).await?;
+    let (eb, app_id) = app_client(&state, &user.id.to_string()).await?;
     let country = country_code(Some(&req.country))?;
     let return_to = crate::auth::oidc::return_url(&state, req.return_to.as_deref())?;
     let redirect = callback_url(&state)?;
@@ -560,11 +576,13 @@ pub async fn start_connection(
         .execute(&state.db)
         .await?;
     let connection_id = Uuid::now_v7();
-    sqlx::query(
+    let created = sqlx::query(
         "INSERT INTO bank_connections
              (id, portfolio_id, bank_name, bank_country, status, state_hash, return_to, psu_headers,
               created_by, created_at)
-         VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?)",
+         SELECT ?, ?, ?, ?, 'pending', ?, ?, ?, ?, ?
+         -- Only while the application that started the login is saved.
+         WHERE EXISTS (SELECT 1 FROM enable_banking_apps WHERE user_id = ? AND app_id = ?)",
     )
     .bind(connection_id.to_string())
     .bind(id.to_string())
@@ -581,8 +599,15 @@ pub async fn start_connection(
     )
     .bind(user.id.to_string())
     .bind(now())
+    .bind(user.id.to_string())
+    .bind(&app_id)
     .execute(&state.db)
     .await?;
+    if created.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "the Enable Banking application changed meanwhile; connect the bank again".into(),
+        ));
+    }
     Ok((
         StatusCode::CREATED,
         Json(StartedConnection { connection_id, url }),
