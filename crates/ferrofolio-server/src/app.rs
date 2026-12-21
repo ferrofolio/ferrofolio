@@ -21,12 +21,21 @@ pub struct AppState {
     pub db: SqlitePool,
     pub auth: Arc<AuthState>,
     pub market: Arc<Market>,
+    /// Enable Banking; needs the public URL, since banks redirect back to
+    /// it. Off on a public demo, where visitors share one login.
+    pub banking: Option<Arc<crate::enable_banking::client::Banking>>,
 }
 
 pub fn state(config: Config, db: SqlitePool) -> anyhow::Result<AppState> {
     Ok(AppState {
         auth: Arc::new(AuthState::new(&config)?),
         market: Arc::new(Market::new(&config.quotes)?),
+        banking: match (&config.public_url, config.demo) {
+            (Some(_), false) => Some(Arc::new(crate::enable_banking::client::Banking::new(
+                &config.enable_banking,
+            )?)),
+            _ => None,
+        },
         config: Arc::new(config),
         db,
     })

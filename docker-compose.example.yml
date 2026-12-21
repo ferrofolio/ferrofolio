@@ -60,6 +60,11 @@ services:
       # Foreign-currency prices are converted with ECB reference rates: ecb | off
       FERROFOLIO_FX_RATES: ecb
 
+      # Bank sync through Enable Banking needs FERROFOLIO_PUBLIC_URL; each
+      # user sets up their own Enable Banking application in the web UI.
+      # Background reads (min. 1h, or off). Banks often allow four a day.
+      # FERROFOLIO_ENABLE_BANKING_SYNC: 6h
+
       # Admin area in the web UI (only with the web service)
       FERROFOLIO_ADMIN_DASHBOARD: "false"
 
