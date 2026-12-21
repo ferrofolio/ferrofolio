@@ -419,12 +419,31 @@ fn enable_banking_config(env: &Env) -> Result<EnableBankingConfig, ConfigError> 
             Some(d)
         }
     };
+    let api_url = env
+        .string("ENABLE_BANKING_URL")?
+        .unwrap_or_else(|| "https://api.enablebanking.com".into())
+        .trim_end_matches('/')
+        .to_owned();
+    // Requests carry the application's JWT and bank data: plain HTTP only
+    // to a local mock.
+    let secure = url::Url::parse(&api_url).is_ok_and(|u| match u.scheme() {
+        "https" => true,
+        "http" => match u.host() {
+            Some(url::Host::Domain(d)) => d == "localhost",
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            None => false,
+        },
+        _ => false,
+    });
+    if !secure {
+        return Err(invalid(
+            "ENABLE_BANKING_URL",
+            "must be an https URL (http only for localhost)",
+        ));
+    }
     Ok(EnableBankingConfig {
-        api_url: env
-            .string("ENABLE_BANKING_URL")?
-            .unwrap_or_else(|| "https://api.enablebanking.com".into())
-            .trim_end_matches('/')
-            .to_owned(),
+        api_url,
         sync_interval,
     })
 }

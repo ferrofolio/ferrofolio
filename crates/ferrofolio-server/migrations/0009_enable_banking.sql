@@ -29,6 +29,8 @@ CREATE TABLE bank_connections (
     -- No background reads before this (after the bank's rate limit).
     paused_until  INTEGER,
     last_error    TEXT,
+    -- JSON list of the Psu-* headers the bank wants when the user is present.
+    psu_headers   TEXT,
     -- The user whose Enable Banking application holds the session.
     created_by    TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
     created_at    INTEGER NOT NULL
