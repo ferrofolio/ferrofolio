@@ -1816,6 +1816,48 @@ async fn csv_import_of_broker_and_bank_exports() {
     );
     assert!(pos.contains("Giro;Girokonto;Kontostand;"), "{pos}");
     assert_eq!(s.get(&format!("{base}/export?view=nope"), &t).await.status, 400);
+
+    // German round trip: interest taxes, notes full of separators and a
+    // note a spreadsheet would run as a formula all come back unchanged.
+    let savings = account("Tagesgeld", "savings").await;
+    for body in [
+        json!({"kind": "deposit", "amount": "1000", "day": "2026-01-02",
+               "note": "=HYPERLINK(\"https://example.com\")"}),
+        json!({"kind": "interest", "amount": "10", "taxes": "2.64", "day": "2026-03-31",
+               "note": "Zinsen Q1; Abrechnung, 1, 2, 3, 4"}),
+    ] {
+        let res = s
+            .post(&format!("{base}/accounts/{savings}/bookings"), Some(&t), body)
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    let csv = s
+        .get(&format!("{base}/accounts/{savings}/export"), &t)
+        .await
+        .body
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(csv.contains(";\"'=HYPERLINK("), "{csv}");
+    let copy = account("Tagesgeld (Kopie)", "savings").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "bookings", "content": b64(csv.as_bytes())}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 2, "{}", res.body);
+    let list = s.get(&format!("{base}/accounts/{copy}/bookings"), &t).await.body;
+    let list = list.as_array().unwrap();
+    let interest = list.iter().find(|b| b["kind"] == "interest").expect("interest");
+    assert_eq!(interest["taxes"]["amount"], "2.64", "{interest}");
+    assert_eq!(interest["note"], "Zinsen Q1; Abrechnung, 1, 2, 3, 4");
+    assert!(
+        list.iter()
+            .any(|b| b["note"] == "=HYPERLINK(\"https://example.com\")"),
+        "{list:?}"
+    );
 }
 
 #[tokio::test]

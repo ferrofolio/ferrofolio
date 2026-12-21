@@ -158,11 +158,24 @@ impl Format {
         let fail = |e: csv::Error| AppError::Internal(anyhow::anyhow!("csv: {e}"));
         w.write_record(used.iter().map(|&i| headers[i])).map_err(fail)?;
         for r in &rows {
-            w.write_record(used.iter().map(|&i| r[i].as_str()))
+            w.write_record(used.iter().map(|&i| guard(&r[i]).into_owned()))
                 .map_err(fail)?;
         }
         w.into_inner()
             .map_err(|e| AppError::Internal(anyhow::anyhow!("csv: {e}")))
+    }
+}
+
+/// Text that a spreadsheet would run as a formula (`=…`, `+…`, `@…`, from
+/// bank statements or names) gets a leading `'`; the import drops it again.
+/// Signed numbers stay as they are.
+fn guard(cell: &str) -> std::borrow::Cow<'_, str> {
+    let number =
+        |rest: &str| !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ',');
+    match cell.chars().next() {
+        Some('-' | '+') if number(&cell[1..]) => cell.into(),
+        Some('=' | '+' | '-' | '@' | '\t' | '\r') => format!("'{cell}").into(),
+        _ => cell.into(),
     }
 }
 
@@ -632,6 +645,17 @@ async fn positions(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn formulas_are_defused_but_numbers_are_not() {
+        assert_eq!(guard("=HYPERLINK(\"x\")"), "'=HYPERLINK(\"x\")");
+        assert_eq!(guard("@SUM(A1)"), "'@SUM(A1)");
+        assert_eq!(guard("+49 30 123"), "'+49 30 123");
+        assert_eq!(guard("-cmd"), "'-cmd");
+        assert_eq!(guard("-12,50"), "-12,50");
+        assert_eq!(guard("Miete"), "Miete");
+        assert_eq!(guard(""), "");
+    }
 
     #[test]
     fn slugs() {

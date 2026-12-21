@@ -624,12 +624,10 @@ async fn bookings(
         // A row with only a balance (e.g. a statement's closing line)
         // still records it.
         let balance = r.number(&mapping.balance).ok().flatten();
-        if let Some(b) = balance {
-            balances.push((day, b));
-        }
         let amount = match r.number(&mapping.amount) {
             Ok(Some(a)) if !a.is_zero() => a,
             Ok(_) => {
+                balances.extend(balance.map(|b| (day, b)));
                 item.status = ImportStatus::Skipped;
                 item.message = Some(
                     if balance.is_some() {
@@ -668,6 +666,8 @@ async fn bookings(
         };
         // Only interest carries taxes, as with bookings entered by hand.
         let taxes = taxes.filter(|t| kind == BookingKind::Interest && *t <= amount.abs());
+        // Only from rows that are read, not from rows in error.
+        balances.extend(balance.map(|b| (day, b)));
         item.kind = Some(to_db(&kind));
         item.label = counterparty.clone().or_else(|| note.clone());
         item.amount = Some(amount);

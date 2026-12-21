@@ -157,7 +157,7 @@ fn ExportCard(portfolio: Portfolio) -> impl IntoView {
             <CardHeader>
                 <CardTitle>{format!("Export: {}", portfolio.name)}</CardTitle>
                 <CardDescription>
-                    "Alle Konten und Depots als CSV-Datei. Die Bewegungen lassen sich mit dem CSV-Import eines Kontos wieder einlesen."
+                    "Alle Konten und Depots als CSV-Datei, zum Auswerten oder Sichern. Zum Wiedereinlesen den Export des einzelnen Kontos nehmen (auf der Kontoseite), sonst landen die Bewegungen aller Konten in einem."
                 </CardDescription>
             </CardHeader>
             <CardContent class="grid gap-4">
