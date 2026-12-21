@@ -30,7 +30,10 @@ pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
     let key = RsaPrivateKey::from_pkcs8_pem(pem.trim())
         .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem.trim()))
         .map_err(|_| anyhow::anyhow!("not an RSA private key in PEM format"))?;
-    Ok(SigningKey::<Sha256>::new(key))
+    let key = SigningKey::<Sha256>::new(key);
+    key.try_sign(b"ferrofolio")
+        .map_err(|_| anyhow::anyhow!("this key cannot sign with RS256"))?;
+    Ok(key)
 }
 
 /// The connection to the Enable Banking API, shared by all users; each
@@ -70,6 +73,8 @@ pub enum EbError {
     /// The bank allows no more reads for now (`ASPSP_RATE_LIMIT_EXCEEDED`).
     #[error("the bank's rate limit is reached; try again later")]
     RateLimited,
+    #[error("cannot sign the request: {0}")]
+    Signing(String),
     /// The consent is no longer valid; the user has to authorize again.
     #[error("the bank connection has expired or was revoked")]
     Expired,
@@ -80,11 +85,33 @@ pub enum EbError {
 }
 
 /// Who is at the keyboard, for reads the user started themselves: banks
-/// do not count those against the background limit.
+/// do not count those against the background limit. Header names are the
+/// `Psu-…` ones Enable Banking takes, in lower case.
 #[derive(Debug, Clone, Default)]
 pub struct Psu {
-    pub ip: Option<String>,
-    pub user_agent: Option<String>,
+    pub headers: Vec<(&'static str, String)>,
+}
+
+impl Psu {
+    fn get(&self, name: &str) -> Option<&(&'static str, String)> {
+        self.headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))
+    }
+
+    /// The headers for a bank that needs `required` (unknown: IP and user
+    /// agent). A bank takes all of them or none, so a set with one missing
+    /// is not sent at all and the read counts as a background one.
+    pub fn for_bank(&self, required: Option<&[String]>) -> Option<Psu> {
+        let default = ["psu-ip-address".to_owned(), "psu-user-agent".to_owned()];
+        let required = match required {
+            Some(r) if !r.is_empty() => r,
+            _ => &default[..],
+        };
+        let headers = required
+            .iter()
+            .map(|name| self.get(name).cloned())
+            .collect::<Option<Vec<_>>>()?;
+        Some(Psu { headers })
+    }
 }
 
 pub struct Client {
@@ -96,7 +123,7 @@ pub struct Client {
 
 impl Client {
     /// A fresh JWT for one request.
-    fn jwt(&self) -> String {
+    fn jwt(&self) -> Result<String, EbError> {
         let now = chrono::Utc::now().timestamp();
         let header = json!({ "typ": "JWT", "alg": "RS256", "kid": self.app_id });
         let claims = json!({
@@ -110,8 +137,14 @@ impl Client {
             URL_SAFE_NO_PAD.encode(header.to_string()),
             URL_SAFE_NO_PAD.encode(claims.to_string())
         );
-        let signature = self.key.sign(input.as_bytes());
-        format!("{input}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+        let signature = self
+            .key
+            .try_sign(input.as_bytes())
+            .map_err(|e| EbError::Signing(e.to_string()))?;
+        Ok(format!(
+            "{input}.{}",
+            URL_SAFE_NO_PAD.encode(signature.to_bytes())
+        ))
     }
 
     async fn send<T: DeserializeOwned>(
@@ -125,15 +158,10 @@ impl Client {
         let mut req = self
             .http
             .request(method, format!("{}{path}", self.base))
-            .bearer_auth(self.jwt())
+            .bearer_auth(self.jwt()?)
             .query(query);
-        if let Some(psu) = psu {
-            if let Some(ip) = &psu.ip {
-                req = req.header("Psu-Ip-Address", ip);
-            }
-            if let Some(ua) = &psu.user_agent {
-                req = req.header("Psu-User-Agent", ua);
-            }
+        for (name, value) in psu.map(|p| p.headers.as_slice()).unwrap_or_default() {
+            req = req.header(*name, value);
         }
         if let Some(body) = body {
             req = req.json(&body);
@@ -164,7 +192,6 @@ impl Client {
             || code.contains("CLOSED")
             || code.contains("REVOKED")
             || code == "SESSION_DOES_NOT_EXIST"
-            || code == "ACCESS_DENIED"
         {
             return Err(EbError::Expired);
         }
@@ -209,7 +236,7 @@ impl Client {
         valid_until: chrono::DateTime<chrono::Utc>,
         state: &str,
         redirect_url: &str,
-        psu: &Psu,
+        psu: Option<&Psu>,
     ) -> Result<String, EbError> {
         #[derive(Deserialize)]
         struct Res {
@@ -222,9 +249,7 @@ impl Client {
             "redirect_url": redirect_url,
             "psu_type": "personal",
         });
-        let res: Res = self
-            .send(Method::POST, "/auth", &[], Some(body), Some(psu))
-            .await?;
+        let res: Res = self.send(Method::POST, "/auth", &[], Some(body), psu).await?;
         Ok(res.url)
     }
 
@@ -317,6 +342,9 @@ pub struct Aspsp {
     /// Longest consent the bank grants, in seconds.
     #[serde(default)]
     pub maximum_consent_validity: Option<i64>,
+    /// `Psu-…` headers the bank wants on reads the user is present for.
+    #[serde(default)]
+    pub required_psu_headers: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -335,7 +363,10 @@ pub struct Access {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct EbAccount {
-    pub uid: String,
+    /// Missing for accounts the bank does not make available (closed,
+    /// blocked).
+    #[serde(default)]
+    pub uid: Option<String>,
     #[serde(default)]
     pub account_id: Option<AccountId>,
     #[serde(default)]
@@ -439,7 +470,7 @@ mod tests {
             sync_interval: None,
         };
         let client = Banking::new(&config).unwrap().client("app-123", &pem).unwrap();
-        let jwt = client.jwt();
+        let jwt = client.jwt().unwrap();
         let parts: Vec<&str> = jwt.split('.').collect();
         assert_eq!(parts.len(), 3);
         let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
@@ -459,6 +490,28 @@ mod tests {
         verifying
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
+    }
+
+    #[test]
+    fn psu_headers_go_out_complete_or_not_at_all() {
+        let psu = Psu {
+            headers: vec![
+                ("psu-ip-address", "203.0.113.7".into()),
+                ("psu-user-agent", "Firefox".into()),
+            ],
+        };
+        assert_eq!(psu.for_bank(None).unwrap().headers.len(), 2);
+        let accept = ["Psu-User-Agent".to_owned()];
+        assert_eq!(
+            psu.for_bank(Some(&accept)).unwrap().headers,
+            vec![("psu-user-agent", "Firefox".to_owned())]
+        );
+        let referer = ["Psu-Ip-Address".to_owned(), "Psu-Referer".to_owned()];
+        assert!(psu.for_bank(Some(&referer)).is_none());
+        let without_ip = Psu {
+            headers: vec![("psu-user-agent", "Firefox".into())],
+        };
+        assert!(without_ip.for_bank(None).is_none());
     }
 
     #[test]

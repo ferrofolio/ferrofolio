@@ -50,6 +50,18 @@ fn outcome_from_hash() -> Option<Result<(), String>> {
     None
 }
 
+async fn sleep(ms: i32) {
+    let promise = js_sys::Promise::new(&mut |resolve, _| {
+        let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
+    });
+    let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+}
+
+/// A connection that was just made, before its first sync settled.
+fn first_sync_running(c: &BankConnection) -> bool {
+    c.status == ConnectionStatus::Active && c.last_sync_at.is_none() && c.last_error.is_none()
+}
+
 /// Where the bank's login sends the browser back: this page.
 fn return_to() -> Option<String> {
     let l = window().location();
@@ -93,9 +105,42 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
     let message = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<String>);
     match outcome_from_hash() {
-        Some(Ok(())) => message.set(Some(
-            "Bank verbunden. Kontostände und Umsätze werden gerade abgerufen.".into(),
-        )),
+        Some(Ok(())) => {
+            message.set(Some(
+                "Bank verbunden. Kontostände und Umsätze werden gerade abgerufen.".into(),
+            ));
+            // The first sync runs after the redirect; show its outcome.
+            spawn_local(async move {
+                for _ in 0..20 {
+                    sleep(3000).await;
+                    let Ok(list) =
+                        api::get::<Vec<BankConnection>>(&format!("/api/v1/portfolios/{pid}/connections"))
+                            .await
+                    else {
+                        continue;
+                    };
+                    if list.iter().any(first_sync_running) {
+                        continue;
+                    }
+                    let failed = list
+                        .iter()
+                        .filter(|c| c.last_sync_at.is_none())
+                        .find_map(|c| c.last_error.clone());
+                    match failed {
+                        Some(e) => {
+                            let _ = message.try_set(None);
+                            let _ = error.try_set(Some(format!("Der erste Abruf ist fehlgeschlagen: {e}")));
+                        }
+                        None => {
+                            let _ = message.try_set(Some("Bank verbunden und abgerufen.".into()));
+                        }
+                    }
+                    break;
+                }
+                let _ = version.try_update(|v| *v += 1);
+                reload_accounts.run(());
+            });
+        }
         Some(Err(e)) => error.set(Some(e)),
         None => {}
     }
@@ -514,6 +559,11 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
         let c = country.get();
         async move { api::get::<Vec<Bank>>(&format!("/api/v1/banks?country={c}")).await }
     });
+    Effect::watch(
+        move || country.get(),
+        move |_, _, _| chosen.set(String::new()),
+        false,
+    );
     let countries: Vec<(String, String)> = COUNTRIES
         .iter()
         .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))

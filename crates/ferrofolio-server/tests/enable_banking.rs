@@ -230,7 +230,8 @@ impl Server {
         let mut req = Request::builder()
             .method(method)
             .uri(uri)
-            .header(header::USER_AGENT, "TestBrowser/1.0");
+            .header(header::USER_AGENT, "TestBrowser/1.0")
+            .header("x-forwarded-for", "203.0.113.7");
         if let Some(t) = token {
             req = req.header(header::AUTHORIZATION, format!("Bearer {t}"));
         }
@@ -496,6 +497,17 @@ async fn connect_a_bank_and_sync() {
     assert!(list[0]["paused_until"].is_string());
     assert!(list[0]["last_error"].as_str().unwrap().contains("rate limit"));
 
+    // Another application cannot take over connections made with this one.
+    let (status, body, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(json!({"app_id": "app-2", "private_key": s.pem})),
+        )
+        .await;
+    assert_eq!(status, 409, "{body}");
+
     // Disconnecting ends the session at the bank and keeps the accounts.
     let (status, _, _) = s
         .call(Method::DELETE, &format!("{base}/connections/{cid}"), t, None)
@@ -515,7 +527,7 @@ async fn connect_a_bank_and_sync() {
 }
 
 #[test]
-fn sync_interval_is_configurable() {
+fn enable_banking_settings_are_checked() {
     let config = |pairs: &[(&str, &str)]| {
         let map: HashMap<String, String> = pairs
             .iter()
@@ -536,4 +548,6 @@ fn sync_interval_is_configurable() {
             .is_none()
     );
     assert!(config(&[("ENABLE_BANKING_SYNC", "30m")]).is_err());
+    assert!(config(&[("ENABLE_BANKING_URL", "http://eb.example")]).is_err());
+    assert!(config(&[("ENABLE_BANKING_URL", "http://127.0.0.1:9000")]).is_ok());
 }
