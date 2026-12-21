@@ -73,6 +73,9 @@ impl From<sqlx::Error> for AppError {
 
 impl From<JsonRejection> for AppError {
     fn from(e: JsonRejection) -> Self {
+        if e.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            return Self::Invalid("the request is too large".into());
+        }
         Self::Invalid(e.body_text())
     }
 }

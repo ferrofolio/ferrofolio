@@ -37,6 +37,9 @@
   Börse Frankfurt/Xetra and Yahoo Finance, value history, gains and savings plans.
 - **Accounts and reserves.** Keep balances by hand and group cash by purpose:
   instant-access, fixed-term, cash flow on the current account, emergency fund.
+- **CSV import.** Broker exports (buys, sells, dividends) and bank statements,
+  with a preview, column detection in German and English, and no duplicates
+  when a file is imported twice.
 - **Multi-user.** Many users, many portfolios, each with one owner who can
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
 - **Demo mode.** A public demo with sample data that resets itself.
