@@ -294,13 +294,17 @@ fn read_trade(
     ids: &mut Ids,
 ) -> Result<Option<Trade>, String> {
     let r = Row { table, fields };
+    let given_kind = r.get(&m.kind).map(transaction_kind);
+    if let Some(Some(None)) = given_kind {
+        return Ok(None);
+    }
     let day = r
         .get(&m.date)
         .and_then(parse::date)
         .ok_or_else(|| format!("no valid date in {:?}", r.get(&m.date).unwrap_or_default()))?;
     let quantity = r.number(&m.quantity)?;
     let amount = r.number(&m.amount)?;
-    let kind = match r.get(&m.kind).map(transaction_kind) {
+    let kind = match given_kind {
         Some(Some(Some(k))) => k,
         Some(Some(None)) => return Ok(None),
         // Without a kind: the sign says it.
@@ -336,7 +340,9 @@ fn read_trade(
         isin,
         name,
     };
+    // The whole note (often an order number) tells equal trades apart.
     let base = hash(&[
+        r.get(&m.note).unwrap_or_default(),
         &t.day.to_string(),
         &to_db(&t.kind),
         t.isin.as_deref().unwrap_or_default(),
@@ -358,7 +364,10 @@ fn read_trade(
 fn oversold(held: &mut Decimal, t: &Trade) -> Option<String> {
     let q = t.quantity.unwrap_or_default();
     match t.kind {
-        TransactionKind::Buy => *held += q,
+        TransactionKind::Buy => match held.checked_add(q) {
+            Some(sum) => *held = sum,
+            None => return Some("too many units".into()),
+        },
         TransactionKind::Sell if q > *held => {
             return Some(format!(
                 "on {} only {} units were held, not {}",
@@ -401,7 +410,16 @@ async fn transactions(
             Err(e) => out.push(error(row(*line), e)),
         }
     }
-    // Oldest first, so sales come after the buys they sell.
+    // Oldest first, so sales come after the buys they sell. Files that list
+    // the newest first are turned round, so trades of one day keep their
+    // order in time.
+    if trades
+        .first()
+        .zip(trades.last())
+        .is_some_and(|(a, b)| a.day > b.day)
+    {
+        trades.reverse();
+    }
     trades.sort_by_key(|t| t.day);
 
     // Positions of the account by ISIN and by name (with their ISIN).
@@ -438,7 +456,7 @@ async fn transactions(
     }
     let mut new_positions = Vec::new();
     let mut kept_by_hand = Vec::new();
-    let mut created: Vec<Uuid> = Vec::new();
+    let mut created: Vec<(Uuid, String)> = Vec::new();
     let mut instruments: Vec<Uuid> = Vec::new();
     for t in trades {
         let mut r = row(t.line);
@@ -446,7 +464,9 @@ async fn transactions(
         r.kind = Some(to_db(&t.kind));
         r.label = t.name.clone().or_else(|| t.isin.clone());
         r.quantity = t.quantity;
-        r.amount = t.amount.or_else(|| Some((t.quantity? * t.price?).round_dp(2)));
+        r.amount = t
+            .amount
+            .or_else(|| Some(t.quantity?.checked_mul(t.price?)?.round_dp(2)));
         // By name only where the ISINs don't differ: share classes (Acc,
         // Dist) often have the same name.
         let known = t.isin.as_ref().and_then(|i| by_isin.get(i)).copied().or_else(|| {
@@ -464,9 +484,10 @@ async fn transactions(
                     out.push(error(r, format!("{name} is not in this account")));
                     continue;
                 }
-                new_positions.push(name.clone());
                 let created = if dry_run {
-                    None
+                    // A stand-in id, so rows naming the position by ISIN or
+                    // by name count its units together.
+                    Some(Uuid::now_v7())
                 } else {
                     let req = CreateHolding {
                         name: name.clone(),
@@ -475,13 +496,14 @@ async fn transactions(
                         asset_class: guess_class(&name),
                         quantity: Decimal::ZERO,
                         cost_basis: None,
-                        price: None,
-                        price_as_of: None,
+                        // Until quotes arrive, the trade's price.
+                        price: t.price,
+                        price_as_of: t.price.map(|_| t.day),
                         price_mode: Some(PriceMode::Auto),
                     };
                     match crate::investments::insert_holding(state, account, req).await {
                         Ok((h, instrument)) => {
-                            created.push(h);
+                            created.push((h, name.clone()));
                             instruments.extend(instrument);
                             Some(h)
                         }
@@ -491,6 +513,7 @@ async fn transactions(
                         }
                     }
                 };
+                new_positions.push(name.clone());
                 if let Some(i) = &t.isin {
                     by_isin.insert(i.clone(), created);
                 }
@@ -539,7 +562,7 @@ async fn transactions(
             continue;
         }
         // With quantity and price, the amount may include fees: leave it out.
-        let amount = if t.quantity.is_some() && t.price.is_some() {
+        let amount = if t.kind != TransactionKind::Dividend && t.quantity.is_some() && t.price.is_some() {
             None
         } else {
             t.amount
@@ -572,14 +595,20 @@ async fn transactions(
         }
     }
     // A position added for rows that then all failed is not left behind.
-    for h in created {
-        sqlx::query(
-            "DELETE FROM holdings WHERE id = ?
-                 AND NOT EXISTS (SELECT 1 FROM transactions WHERE holding_id = holdings.id)",
+    // One that someone has taken up meanwhile (units, cost, a savings
+    // plan) stays.
+    for (h, name) in created {
+        let gone = sqlx::query(
+            "DELETE FROM holdings WHERE id = ? AND quantity = '0' AND cost_basis IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM transactions WHERE holding_id = holdings.id)
+                 AND NOT EXISTS (SELECT 1 FROM savings_plans WHERE holding_id = holdings.id)",
         )
         .bind(h.to_string())
         .execute(&state.db)
         .await?;
+        if gone.rows_affected() > 0 {
+            new_positions.retain(|n| *n != name);
+        }
     }
     // Quotes of new positions are fetched afterwards, so a long file does
     // not wait for them; until then the positions show their trade prices.
@@ -665,17 +694,27 @@ async fn bookings(
             }
         };
         // Only interest carries taxes, as with bookings entered by hand.
-        let taxes = taxes.filter(|t| kind == BookingKind::Interest && *t <= amount.abs());
+        let taxes = taxes.filter(|_| kind == BookingKind::Interest);
+        if taxes.is_some_and(|t| t > amount.abs()) {
+            out.push(error(item, "taxes must be between 0 and the amount"));
+            continue;
+        }
         // Only from rows that are read, not from rows in error.
         balances.extend(balance.map(|b| (day, b)));
         item.kind = Some(to_db(&kind));
         item.label = counterparty.clone().or_else(|| note.clone());
         item.amount = Some(amount);
+        // From the whole texts, before they are shortened for storage.
         let id = ids.next(hash(&[
             &day.to_string(),
             &amount.normalize().to_string(),
-            note.as_deref().unwrap_or_default(),
-            counterparty.as_deref().unwrap_or_default(),
+            &r.get(&mapping.note)
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" "),
+            r.get(&mapping.counterparty).unwrap_or_default(),
+            &taxes.map(|t| t.normalize().to_string()).unwrap_or_default(),
         ]));
         let seen =
             sqlx::query("SELECT 1 FROM bookings WHERE account_id = ? AND source = 'csv' AND external_id = ?")
@@ -700,10 +739,16 @@ async fn bookings(
             continue;
         }
         if !dry_run {
+            // Interest only while no automatic credit covers the day, in the
+            // same statement, so the scheduler cannot book it in between.
             let done = sqlx::query(
                 "INSERT OR IGNORE INTO bookings (id, account_id, kind, day, amount, taxes, note, source, external_id,
                                                  counterparty)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, 'csv', ?, ?)",
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, 'csv', ?8, ?9
+                 WHERE ?3 <> 'interest' OR NOT EXISTS (
+                     SELECT 1 FROM bookings WHERE account_id = ?2 AND kind = 'interest'
+                         AND source = 'calculated' AND covers_from IS NOT NULL
+                         AND date(covers_from, '+7 days') <= ?4 AND date(covers_to, '+7 days') >= ?4)",
             )
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
@@ -754,7 +799,16 @@ async fn bookings(
             recorded += done.rows_affected() as u32;
         }
     } else {
-        recorded = closing.len() as u32;
+        for day in closing.keys() {
+            let kept: Option<i64> = sqlx::query_scalar(
+                "SELECT 1 FROM balances WHERE account_id = ? AND as_of = ? AND source <> 'csv'",
+            )
+            .bind(account.to_string())
+            .bind(day.format("%Y-%m-%d").to_string())
+            .fetch_optional(&state.db)
+            .await?;
+            recorded += u32::from(kept.is_none());
+        }
     }
     let mut rep = report(table, mapping, dry_run, out);
     rep.balances = recorded;

@@ -79,7 +79,7 @@ pub fn table(text: &str) -> Result<Table, String> {
                 .map_while(Result::ok);
             let Some(header) = records.next() else { continue };
             let width = header.len();
-            if width < 3 {
+            if width < 2 {
                 continue;
             }
             let score = (
@@ -96,16 +96,18 @@ pub fn table(text: &str) -> Result<Table, String> {
         best.ok_or("no table found: expected columns separated by ; , or tabs")?;
     let mut reader = reader(&text[offset..], delimiter, true);
     let mut headers: Vec<String> = Vec::new();
+    // Columns are chosen by header, so each needs its own.
+    let mut used: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut next: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for h in reader
         .headers()
         .map_err(|e| format!("cannot read the header: {e}"))?
     {
         let h = h.trim();
-        // Columns are chosen by header, so each needs its own.
         let mut name = h.to_owned();
-        let mut n = 1;
-        while headers.contains(&name) {
-            n += 1;
+        while !used.insert(name.clone()) {
+            let n = next.entry(h.to_owned()).or_insert(1);
+            *n += 1;
             name = format!("{h} ({n})");
         }
         headers.push(name);
@@ -379,6 +381,26 @@ pub fn mapping(headers: &[String], given: Option<&ColumnMapping>) -> ColumnMappi
 /// A number as exports write it: `1.234,56`, `-12,50 €`, `1,234.56`,
 /// `EUR 12.5`. With `decimal_comma` a lone `.` groups thousands.
 pub fn number(s: &str, decimal_comma: bool) -> Option<Decimal> {
+    // `(12,50)` is how accounting writes a negative amount.
+    let trimmed = s.trim();
+    let (s, negative) = match trimmed.strip_prefix('(').and_then(|t| t.strip_suffix(')')) {
+        Some(inner) => (inner, true),
+        None => (trimmed, false),
+    };
+    // Letters may stand around the number (EUR 12,50), not inside it.
+    let first = s.find(|c: char| c.is_ascii_digit())?;
+    let last = s.rfind(|c: char| c.is_ascii_digit())?;
+    if s[first..=last]
+        .chars()
+        .any(|c| !(c.is_ascii_digit() || matches!(c, '.' | ',' | '\'' | ' ' | '\u{a0}' | '\u{202f}')))
+    {
+        return None;
+    }
+    let value = plain_number(s, decimal_comma)?;
+    Some(if negative { -value.abs() } else { value })
+}
+
+fn plain_number(s: &str, decimal_comma: bool) -> Option<Decimal> {
     let s: String = s
         .chars()
         .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ',' | '-' | '+' | '−'))
@@ -455,6 +477,9 @@ mod tests {
         assert_eq!(number("−3,20", true), Some(dec!(-3.20)));
         assert_eq!(number("", true), None);
         assert_eq!(number("n/a", true), None);
+        assert_eq!(number("(12,50)", true), Some(dec!(-12.50)));
+        assert_eq!(number("12x50", true), None);
+        assert_eq!(number("1 234,50 EUR", true), Some(dec!(1234.50)));
     }
 
     #[test]
@@ -513,6 +538,12 @@ mod tests {
         assert!(!table(text).unwrap().decimal_comma);
         let text = "Datum\tBetrag\tNotiz\n05.03.2026\t1.234,50\tx\n";
         assert!(table(text).unwrap().decimal_comma);
+    }
+
+    #[test]
+    fn two_columns_are_a_table() {
+        let t = table("Date;Amount\n2026-03-05;12.50\n").unwrap();
+        assert_eq!(t.headers, ["Date", "Amount"]);
     }
 
     #[test]
