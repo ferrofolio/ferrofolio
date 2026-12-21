@@ -3,8 +3,8 @@
 
 use ferrofolio_types::portfolio::PriceMode;
 use ferrofolio_types::portfolio::{
-    Account, Balance, CreateTransaction, History, HistorySource, Holding, Portfolio, SavingsPlan, Summary,
-    Transaction, TransactionKind, TransactionLedger,
+    Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
+    Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
 };
 use ferrofolio_types::{AccountKind, Money, PortfolioRole};
 use leptos::prelude::*;
@@ -15,7 +15,9 @@ use uuid::Uuid;
 use super::chart::{LineChart, Point, Range, RangePicker, in_range};
 use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, key};
 use super::depot::error_view;
+use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
+use super::performance::EntityPerformance;
 use super::shell::{Nav, Page};
 use crate::api;
 use crate::format::{amount, money, parse_amount, totals};
@@ -644,6 +646,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                 total_return.as_ref().map(gain_class).unwrap_or(""),
             )}
         </div>
+        <EntityPerformance pid holding=hid />
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
                 <Transactions pid hid=h.id ledger=ledger.transactions currency can_edit reload />
@@ -898,6 +901,9 @@ struct AccountData {
     holdings: Vec<Holding>,
     plans: Vec<SavingsPlan>,
     summary: Summary,
+    bookings: Vec<Booking>,
+    /// None when the summary failed: the rest of the page still shows.
+    interest: Option<InterestSummary>,
 }
 
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
@@ -914,6 +920,8 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
         summary: api::get(&format!("{base}/summary")).await?,
+        bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
+        interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
     }))
 }
@@ -929,6 +937,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
     provide_context(InlineForm::new());
+    provide_context(AccountForms::new());
     view! {
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
@@ -953,7 +962,17 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
         holdings,
         plans,
         summary,
+        bookings,
+        interest,
     } = data;
+    // Interest and bookings belong to cash accounts, or to any account that
+    // has some already.
+    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
+    // Automatic booking settles the last period itself: no offer to book it.
+    let suggest = interest
+        .as_ref()
+        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
+        .and_then(|i| i.previous.clone());
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
@@ -1033,6 +1052,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     view! {
         <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
             <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
+            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
             {a.institution.clone().map(|i| view! { <span>{i}</span> })}
             {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
         </DetailHeader>
@@ -1077,6 +1097,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                 .into_any()
             }
         }
+        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
                 {brokerage.then(|| {
@@ -1167,12 +1188,18 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                         }).collect_view()}
                     </CardContent>
                 </Card>
+                {cash.then(|| view! {
+                    <Bookings pid aid currency=a.currency bookings previous=suggest can_edit reload />
+                })}
             </div>
             <div class="flex flex-col gap-6 [&>*]:flex-1 lg:col-span-2">
                 <Card>
                     <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>
                 </Card>
+                {interest.filter(|_| cash).map(|summary| view! {
+                    <InterestCard pid aid summary can_edit reload />
+                })}
                 {(!reserves.is_empty()).then(|| view! {
                     <Card>
                         <CardHeader>
