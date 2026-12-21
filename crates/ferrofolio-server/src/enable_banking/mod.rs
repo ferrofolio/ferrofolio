@@ -418,24 +418,6 @@ pub async fn save_app(
                 .ok_or_else(|| AppError::invalid("add the private key (.pem)"))?
         }
     };
-    let current: Option<(String,)> =
-        sqlx::query_as("SELECT app_id FROM enable_banking_apps WHERE user_id = ?")
-            .bind(&user_id)
-            .fetch_optional(&state.db)
-            .await?;
-    if current.is_some_and(|(id,)| id != app_id) {
-        let (connections,): (i64,) =
-            sqlx::query_as("SELECT COUNT(*) FROM bank_connections WHERE created_by = ?")
-                .bind(&user_id)
-                .fetch_one(&state.db)
-                .await?;
-        if connections > 0 {
-            return Err(AppError::Conflict(
-                "banks are connected with the current application; disconnect them or remove the application first"
-                    .into(),
-            ));
-        }
-    }
     let eb = banking
         .client(&app_id, &key)
         .map_err(|e| AppError::invalid(format!("private key: {e}")))?;
@@ -454,8 +436,8 @@ pub async fn save_app(
              app_id = excluded.app_id, private_key = excluded.private_key, name = excluded.name,
              environment = excluded.environment, redirect_urls = excluded.redirect_urls,
              active = excluded.active, checked_at = excluded.checked_at
-         -- Checked again in the same statement: a connection started since
-         -- the check above keeps its application.
+         -- Connections stay bound to the application that made them; checked
+         -- in this statement, so one started meanwhile cannot slip through.
          WHERE enable_banking_apps.app_id = excluded.app_id
             OR NOT EXISTS (SELECT 1 FROM bank_connections WHERE created_by = excluded.user_id)",
     )
