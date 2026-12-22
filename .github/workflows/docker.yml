@@ -2,7 +2,8 @@ name: Docker images
 
 # Builds the amd64 + arm64 images and publishes them to ghcr.io:
 #   push to main   -> :sha-<commit>, and :edge if it is still the head of main
-#   release 0.3.0  -> :0.3.0, :0.3, :0 and :latest
+#   release 0.3.0  -> :0.3.0, and :0.3, :0 and :latest unless a newer release
+#                     exists
 #   pull request   -> build only, nothing is published; and only when the
 #                     Dockerfiles or the dependencies change. Changes are
 #                     tried out in the Cloudflare Workers preview instead.
@@ -61,9 +62,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.check.outputs.version }}
-      latest: ${{ steps.floating.outputs.latest }}
-      major: ${{ steps.floating.outputs.major }}
-      minor: ${{ steps.floating.outputs.minor }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,23 +84,6 @@ jobs:
             exit 1
           fi
           echo "version=${tag}" >> "$GITHUB_OUTPUT"
-      # Rebuilding an older release must not move :latest, :<major> or
-      # :<major>.<minor> back to it.
-      - id: floating
-        name: Decide which floating tags this release may move
-        env:
-          VERSION: ${{ steps.check.outputs.version }}
-        run: |
-          # A failed lookup must stop the run, not look like "no newer release".
-          remote=$(git ls-remote --tags --refs origin 'v*')
-          tags=$( { sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' <<<"${remote}"; echo "${VERSION}"; } | sort -V -u)
-          highest() { grep -E "^$1" <<<"${tags}" | tail -n1; }
-          major="${VERSION%%.*}"
-          minor="${VERSION%.*}"
-          [ "$(highest '')" = "${VERSION}" ] && echo "latest=true" >> "$GITHUB_OUTPUT"
-          [ "$(highest "${major}\.")" = "${VERSION}" ] && echo "major=true" >> "$GITHUB_OUTPUT"
-          [ "$(highest "${minor//./\\.}\.")" = "${VERSION}" ] && echo "minor=true" >> "$GITHUB_OUTPUT"
-          true
 
   image:
     name: ${{ matrix.image }}
@@ -121,9 +102,6 @@ jobs:
       # Everything but a pull request publishes.
       PUSH: ${{ github.event_name != 'pull_request' }}
       VERSION: ${{ needs.version.outputs.version }}
-      LATEST: ${{ needs.version.outputs.latest }}
-      MAJOR: ${{ needs.version.outputs.major }}
-      MINOR: ${{ needs.version.outputs.minor }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -145,15 +123,11 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository_owner }}/ferrofolio-${{ matrix.image }}
-          # latest only for the newest release, never for main. :edge is set
-          # by the edge job below.
+          # The tags both images share are moved by the jobs below.
           flavor: latest=false
           tags: |
             type=sha,enable=${{ env.VERSION == '' && github.ref == 'refs/heads/main' }}
             type=semver,pattern={{version}},value=${{ env.VERSION }},enable=${{ env.VERSION != '' }}
-            type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }},enable=${{ env.MINOR == 'true' }}
-            type=semver,pattern={{major}},value=${{ env.VERSION }},enable=${{ env.MAJOR == 'true' }}
-            type=raw,value=latest,enable=${{ env.LATEST == 'true' }}
           # The checked-out commit differs from the run's commit for releases.
           labels: |
             org.opencontainers.image.revision=${{ steps.build-info.outputs.commit }}
@@ -174,12 +148,63 @@ jobs:
           # evict the layers main and releases build on.
           cache-to: ${{ env.PUSH == 'true' && format('type=gha,mode=max,scope={0}', matrix.image) || '' }}
 
+  # Moved once both images exist, so backend and web change version together.
+  release-tags:
+    name: Move release tags
+    needs: [version, image]
+    if: ${{ !cancelled() && needs.image.result == 'success' && inputs.version != '' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      # Rebuilding an older release must not move :latest, :<major> or
+      # :<major>.<minor> back to it.
+      - id: floating
+        name: Decide which tags this release may move
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          # A failed lookup must stop the run, not look like "no newer release".
+          remote=$(git ls-remote --tags --refs "https://github.com/${{ github.repository }}.git" 'v*')
+          released=$( { sed -n 's|.*refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' <<<"${remote}"; echo "${VERSION}"; } | sort -V -u)
+          highest() { grep -E "^$1" <<<"${released}" | tail -n1; }
+          major="${VERSION%%.*}"
+          minor="${VERSION%.*}"
+          tags=()
+          if [ "$(highest '')" = "${VERSION}" ]; then tags+=(latest); fi
+          if [ "$(highest "${major}\.")" = "${VERSION}" ]; then tags+=("${major}"); fi
+          if [ "$(highest "${minor//./\\.}\.")" = "${VERSION}" ]; then tags+=("${minor}"); fi
+          echo "moving: ${tags[*]:-none}"
+          echo "tags=${tags[*]}" >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        if: steps.floating.outputs.tags != ''
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-buildx-action@v3
+        if: steps.floating.outputs.tags != ''
+      - name: Point the tags at this release
+        if: steps.floating.outputs.tags != ''
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TAGS: ${{ steps.floating.outputs.tags }}
+        run: |
+          for image in backend web; do
+            repo="ghcr.io/${{ github.repository_owner }}/ferrofolio-${image}"
+            args=()
+            for tag in ${TAGS}; do args+=(--tag "${repo}:${tag}"); done
+            docker buildx imagetools create "${args[@]}" "${repo}:${VERSION}"
+          done
+
   # Builds for consecutive commits on main run in parallel, so :edge is moved
   # here, one run at a time, and only while the commit is still main's head.
   edge:
     name: Move edge tag
     needs: image
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.version == ''
+    # Without a status function, the skipped version job would skip this one too.
+    if: ${{ !cancelled() && needs.image.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.version == '' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read

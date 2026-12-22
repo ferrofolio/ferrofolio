@@ -3,10 +3,14 @@
 # shown as locked in the admin dashboard.
 #
 # Headless: remove the `web` service. Apps and scripts use the backend API.
+#
+# Both images take their tag from FERROFOLIO_VERSION, so they stay on the same
+# version. Set it in a .env file next to this one: latest (default), a release
+# such as 0.3.0 or 0.3, or edge for the current state of main.
 
 services:
   backend:
-    image: ghcr.io/ferrofolio/ferrofolio-backend:latest
+    image: ghcr.io/ferrofolio/ferrofolio-backend:${FERROFOLIO_VERSION:-latest}
     restart: unless-stopped
     ports:
       - "8080:8080"
@@ -83,7 +87,7 @@ services:
       FERROFOLIO_LOG_FORMAT: text   # text | json
 
   web:
-    image: ghcr.io/ferrofolio/ferrofolio-web:latest
+    image: ghcr.io/ferrofolio/ferrofolio-web:${FERROFOLIO_VERSION:-latest}
     restart: unless-stopped
     ports:
       - "3000:8080"
