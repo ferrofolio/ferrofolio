@@ -23,7 +23,7 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 
 Portfolios that are not shared with a user answer 404, admins included.
 
-Every error has a JSON body with a stable `code` and a `message`. Internal
+Errors have a JSON body with a stable `code` and a `message`. Internal
 errors (500) also carry an `error_id`, under which the backend's log names the
 cause. Signed-in admins get that cause in the answer as `cause`; nobody else
 does, and a demo server never sends it.

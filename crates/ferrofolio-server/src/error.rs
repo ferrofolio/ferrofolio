@@ -93,7 +93,7 @@ impl IntoResponse for AppError {
         };
         let id = error_id();
         // One line, so searching the log for the id finds the whole cause.
-        let cause = format!("{e:#}");
+        let cause = format!("{e:#}").split_whitespace().collect::<Vec<_>>().join(" ");
         tracing::error!(error_id = %id, error = %cause, "request failed");
         let public = ApiError {
             error_id: Some(id),

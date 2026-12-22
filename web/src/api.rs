@@ -5,19 +5,22 @@
 //! it with `credentials: include` and add the CSRF header the backend wants
 //! for writes.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
-use ferrofolio_types::ApiError;
 use ferrofolio_types::version::BuildInfo;
 use gloo_net::http::{Method, Request, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use web_sys::RequestCredentials;
 
-use crate::problem::{Answer, Sent, bad_config};
+use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
+
+/// `code` of answers that did not come from the backend.
+pub const FOREIGN: &str = "foreign";
 
 thread_local! {
     static BASE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static REACHED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -31,18 +34,19 @@ pub async fn base() -> Result<String, Error> {
         return Ok(b);
     }
     let sent = sent("GET", "/config.json");
-    let res = Request::get("/config.json")
-        .send()
+    let read = async {
+        let res = Request::get("/config.json").send().await?;
+        Ok::<_, gloo_net::Error>((res.ok(), res.status(), res.text().await?))
+    };
+    let (ok, status, text) = read
         .await
-        .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
-    let status = res.status();
-    let text = res.text().await.unwrap_or_default();
-    let cfg: WebConfig = serde_json::from_str(&text)
-        .map_err(|e| bad_config(format!("GET /config.json → HTTP {status}\n{e}")))?;
-    let base = cfg.api_url.trim_end_matches('/').to_owned();
-    if !(base.is_empty() || base.starts_with('/') || base.contains("://")) {
-        return Err(bad_config(format!("api_url: {base}")));
+        .map_err(|e| sent.web_ui_gone(&e.to_string(), offline()))?;
+    if !ok {
+        return Err(sent.web_ui_gone(&format!("HTTP {status}"), false));
     }
+    let cfg: WebConfig =
+        serde_json::from_str(&text).map_err(|e| bad_config(format!("config.json: {}", position(&e))))?;
+    let base = api_base(&cfg.api_url)?;
     BASE.with(|b| *b.borrow_mut() = Some(base.clone()));
     Ok(base)
 }
@@ -70,8 +74,9 @@ impl Error {
         }
     }
 
+    /// The backend knows no session, as opposed to a proxy's own 401.
     pub fn is_unauthorized(&self) -> bool {
-        self.status == 401
+        self.status == 401 && self.code != FOREIGN
     }
 }
 
@@ -82,6 +87,7 @@ fn sent(method: &str, url: &str) -> Sent {
         method: method.to_owned(),
         url: url.to_owned(),
         page: leptos::prelude::window().location().origin().unwrap_or_default(),
+        reached: REACHED.with(Cell::get),
     }
 }
 
@@ -89,20 +95,16 @@ fn offline() -> bool {
     !leptos::prelude::window().navigator().on_line()
 }
 
-async fn answer(res: Response) -> Answer {
-    Answer {
+async fn answer(sent: &Sent, res: Response) -> Result<Answer, Error> {
+    Ok(Answer {
         status: res.status(),
         content_type: res.headers().get("content-type").unwrap_or_default(),
         redirected_to: res.redirected().then(|| res.url()),
-        body: res.text().await.unwrap_or_default(),
-    }
-}
-
-fn failed(sent: &Sent, answer: &Answer) -> Error {
-    match serde_json::from_str::<ApiError>(&answer.body) {
-        Ok(e) => sent.refused(answer.status, e),
-        Err(_) => sent.foreign(answer),
-    }
+        body: res
+            .text()
+            .await
+            .map_err(|e| sent.unanswered(&e.to_string(), offline()))?,
+    })
 }
 
 async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent, Answer), Error> {
@@ -122,27 +124,17 @@ async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent,
         .await
         .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
     let ok = res.ok();
-    let answer = answer(res).await;
-    if ok {
+    let answer = answer(&sent, res).await?;
+    if ok && !answer.is_page() {
+        REACHED.with(|r| r.set(true));
         Ok((sent, answer))
     } else {
-        Err(failed(&sent, &answer))
+        Err(sent.failure(&answer))
     }
 }
 
 fn decode<T: DeserializeOwned>((sent, answer): (Sent, Answer)) -> Result<T, Error> {
-    let text = if answer.body.is_empty() {
-        "null"
-    } else {
-        &answer.body
-    };
-    serde_json::from_str(text).map_err(|e| {
-        if answer.body.is_empty() || e.is_syntax() || e.is_eof() {
-            sent.foreign(&answer)
-        } else {
-            sent.unknown_format(answer.status, &e, &BuildInfo::current().label())
-        }
-    })
+    sent.decode(&answer, &BuildInfo::current().label())
 }
 
 fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
@@ -198,14 +190,17 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
         .get("content-type")
         .is_some_and(|t| t.starts_with("text/html"));
     if !res.ok() || is_page {
-        return Err(failed(&sent, &answer(res).await));
+        return Err(sent.failure(&answer(&sent, res).await?));
     }
     let bytes = res
         .binary()
         .await
         .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
     let fail = |e: wasm_bindgen::JsValue| {
-        Error::browser("Der Browser konnte die Datei nicht speichern.", format!("{e:?}"))
+        Error::browser(
+            "Der Browser konnte die Datei nicht speichern.",
+            excerpt(&format!("{e:?}")),
+        )
     };
     let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice()));
     let options = web_sys::BlobPropertyBag::new();

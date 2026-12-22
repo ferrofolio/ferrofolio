@@ -39,6 +39,17 @@ pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
     Ok(key)
 }
 
+/// With the reason (DNS, TLS, timeout), without the address: its path and
+/// query name the account.
+fn network(e: reqwest::Error) -> EbError {
+    EbError::Network(format!("{:#}", anyhow::Error::new(e.without_url())))
+}
+
+/// serde quotes the offending value, which may be an amount or a name.
+fn unexpected(e: &serde_json::Error) -> String {
+    format!("unexpected answer (line {}, column {})", e.line(), e.column())
+}
+
 /// One path segment, percent-encoded.
 fn segment(s: &str) -> String {
     s.bytes()
@@ -181,14 +192,14 @@ impl Client {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let res = req.send().await.map_err(|e| EbError::Network(e.to_string()))?;
+        let res = req.send().await.map_err(network)?;
         let status = res.status();
-        let text = res.text().await.map_err(|e| EbError::Network(e.to_string()))?;
+        let text = res.text().await.map_err(network)?;
         if status.is_success() {
             let text = if text.trim().is_empty() { "null" } else { &text };
             return serde_json::from_str(text).map_err(|e| EbError::Api {
                 status: status.as_u16(),
-                message: format!("unexpected answer: {e}"),
+                message: unexpected(&e),
             });
         }
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -481,6 +492,28 @@ pub struct EbTransaction {
 mod tests {
     use super::*;
     use rsa::pkcs8::EncodePrivateKey;
+
+    #[tokio::test]
+    async fn network_errors_name_the_reason_but_not_the_account() {
+        let e = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get("http://127.0.0.1:1/accounts/uid-1/transactions?continuation_key=k-1")
+            .send()
+            .await
+            .unwrap_err();
+        let text = network(e).to_string();
+        assert!(text.starts_with("cannot reach Enable Banking: "), "{text}");
+        assert!(text.contains("refused"), "{text}");
+        assert!(!text.contains("uid-1") && !text.contains("k-1"), "{text}");
+    }
+
+    #[test]
+    fn unexpected_answers_do_not_quote_the_value() {
+        let e = serde_json::from_str::<Vec<String>>("[1234.56]").unwrap_err();
+        assert_eq!(unexpected(&e), "unexpected answer (line 1, column 8)");
+    }
 
     #[test]
     fn signs_a_jwt_with_the_app_id_as_kid() {

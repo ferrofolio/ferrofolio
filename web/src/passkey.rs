@@ -104,8 +104,8 @@ fn problem(name: &str, message: &str) -> Problem {
 
 async fn run(promise: js_sys_promise::Promise) -> Result<serde_json::Value, Problem> {
     let value = JsFuture::from(promise).await.map_err(|e| failure(&e))?;
-    let text = value.as_string().ok_or("Passkey lieferte keine Antwort")?;
-    serde_json::from_str(&text).map_err(|e| e.to_string().into())
+    let text = value.as_string().unwrap_or_default();
+    serde_json::from_str(&text).map_err(|_| problem("Passkey", "no usable answer"))
 }
 
 /// Runs `navigator.credentials.create()` with the backend's options.

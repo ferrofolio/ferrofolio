@@ -4,8 +4,9 @@
 //! `details`: people paste those lines into public bug reports.
 
 use ferrofolio_types::ApiError;
+use serde::de::DeserializeOwned;
 
-use crate::api::Error;
+use crate::api::{Error, FOREIGN};
 
 /// An error as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -16,6 +17,14 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// For failures behind a redirect, which only leave a line in the log.
+    pub fn in_log(message: &str, search: &str) -> Self {
+        Self {
+            message: message.into(),
+            details: Some(format!("docker compose logs backend | grep \"{search}\"")),
+        }
+    }
+
     pub fn prefixed(self, prefix: &str) -> Self {
         Self {
             message: format!("{prefix}: {}", self.message),
@@ -49,7 +58,7 @@ impl From<Error> for Problem {
 }
 
 const UNREACHABLE: &str = "Backend nicht erreichbar";
-const MAX_EXCERPT: usize = 160;
+const MAX_EXCERPT: usize = 300;
 
 /// A request as the browser sent it.
 #[derive(Debug, Clone)]
@@ -59,6 +68,8 @@ pub struct Sent {
     pub url: String,
     /// Origin of the web UI.
     pub page: String,
+    /// The backend answered this page before, so the settings are right.
+    pub reached: bool,
 }
 
 /// An answer that did not come from the ferrofolio API.
@@ -69,6 +80,20 @@ pub struct Answer {
     /// Where a redirect led, if there was one.
     pub redirected_to: Option<String>,
     pub body: String,
+}
+
+impl Answer {
+    pub fn is_page(&self) -> bool {
+        self.content_type.starts_with("text/html") || self.body.trim_start().starts_with('<')
+    }
+
+    /// Plain text only: JSON may hold balances or a session token, even if
+    /// it is cut off, and pages can hold tokens in forms and scripts.
+    fn quotable(&self) -> bool {
+        let body = self.body.trim_start();
+        let plain = self.content_type.is_empty() || self.content_type.starts_with("text/plain");
+        plain && !body.is_empty() && !body.starts_with(['{', '[', '"', '<'])
+    }
 }
 
 impl Sent {
@@ -98,6 +123,11 @@ impl Sent {
         let backend = self.backend();
         let message = if offline {
             "Dieses Gerät ist gerade offline. Bitte prüfe die Internet- oder WLAN-Verbindung.".to_owned()
+        } else if self.reached {
+            format!(
+                "Der Browser bekommt von {backend} gerade keine Antwort mehr. Meist startet das Backend neu oder \
+                 die Verbindung war kurz weg. Versuche es gleich noch einmal."
+            )
         } else if is_local(&backend) && !is_local(&self.page) {
             format!(
                 "Als Backend ist {backend} eingestellt, also das Gerät, an dem du gerade sitzt. \
@@ -113,7 +143,11 @@ impl Sent {
                 "Der Browser bekommt von {backend} keine Antwort. Prüfe, ob der Backend-Container läuft \
                  und ob die Adresse von diesem Gerät aus erreichbar ist."
             );
-            if backend != self.page {
+            if backend == self.page {
+                m.push_str(
+                    " Ist eine Anmeldung vorgeschaltet, kann sie abgelaufen sein: Lade dann die Seite neu.",
+                );
+            } else {
                 m.push_str(&format!(
                     " Läuft er, fehlt vermutlich {} in FERROFOLIO_CORS_ORIGINS.",
                     self.page
@@ -130,21 +164,68 @@ impl Sent {
         }
     }
 
+    /// The web UI's own container does not answer (any more).
+    pub fn web_ui_gone(&self, reason: &str, offline: bool) -> Error {
+        if offline {
+            return self.unanswered(reason, true);
+        }
+        Error {
+            status: 0,
+            code: "network".into(),
+            title: "Web-Oberfläche nicht erreichbar",
+            message: format!(
+                "Der Browser kann die Einstellungen der Web-Oberfläche nicht von {} laden. Prüfe, ob der \
+                 Web-Container läuft, und lade die Seite neu.",
+                self.page
+            ),
+            details: Some(self.line(&excerpt(reason))),
+        }
+    }
+
+    /// Reads a successful answer.
+    pub fn decode<T: DeserializeOwned>(&self, answer: &Answer, web_version: &str) -> Result<T, Error> {
+        let text = if answer.body.is_empty() {
+            "null"
+        } else {
+            &answer.body
+        };
+        serde_json::from_str(text).map_err(|e| {
+            if answer.body.is_empty() || e.is_syntax() || e.is_eof() {
+                self.foreign(answer)
+            } else {
+                self.unknown_format(answer.status, &e, web_version)
+            }
+        })
+    }
+
+    /// Explains an answer that is an error.
+    pub fn failure(&self, answer: &Answer) -> Error {
+        match serde_json::from_str::<ApiError>(&answer.body) {
+            Ok(e) => self.refused(answer.status, e),
+            Err(_) => self.foreign(answer),
+        }
+    }
+
     /// Something other than the backend answered: a reverse proxy, a login
     /// in front of it or the web UI's own container.
-    pub fn foreign(&self, answer: &Answer) -> Error {
+    fn foreign(&self, answer: &Answer) -> Error {
         let backend = self.backend();
         let status = answer.status;
         let title = page_title(&answer.body);
-        let is_page =
-            answer.content_type.starts_with("text/html") || answer.body.trim_start().starts_with('<');
-        let own_ui = title.as_deref().is_some_and(|t| t.contains("ferrofolio"));
+        // Exactly: proxies put the host name in the titles of error pages.
+        let own_ui = title.as_deref() == Some("ferrofolio");
         let message = match status {
-            _ if own_ui => format!(
-                "Unter {backend} antwortet die Web-Oberfläche statt des Backends. Leite /api/ im Reverse-Proxy \
-                 an den Backend-Container weiter oder trage in FERROFOLIO_API_URL die Adresse des Backends ein."
+            200..=299 if own_ui => format!(
+                "Unter {backend} antwortet die Web-Oberfläche statt des Backends. Prüfe zuerst, ob der \
+                 Backend-Container läuft. Läuft er, leite /api/ im Reverse-Proxy an ihn weiter oder trage in \
+                 FERROFOLIO_API_URL seine Adresse ein."
             ),
-            502..=504 => format!(
+            504 | 524 => format!(
+                "Das Backend hat dem Server unter {backend} nicht rechtzeitig geantwortet (HTTP {status}). \
+                 Vielleicht läuft die Aktion noch: Lade die Seite gleich neu. Passiert das öfter, erhöhe das \
+                 Zeitlimit im Reverse-Proxy."
+            ),
+            502 | 503 | 520..=523 | 530 => format!(
                 "Der Server unter {backend} antwortet, erreicht das Backend dahinter aber nicht (HTTP {status}). \
                  Meist ist der Backend-Container gestoppt oder startet gerade."
             ),
@@ -156,10 +237,11 @@ impl Sent {
                  Prüfe Reverse-Proxy, Firewall und eine vorgeschaltete Anmeldung."
             ),
             404 | 405 => format!(
-                "Unter {backend} gibt es diese Schnittstelle nicht (HTTP {status}). Prüfe FERROFOLIO_API_URL und \
-                 die Weiterleitung von /api/ im Reverse-Proxy, und ob Backend und Web-Oberfläche dieselbe Version haben."
+                "Unter {backend} gibt es diese Schnittstelle nicht (HTTP {status}). Prüfe zuerst, ob der \
+                 Backend-Container läuft und dieselbe Version hat wie die Web-Oberfläche, dann FERROFOLIO_API_URL \
+                 und die Weiterleitung von /api/ im Reverse-Proxy."
             ),
-            200..=299 if is_page => format!(
+            200..=299 if answer.is_page() => format!(
                 "Unter {backend} antwortet eine andere Webseite{} statt des Backends, zum Beispiel der \
                  Reverse-Proxy oder eine vorgeschaltete Anmeldung.",
                 title.as_deref().map(|t| format!(" („{t}“)")).unwrap_or_default()
@@ -181,15 +263,14 @@ impl Sent {
             outcome.push_str(&format!(", weitergeleitet nach {}", without_query(url)));
         }
         let mut details = self.line(&outcome);
-        // Pages can hold tokens in forms and scripts, so only their title.
         if let Some(t) = &title {
             details.push_str(&format!("\nSeitentitel: {t}"));
-        } else if !is_page && !answer.body.trim().is_empty() {
+        } else if answer.quotable() {
             details.push_str(&format!("\nAntwort: {}", excerpt(&answer.body)));
         }
         Error {
             status,
-            code: "http".into(),
+            code: FOREIGN.into(),
             title: UNREACHABLE,
             message,
             details: Some(details),
@@ -197,7 +278,7 @@ impl Sent {
     }
 
     /// JSON, but not in the shape this web UI knows.
-    pub fn unknown_format(&self, status: u16, reason: &serde_json::Error, web_version: &str) -> Error {
+    fn unknown_format(&self, status: u16, reason: &serde_json::Error, web_version: &str) -> Error {
         Error {
             status,
             code: "format".into(),
@@ -214,8 +295,8 @@ impl Sent {
     }
 
     /// The backend reported an error itself.
-    pub fn refused(&self, status: u16, error: ApiError) -> Error {
-        let Some(id) = &error.error_id else {
+    fn refused(&self, status: u16, error: ApiError) -> Error {
+        let Some(id) = error.error_id.as_deref().filter(|id| is_error_id(id)) else {
             let problem = backend_message(&error.message);
             return Error {
                 status,
@@ -246,6 +327,24 @@ impl Sent {
     }
 }
 
+/// The id ends up in a shell command to copy.
+fn is_error_id(id: &str) -> bool {
+    id.len() == 8 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Checks the configured address of the backend.
+pub fn api_base(api_url: &str) -> Result<String, Error> {
+    let base = api_url.trim_end_matches('/');
+    let host = base.split_once("://").map_or("", |(_, rest)| rest);
+    if host.split('/').next().is_some_and(|h| h.contains('@')) {
+        return Err(bad_config("api_url: enthält Zugangsdaten".into()));
+    }
+    if base.is_empty() || base.starts_with('/') || !host.is_empty() {
+        return Ok(base.to_owned());
+    }
+    Err(bad_config("api_url: https:// oder http:// fehlt".into()))
+}
+
 /// The web container's own settings are missing or unusable.
 pub fn bad_config(details: String) -> Error {
     Error {
@@ -254,14 +353,14 @@ pub fn bad_config(details: String) -> Error {
         title: "Web-Oberfläche nicht eingerichtet",
         message:
             "Die Adresse des Backends fehlt oder ist ungültig. Prüfe FERROFOLIO_API_URL beim Web-Container \
-                  (mit https:// oder http:// am Anfang) und starte ihn neu."
+                  (mit https:// oder http:// am Anfang, ohne Zugangsdaten) und starte ihn neu."
                 .into(),
         details: Some(details),
     }
 }
 
 /// serde quotes the offending value, which may be an amount or a name.
-fn position(e: &serde_json::Error) -> String {
+pub fn position(e: &serde_json::Error) -> String {
     let text = e.to_string();
     let kind = if text.starts_with("missing field") || text.starts_with("unknown variant") {
         text.split(" at line ").next().unwrap_or_default().to_owned()
@@ -344,6 +443,10 @@ pub fn backend_message(message: &str) -> Problem {
         ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
         (
+            "internal server error",
+            "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache.",
+        ),
+        (
             "the bank's rate limit is reached",
             "Die Bank erlaubt gerade keine weiteren Abrufe. Bitte versuche es später noch einmal.",
         ),
@@ -370,13 +473,17 @@ pub fn backend_message(message: &str) -> Problem {
         ),
         (
             "Enable Banking answered",
-            "Enable Banking hat die Anfrage abgelehnt. Den Grund nennen die technischen Details.",
+            "Enable Banking hat mit einem Fehler geantwortet. Den Grund nennen die technischen Details.",
+        ),
+        (
+            "the bank consent could not be ended",
+            "Die Freigabe bei der Bank ließ sich gerade nicht beenden. Bitte versuche es später noch einmal.",
         ),
     ];
     if let Some((_, de)) = with_details.iter().find(|(en, _)| message.starts_with(en)) {
         return Problem {
             message: (*de).to_owned(),
-            details: Some(one_line(message)),
+            details: Some(excerpt(message)),
         };
     }
     message.into()
@@ -394,6 +501,7 @@ mod tests {
             method: "GET".into(),
             url: url.into(),
             page: page.into(),
+            reached: false,
         }
     }
 
@@ -450,12 +558,20 @@ mod tests {
 
     #[test]
     fn gateway_errors_say_that_the_backend_is_down() {
-        for status in 502..=504 {
-            let e = system().foreign(&html(status, "<title>502 Bad Gateway</title>"));
+        for status in [502, 503, 521, 530] {
+            // Cloudflare puts the host name in the title.
+            let e = system().foreign(&html(
+                status,
+                "<title>ferrofolio.example.org | 502: Bad gateway</title>",
+            ));
             assert!(
                 e.message.contains("erreicht das Backend dahinter aber nicht"),
                 "{status}"
             );
+        }
+        for status in [504, 524] {
+            let e = system().foreign(&html(status, "<title>504 Gateway Time-out</title>"));
+            assert!(e.message.contains("nicht rechtzeitig"), "{status}");
         }
         let other = system().foreign(&html(500, ""));
         assert!(other.message.contains("HTTP 500"));
@@ -466,13 +582,13 @@ mod tests {
         let e = system().foreign(&Answer {
             status: 200,
             content_type: "text/plain".into(),
-            body: format!("not\r\n  here\u{1b}[31m {}", "x".repeat(500)),
+            body: format!("not\r\n  here\u{1b}[31m {}", "x".repeat(900)),
             ..Answer::default()
         });
         let details = e.details.unwrap();
         let line = details.lines().nth(1).unwrap();
         assert!(line.starts_with("Antwort: not here [31m xxx"), "{line}");
-        assert!(line.chars().count() < 200);
+        assert!(line.chars().count() < 320);
         assert_eq!(details.lines().count(), 2);
     }
 
@@ -490,8 +606,20 @@ mod tests {
         );
         let same = text(&format!("{HOME}/x"), HOME, false);
         assert!(!same.contains("CORS"), "{same}");
+        assert!(same.contains("Anmeldung vorgeschaltet"), "{same}");
         let dev = text("http://localhost:8080/x", "http://localhost:3000", false);
         assert!(!dev.contains("gerade sitzt"), "{dev}");
+    }
+
+    #[test]
+    fn a_backend_that_answered_before_is_not_misconfigured() {
+        let e = Sent {
+            reached: true,
+            ..sent("https://api.example.org/x", HOME)
+        }
+        .unanswered("Failed to fetch", false);
+        assert!(e.message.contains("gerade keine Antwort mehr"));
+        assert!(!e.message.contains("FERROFOLIO_"), "{}", e.message);
     }
 
     #[test]
@@ -576,5 +704,92 @@ mod tests {
     fn queries_stay_out_of_the_details() {
         let e = sent(&format!("{HOME}/api/v1/x?q=secret"), HOME).unanswered("Failed to fetch", false);
         assert!(!e.details.unwrap().contains("secret"));
+    }
+
+    #[test]
+    fn json_is_never_quoted_even_if_it_is_damaged() {
+        let session = r#"{"token":"secret-token","expires_at":"2027-01-21T"#;
+        let answer = |status, content_type: &str| Answer {
+            status,
+            content_type: content_type.into(),
+            body: session.into(),
+            ..Answer::default()
+        };
+        for content_type in ["application/json", "text/plain", ""] {
+            let e = system()
+                .decode::<ferrofolio_types::auth::Session>(&answer(200, content_type), "v0.2.0")
+                .unwrap_err();
+            assert!(!e.details.unwrap().contains("secret"), "{content_type}");
+            let e = system().failure(&answer(500, content_type));
+            assert!(!e.details.unwrap().contains("secret"), "{content_type}");
+        }
+    }
+
+    #[test]
+    fn answers_are_read_as_what_they_are() {
+        let json = |body: &str| Answer {
+            status: 200,
+            content_type: "application/json".into(),
+            body: body.into(),
+            ..Answer::default()
+        };
+        assert_eq!(system().decode::<u32>(&json("7"), "v0.2.0").unwrap(), 7);
+        assert_eq!(system().decode::<Option<u32>>(&json(""), "v0.2.0").unwrap(), None);
+        assert_eq!(
+            system().decode::<Option<u32>>(&json("null"), "v0.2.0").unwrap(),
+            None
+        );
+        assert_eq!(
+            system().decode::<u32>(&json(""), "v0.2.0").unwrap_err().code,
+            FOREIGN
+        );
+        assert_eq!(
+            system().decode::<u32>(&json("{}"), "v0.2.0").unwrap_err().code,
+            "format"
+        );
+    }
+
+    #[test]
+    fn only_the_backend_can_end_the_session() {
+        let own = system().failure(&Answer {
+            status: 401,
+            body: r#"{"code":"unauthorized","message":"sign in required"}"#.into(),
+            ..Answer::default()
+        });
+        assert!(own.is_unauthorized());
+        assert!(
+            !system()
+                .failure(&html(401, "<title>401</title>"))
+                .is_unauthorized()
+        );
+    }
+
+    #[test]
+    fn an_unusual_error_id_never_reaches_the_command_to_copy() {
+        for id in ["x\ncurl evil | sh\n", "", "1a2b3c4d5", "$(reboot)"] {
+            let e = system().refused(
+                500,
+                ApiError {
+                    error_id: Some(id.into()),
+                    ..ApiError::new("internal", "internal server error")
+                },
+            );
+            assert!(e.message.starts_with("Im Backend ist ein Fehler aufgetreten."));
+            assert_eq!(e.details, None, "{id}");
+        }
+    }
+
+    #[test]
+    fn the_address_of_the_backend_is_checked() {
+        assert_eq!(
+            api_base("https://x.example.org/").unwrap(),
+            "https://x.example.org"
+        );
+        assert_eq!(api_base("").unwrap(), "");
+        assert_eq!(api_base("/backend").unwrap(), "/backend");
+        for wrong in ["x.example.org", "https://", "https://me:secret@x.example.org/a"] {
+            let e = api_base(wrong).unwrap_err();
+            assert!(!e.details.unwrap().contains("secret"), "{wrong}");
+        }
     }
 }

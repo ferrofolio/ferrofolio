@@ -36,14 +36,17 @@ pub fn LoginPage() -> impl IntoView {
     } else {
         Mode::Login
     });
-    let error = RwSignal::new(query_param("login_error").map(|code| match code.as_str() {
-        "forbidden" => Problem::from("Die Anmeldung über Single Sign-on wurde abgelehnt."),
-        "expired" => "Die Anmeldung ist abgelaufen. Bitte noch einmal.".into(),
-        _ => Problem {
-            message: "Die Anmeldung über Single Sign-on ist fehlgeschlagen. Die Ursache steht im Log des Backends."
-                .into(),
-            details: Some("docker compose logs backend | grep \"single sign-on\"".into()),
-        },
+    let error = RwSignal::new(query_param("login_error").map(|code| {
+        let message = match code.as_str() {
+            "expired" => return "Die Anmeldung ist abgelaufen. Bitte noch einmal.".into(),
+            "forbidden" => {
+                "Die Anmeldung über Single Sign-on wurde abgelehnt. Den Grund nennt das Log des Backends."
+            }
+            _ => {
+                "Die Anmeldung über Single Sign-on ist fehlgeschlagen. Den Grund nennt das Log des Backends."
+            }
+        };
+        Problem::in_log(message, "single sign-on")
     }));
     let busy = RwSignal::new(false);
 

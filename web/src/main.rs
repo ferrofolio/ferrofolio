@@ -79,8 +79,13 @@ fn App() -> impl IntoView {
                 return;
             }
         }
-        if let Ok(user) = api::get::<User>("/api/v1/auth/me").await {
-            session.user.set(Some(user));
+        match api::get::<User>("/api/v1/auth/me").await {
+            Ok(user) => session.user.set(Some(user)),
+            Err(e) if e.is_unauthorized() => {}
+            Err(e) => {
+                set_state.set(Loading::Failed(e.title, e.into()));
+                return;
+            }
         }
         set_state.set(Loading::Done);
     });

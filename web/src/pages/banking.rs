@@ -52,7 +52,10 @@ fn outcome_from_hash() -> Option<Result<Option<Uuid>, Problem>> {
                     "expired" => {
                         "Die Anmeldung bei der Bank ist abgelaufen. Bitte noch einmal verbinden.".into()
                     }
-                    _ => "Die Verbindung zur Bank ist fehlgeschlagen.".into(),
+                    _ => Problem::in_log(
+                        "Die Verbindung zur Bank ist fehlgeschlagen. Den Grund nennt das Log des Backends.",
+                        "connecting a bank failed",
+                    ),
                 }));
             }
             _ => {}
