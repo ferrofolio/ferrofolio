@@ -457,7 +457,9 @@ fn AppForm(
                     <li>
                         "Melde dich bei "
                         <a class="underline" href="https://enablebanking.com/sign-in" target="_blank" rel="noopener noreferrer">"enablebanking.com"</a>
-                        " an und lege unter „API applications“ eine Anwendung mit der Umgebung „Production“ an. Wähle „Generate in the browser“ für den Schlüssel."
+                        " an und lege unter „"
+                        <a class="underline" href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">"API applications"</a>
+                        "“ eine Anwendung mit der Umgebung „Production“ an. Wähle „Generate in the browser“ für den Schlüssel."
                     </li>
                     <li>
                         "Trag als „Allowed redirect URL“ genau diese Adresse ein: "
