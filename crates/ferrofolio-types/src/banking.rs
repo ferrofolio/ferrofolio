@@ -39,6 +39,9 @@ pub struct ConnectedAccount {
     pub iban: Option<String>,
     /// Bookings are read up to this day.
     pub synced_until: Option<NaiveDate>,
+    /// Everything the bank has was read. Banks only allow that shortly
+    /// after the login; renewing the consent tries it again.
+    pub history_complete: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

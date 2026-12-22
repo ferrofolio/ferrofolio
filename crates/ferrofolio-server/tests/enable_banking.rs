@@ -25,6 +25,10 @@ struct Mock {
     /// PSU user agent of each balance read (`None`: background).
     psu: Vec<Option<String>>,
     deleted: Vec<String>,
+    /// Account and `date_from` of each bookings read; `None`: everything.
+    reads: Vec<(String, Option<String>)>,
+    /// Refuses to read everything.
+    no_longest: bool,
     rate_limited: bool,
     /// Holds a login start back: notifies the first, then waits for the
     /// second, so a test can change things meanwhile.
@@ -140,44 +144,76 @@ async fn balances(State(m): State<Shared>, headers: HeaderMap, Path(uid): Path<S
 }
 
 async fn transactions(
+    State(m): State<Shared>,
     Path(uid): Path<String>,
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    assert!(q.contains_key("date_from"));
-    let today = chrono::Utc::now().date_naive();
-    let day = |n: u64| (today - chrono::Days::new(n)).to_string();
+    let longest = q.get("strategy").map(String::as_str) == Some("longest");
+    assert_ne!(longest, q.contains_key("date_from"), "{q:?}");
+    let first_page = !q.contains_key("continuation_key");
+    {
+        let mut m = m.lock().unwrap();
+        if first_page {
+            m.reads.push((uid.clone(), q.get("date_from").cloned()));
+        }
+        if longest && m.no_longest {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({"error": "ASPSP_ERROR", "message": "not today"})),
+            )
+                .into_response();
+        }
+        if q.get("date_from").is_some_and(|from| *from < days_ago(90)) {
+            return (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Json(json!({"error": "WRONG_TRANSACTIONS_PERIOD", "message": "too long ago"})),
+            )
+                .into_response();
+        }
+    }
     if uid == "acc-tg" {
         return Json(json!({"transactions": [
             {"entry_reference": "tg-1", "transaction_amount": {"currency": "EUR", "amount": "21.50"},
-             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(3),
+             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": days_ago(3),
              "remittance_information": ["Zinsgutschrift"]}
-        ]}));
+        ]}))
+        .into_response();
     }
-    match q.get("continuation_key").map(String::as_str) {
-        None => Json(json!({"continuation_key": "page2", "transactions": [
+    if first_page {
+        let mut page = json!({"continuation_key": "page2", "transactions": [
             // Before the account was connected: kept by hand already.
             {"entry_reference": "g-0", "transaction_amount": {"currency": "EUR", "amount": "70"},
-             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(15),
+             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": days_ago(15),
              "remittance_information": ["Alt"]},
             {"entry_reference": "g-1", "transaction_amount": {"currency": "EUR", "amount": "3000"},
-             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": day(10),
+             "credit_debit_indicator": "CRDT", "status": "BOOK", "booking_date": days_ago(10),
              "debtor": {"name": "Arbeitgeber GmbH"}, "remittance_information": ["Gehalt"]},
             {"entry_reference": "g-2", "transaction_amount": {"currency": "EUR", "amount": "-54.20"},
-             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(5),
+             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": days_ago(5),
              "creditor": {"name": "Supermarkt"}}
-        ]})),
-        Some(_) => Json(json!({"transactions": [
-            // No id: deduplicated by its content; two equal ones stay two.
-            {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
-             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(2),
-             "creditor": {"name": "Streaming"}},
-            {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
-             "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": day(2),
-             "creditor": {"name": "Streaming"}},
-            {"entry_reference": "g-4", "transaction_amount": {"currency": "EUR", "amount": "100"},
-             "credit_debit_indicator": "DBIT", "status": "PDNG", "booking_date": day(0)}
-        ]})),
+        ]});
+        if longest {
+            // The first booking of the account, which was empty before.
+            page["transactions"].as_array_mut().unwrap().push(json!(
+                {"entry_reference": "g-first", "transaction_amount": {"currency": "EUR", "amount": "650.15"},
+                 "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": days_ago(400),
+                 "remittance_information": ["Erste Buchung"]}
+            ));
+        }
+        return Json(page).into_response();
     }
+    Json(json!({"transactions": [
+        // No id: deduplicated by its content; two equal ones stay two.
+        {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
+         "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": days_ago(2),
+         "creditor": {"name": "Streaming"}},
+        {"transaction_amount": {"currency": "EUR", "amount": "9.99"},
+         "credit_debit_indicator": "DBIT", "status": "BOOK", "booking_date": days_ago(2),
+         "creditor": {"name": "Streaming"}},
+        {"entry_reference": "g-4", "transaction_amount": {"currency": "EUR", "amount": "100"},
+         "credit_debit_indicator": "DBIT", "status": "PDNG", "booking_date": days_ago(0)}
+    ]}))
+    .into_response()
 }
 
 async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
@@ -602,6 +638,339 @@ async fn connect_a_bank_and_sync() {
     assert_eq!(status, 204);
     let (_, setup, _) = s.call(Method::GET, "/api/v1/enable-banking/app", t, None).await;
     assert_eq!(setup["app"], Value::Null);
+}
+
+fn days_ago(n: u64) -> String {
+    (chrono::Utc::now().date_naive() - chrono::Days::new(n)).to_string()
+}
+
+/// A user with a portfolio, about to connect the test bank.
+struct Customer {
+    token: String,
+    base: String,
+}
+
+impl Server {
+    async fn ok(&self, method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> Value {
+        let (status, body, _) = self.call(method, uri, token, body).await;
+        assert!((200..300).contains(&status), "{uri}: {status} {body}");
+        body
+    }
+
+    async fn customer(&self) -> Customer {
+        let login = json!({"username": "alice", "password": "correct horse battery"});
+        let body = self
+            .ok(Method::POST, "/api/v1/auth/signup", None, Some(login))
+            .await;
+        let token = body["token"].as_str().unwrap().to_owned();
+        let p = self
+            .ok(
+                Method::POST,
+                "/api/v1/portfolios",
+                Some(&token),
+                Some(json!({"name": "Family"})),
+            )
+            .await;
+        let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap());
+        Customer { token, base }
+    }
+
+    /// Connects the bank and waits for the first sync; returns the
+    /// connection's id.
+    async fn connect_bank(&self, m: &Shared, c: &Customer) -> String {
+        let t = Some(c.token.as_str());
+        let app = json!({"app_id": "app-1", "private_key": self.pem});
+        self.ok(Method::PUT, "/api/v1/enable-banking/app", t, Some(app))
+            .await;
+        let connections = format!("{}/connections", c.base);
+        let bank = json!({"bank_name": "Testbank", "country": "DE"});
+        self.ok(Method::POST, &connections, t, Some(bank)).await;
+        let state = m.lock().unwrap().state.clone().unwrap();
+        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+        self.call(Method::GET, &callback, None, None).await;
+        for _ in 0..100 {
+            let list = self.ok(Method::GET, &connections, t, None).await;
+            if list[0]["last_sync_at"].is_string() {
+                return list[0]["id"].as_str().unwrap().to_owned();
+            }
+            assert_eq!(list[0]["last_error"], Value::Null);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the first sync did not finish");
+    }
+
+    /// The path of the account with this name, below the portfolio.
+    async fn path_to(&self, c: &Customer, name: &str) -> String {
+        let accounts = self
+            .ok(Method::GET, &format!("{}/accounts", c.base), Some(&c.token), None)
+            .await;
+        let found = accounts.as_array().unwrap().iter().find(|a| a["name"] == name);
+        format!("/accounts/{}", found.unwrap()["id"].as_str().unwrap())
+    }
+
+    /// Day and value of each point of a history.
+    async fn history(&self, c: &Customer, path: &str) -> Vec<(String, String)> {
+        let uri = format!("{}{path}/history", c.base);
+        let history = self.ok(Method::GET, &uri, Some(&c.token), None).await;
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        history["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (text(&p["day"]), text(&p["value"])))
+            .collect()
+    }
+}
+
+fn value_on(history: &[(String, String)], day: String) -> Option<&str> {
+    history.iter().find(|p| p.0 == day).map(|p| p.1.as_str())
+}
+
+/// The `date_from` of each read of the current account's bookings.
+fn giro_reads(m: &Shared) -> Vec<Option<String>> {
+    let m = m.lock().unwrap();
+    let giro = m.reads.iter().filter(|(uid, _)| uid == "acc-giro");
+    giro.map(|(_, from)| from.clone()).collect()
+}
+
+#[tokio::test]
+async fn the_first_sync_loads_the_whole_history() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let connection = s.connect_bank(&m, &c).await;
+
+    let path = s.path_to(&c, "Girokonto").await;
+    let giro = s.history(&c, &path).await;
+    assert_eq!(giro.len(), 401, "one closing balance a day: {giro:?}");
+    assert_eq!(giro[0], (days_ago(400), "-650.15".to_owned()));
+    assert_eq!(value_on(&giro, days_ago(16)), Some("-650.15"));
+    assert_eq!(value_on(&giro, days_ago(11)), Some("-580.15"));
+    assert_eq!(value_on(&giro, days_ago(10)), Some("2419.85"));
+    assert_eq!(value_on(&giro, days_ago(3)), Some("2365.65"));
+    assert_eq!(value_on(&giro, days_ago(2)), Some("2345.67"));
+    assert_eq!(value_on(&giro, days_ago(0)), Some("2345.67"));
+    let uri = format!("{}{path}/bookings", c.base);
+    let bookings = s.ok(Method::GET, &uri, Some(&c.token), None).await;
+    assert_eq!(bookings.as_array().unwrap().len(), 6);
+
+    // Its bank sends less, so it starts later, at the balance it had.
+    let savings = s.path_to(&c, "Tagesgeld").await;
+    let savings = s.history(&c, &savings).await;
+    assert_eq!(savings.len(), 91);
+    assert_eq!(savings[0], (days_ago(90), "9978.5".to_owned()));
+
+    let net_worth = s.history(&c, "").await;
+    assert_eq!(net_worth.len(), 401);
+    assert_eq!(value_on(&net_worth, days_ago(91)), Some("-650.15"));
+    assert_eq!(value_on(&net_worth, days_ago(90)), Some("9328.35"));
+    assert_eq!(value_on(&net_worth, days_ago(0)), Some("12345.67"));
+
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, Some(&c.token), None).await;
+    assert_eq!(
+        giro_reads(&m),
+        [None, Some(days_ago(9))],
+        "later syncs only read what is new"
+    );
+}
+
+#[tokio::test]
+async fn a_bank_that_refuses_the_whole_history_still_syncs() {
+    let m: Shared = Arc::default();
+    m.lock().unwrap().no_longest = true;
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    s.connect_bank(&m, &c).await;
+
+    let giro = s.path_to(&c, "Girokonto").await;
+    let giro = s.history(&c, &giro).await;
+    assert_eq!(giro.len(), 91);
+    assert_eq!(giro[0], (days_ago(90), "-650.15".to_owned()));
+    assert_eq!(giro_reads(&m), [None, Some(days_ago(90))]);
+}
+
+#[tokio::test]
+async fn an_account_without_recent_bookings_keeps_syncing() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let connection = s.connect_bank(&m, &c).await;
+    m.lock().unwrap().reads.clear();
+    let synced_until = days_ago(300);
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    for (sql, value) in [
+        ("UPDATE bank_accounts SET synced_until = ?", &synced_until),
+        (
+            "UPDATE bank_connections SET created_at = created_at - ?",
+            &"7200".to_owned(),
+        ),
+    ] {
+        sqlx::query(sql).bind(value).execute(&s.db).await.unwrap();
+    }
+
+    s.ok(Method::POST, &sync, Some(&c.token), None).await;
+    assert_eq!(giro_reads(&m), [Some(days_ago(90))], "no more than banks allow");
+
+    // After a new login the bank has the days in between too.
+    sqlx::query("UPDATE bank_accounts SET synced_until = ?")
+        .bind(&synced_until)
+        .execute(&s.db)
+        .await
+        .unwrap();
+    s.connect_bank(&m, &c).await;
+    assert_eq!(giro_reads(&m), [Some(days_ago(90)), None]);
+}
+
+#[tokio::test]
+async fn days_without_a_sync_are_filled_in() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let connection = s.connect_bank(&m, &c).await;
+    let net_worth = s.history(&c, "").await;
+    let last_sync = days_ago(40);
+    for sql in [
+        "DELETE FROM balances WHERE as_of > ?",
+        "DELETE FROM bookings WHERE day > ?",
+        "UPDATE bank_accounts SET synced_until = ?",
+    ] {
+        sqlx::query(sql).bind(&last_sync).execute(&s.db).await.unwrap();
+    }
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, Some(&c.token), None).await;
+    assert!(s.history(&c, "").await == net_worth, "the same line as before");
+}
+
+/// Giro, kept by hand before the bank is connected.
+async fn giro_by_hand(s: &Server, c: &Customer, balances: &[(u64, &str)]) -> String {
+    let t = Some(c.token.as_str());
+    let account = json!({"name": "Giro", "kind": "checking", "iban": IBAN});
+    let giro = s
+        .ok(Method::POST, &format!("{}/accounts", c.base), t, Some(account))
+        .await;
+    let giro = format!("/accounts/{}", giro["id"].as_str().unwrap());
+    let uri = format!("{}{giro}/balances", c.base);
+    for (day, amount) in balances {
+        let balance = json!({"as_of": days_ago(*day), "amount": amount});
+        s.ok(Method::POST, &uri, t, Some(balance)).await;
+    }
+    giro
+}
+
+#[tokio::test]
+async fn the_first_sync_keeps_what_was_recorded_by_hand() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let giro = giro_by_hand(&s, &c, &[(200, "1000"), (5, "2300")]).await;
+    let booking = json!({"kind": "deposit", "day": days_ago(12), "amount": "50"});
+    let bookings = format!("{}{giro}/bookings", c.base);
+    s.ok(Method::POST, &bookings, Some(&c.token), Some(booking)).await;
+
+    s.connect_bank(&m, &c).await;
+
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 401);
+    for (day, value) in [
+        (201, "-650.15"),
+        (200, "1000"),
+        (199, "-650.15"),
+        (6, "2419.85"),
+        (5, "2300"),
+        (4, "2365.65"),
+    ] {
+        assert_eq!(value_on(&history, days_ago(day)), Some(value), "{day} days ago");
+    }
+    let list = s.ok(Method::GET, &bookings, Some(&c.token), None).await;
+    let oldest = list.as_array().unwrap().last().unwrap();
+    assert_eq!(oldest["source"], "manual", "the bank's start after it: {list}");
+}
+
+#[tokio::test]
+async fn an_older_connection_gets_the_whole_history_when_it_is_renewed() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let giro = s.path_to(&c, "Girokonto").await;
+    let bookings = format!("{}{giro}/bookings", c.base);
+    // As an older version left it: 90 days of bookings, today's balance.
+    for sql in [
+        "DELETE FROM balances WHERE source = 'calculated'",
+        "DELETE FROM bookings WHERE note = 'Erste Buchung'",
+        "UPDATE bank_accounts SET history_done = 0, history_complete = 0",
+        "UPDATE bank_connections SET created_at = created_at - 7200",
+    ] {
+        sqlx::query(sql).execute(&s.db).await.unwrap();
+    }
+    let list = s.ok(Method::GET, &bookings, t, None).await;
+    let unwanted = list.as_array().unwrap().iter().find(|b| b["note"] == "Gehalt");
+    let unwanted = format!("{bookings}/{}", unwanted.unwrap()["id"].as_str().unwrap());
+    s.ok(Method::DELETE, &unwanted, t, None).await;
+    let complete = async || {
+        let list = s
+            .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+            .await;
+        list[0]["accounts"][0]["history_complete"].as_bool().unwrap()
+    };
+    m.lock().unwrap().reads.clear();
+
+    // Only the stored bookings are left, without the deleted one.
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, t, None).await;
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 91);
+    assert_eq!(history[0], (days_ago(90), "2349.85".to_owned()));
+    assert!(!complete().await);
+    assert_eq!(giro_reads(&m), [Some(days_ago(9))]);
+
+    s.connect_bank(&m, &c).await;
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 401);
+    assert_eq!(history[0], (days_ago(400), "-650.15".to_owned()));
+    assert_eq!(value_on(&history, days_ago(90)), Some("-650.15"));
+    assert!(complete().await);
+    let list = s.ok(Method::GET, &bookings, t, None).await.to_string();
+    assert!(list.contains("Erste Buchung"));
+    assert!(!list.contains("Gehalt"), "deleted by the user: {list}");
+}
+
+#[tokio::test]
+async fn a_calculated_balance_can_be_deleted_and_replaced_by_a_statement() {
+    use base64::Engine;
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let savings = s.path_to(&c, "Tagesgeld").await;
+    let balances = format!("{}{savings}/balances", c.base);
+    let list = s.ok(Method::GET, &balances, t, None).await;
+    let oldest = list.as_array().unwrap().last().unwrap();
+    assert_eq!(oldest["as_of"], days_ago(90));
+    assert_eq!(oldest["source"], "calculated");
+    let oldest = format!("{balances}/{}", oldest["id"].as_str().unwrap());
+    s.ok(Method::DELETE, &oldest, t, None).await;
+
+    let csv = format!("Datum;Betrag;Saldo\n{};5,00;9.000,00\n", days_ago(40));
+    let file = base64::engine::general_purpose::STANDARD.encode(csv);
+    for dry_run in [true, false] {
+        let body = json!({"target": "bookings", "content": file, "dry_run": dry_run});
+        let import = format!("{}{savings}/import", c.base);
+        let report = s.ok(Method::POST, &import, t, Some(body)).await;
+        assert_eq!(report["balances"], 1, "dry run {dry_run}: {report}");
+    }
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, t, None).await;
+    // The consent is renewed.
+    s.connect_bank(&m, &c).await;
+
+    let history = s.history(&c, &savings).await;
+    assert_eq!(history.len(), 90);
+    assert_eq!(value_on(&history, days_ago(90)), None);
+    assert_eq!(value_on(&history, days_ago(40)), Some("9000"));
 }
 
 #[test]
