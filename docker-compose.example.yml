@@ -59,7 +59,8 @@ services:
       # Background refresh (min. 15m, or off); "Kurse aktualisieren" in the UI
       # refreshes at any time.
       FERROFOLIO_QUOTES_INTERVAL: 4h
-      # Daily closes loaded once for each new instrument (0 = none).
+      # Daily closes loaded for each instrument (0 = none); more when its first
+      # trade is longer ago, up to ten years.
       FERROFOLIO_QUOTES_HISTORY_DAYS: "365"
       # Foreign-currency prices are converted with ECB reference rates: ecb | off
       FERROFOLIO_FX_RATES: ecb

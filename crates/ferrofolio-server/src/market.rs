@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::CurrentUser;
-use crate::config::QuotesConfig;
+use crate::config::{MAX_HISTORY_DAYS, QuotesConfig};
 use crate::error::{ApiResult, AppError};
 use crate::portfolios::authorize;
 
@@ -145,28 +145,53 @@ struct Target {
     name: String,
     isin: Option<String>,
     lookup: Lookup,
-    history_loaded: bool,
+    /// Set when older prices than the stored ones are needed.
+    load_history_from: Option<NaiveDate>,
 }
 
-type TargetRow = (
-    String,
-    Option<String>,
-    Option<String>,
-    String,
-    Option<String>,
-    String,
-    Option<String>,
-    i64,
-);
+#[derive(sqlx::FromRow)]
+struct TargetRow {
+    id: String,
+    isin: Option<String>,
+    symbol: Option<String>,
+    kind: String,
+    name: Option<String>,
+    provider_symbols: String,
+    currency: Option<String>,
+    last_success: Option<String>,
+    history_loaded: bool,
+    history_from: Option<String>,
+    first_trade: Option<String>,
+}
+
+impl TargetRow {
+    /// The configured days, or back to the first trade when that is longer
+    /// ago; `None` when that is stored already.
+    fn load_history_from(&self, history_days: u32) -> Option<NaiveDate> {
+        if history_days == 0 {
+            return None;
+        }
+        let ago = |days: u32| Utc::now().date_naive() - chrono::Duration::days(i64::from(days));
+        let day = |d: &Option<String>| NaiveDate::parse_from_str(d.as_deref()?, "%Y-%m-%d").ok();
+        let configured = ago(history_days);
+        let needed =
+            day(&self.first_trade).map_or(configured, |d| d.clamp(ago(MAX_HISTORY_DAYS), configured));
+        let stored = self
+            .history_loaded
+            .then(|| day(&self.history_from).unwrap_or(configured));
+        stored.is_none_or(|from| needed < from).then_some(needed)
+    }
+}
 
 /// Instruments held in auto price mode (optionally only in one portfolio or
-/// one instrument) that are due.
+/// one instrument) that are due, and how many are too fresh to be.
 async fn targets(
     db: &SqlitePool,
     portfolio: Option<Uuid>,
     only: Option<&str>,
     min_age: chrono::Duration,
     include_failing: bool,
+    history_days: u32,
 ) -> ApiResult<(Vec<Target>, u32)> {
     let rows: Vec<TargetRow> = sqlx::query_as(
         "SELECT i.id, i.isin, i.symbol, i.kind,
@@ -175,11 +200,13 @@ async fn targets(
                 CASE WHEN ? IS NULL THEN i.name ELSE
                     (SELECT h3.name FROM holdings h3 JOIN accounts a3 ON a3.id = h3.account_id
                      WHERE h3.instrument_id = i.id AND a3.portfolio_id = ? ORDER BY h3.id LIMIT 1)
-                END,
+                END AS name,
                 i.provider_symbols,
                 (SELECT a.currency FROM holdings h2 JOIN accounts a ON a.id = h2.account_id
-                 WHERE h2.instrument_id = i.id LIMIT 1),
-                COALESCE(s.history_loaded, 0)
+                 WHERE h2.instrument_id = i.id LIMIT 1) AS currency,
+                s.last_success, COALESCE(s.history_loaded, 0) AS history_loaded, s.history_from,
+                (SELECT MIN(t.day) FROM transactions t JOIN holdings h4 ON h4.id = t.holding_id
+                 WHERE h4.instrument_id = i.id) AS first_trade
          FROM instruments i
          LEFT JOIN quote_sync_state s ON s.instrument_id = i.id
          WHERE EXISTS (SELECT 1 FROM holdings h JOIN accounts a ON a.id = h.account_id
@@ -187,7 +214,6 @@ async fn targets(
                          AND (? IS NULL OR a.portfolio_id = ?))
            AND (? IS NULL OR i.id = ?)
            AND (? OR COALESCE(s.errors, 0) < ?)
-           AND (s.last_success IS NULL OR s.last_success < ?)
          ORDER BY i.key",
     )
     .bind(portfolio.map(|p| p.to_string()))
@@ -198,52 +224,43 @@ async fn targets(
     .bind(only)
     .bind(include_failing)
     .bind(MAX_ERRORS)
-    .bind(stamp(Utc::now() - min_age))
     .fetch_all(db)
     .await?;
-    let due: Vec<Target> = rows
-        .into_iter()
-        .map(
-            |(id, isin, symbol, kind, name, symbols, currency, history)| Target {
-                name: name
-                    .clone()
-                    .or_else(|| isin.clone())
-                    .or_else(|| symbol.clone())
-                    .unwrap_or_default(),
-                lookup: Lookup {
-                    isin: isin.clone(),
-                    symbol,
-                    kind: if kind == "crypto" {
-                        Kind::Crypto
-                    } else {
-                        Kind::Security
-                    },
-                    currency,
-                    provider_symbols: serde_json::from_str::<BTreeMap<String, String>>(&symbols)
-                        .unwrap_or_default(),
+    let fresh_since = stamp(Utc::now() - min_age);
+    let mut fresh = 0;
+    let mut due = Vec::new();
+    for r in rows {
+        let load_history_from = r.load_history_from(history_days);
+        // A trade recorded since the last refresh can need older prices.
+        let extend = r.history_loaded && load_history_from.is_some();
+        if !extend && r.last_success.as_ref().is_some_and(|t| *t >= fresh_since) {
+            fresh += 1;
+            continue;
+        }
+        due.push(Target {
+            name: r
+                .name
+                .or_else(|| r.isin.clone())
+                .or_else(|| r.symbol.clone())
+                .unwrap_or_default(),
+            lookup: Lookup {
+                isin: r.isin.clone(),
+                symbol: r.symbol,
+                kind: if r.kind == "crypto" {
+                    Kind::Crypto
+                } else {
+                    Kind::Security
                 },
-                isin,
-                id,
-                history_loaded: history != 0,
+                currency: r.currency,
+                provider_symbols: serde_json::from_str::<BTreeMap<String, String>>(&r.provider_symbols)
+                    .unwrap_or_default(),
             },
-        )
-        .collect();
-    // Count what was held back only because it is fresh, for the report.
-    let fresh: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM instruments i JOIN quote_sync_state s ON s.instrument_id = i.id
-         WHERE s.last_success >= ? AND (? IS NULL OR i.id = ?)
-           AND EXISTS (SELECT 1 FROM holdings h JOIN accounts a ON a.id = h.account_id
-                       WHERE h.instrument_id = i.id AND h.price_mode = 'auto' AND a.archived = 0
-                         AND (? IS NULL OR a.portfolio_id = ?))",
-    )
-    .bind(stamp(Utc::now() - min_age))
-    .bind(only)
-    .bind(only)
-    .bind(portfolio.map(|p| p.to_string()))
-    .bind(portfolio.map(|p| p.to_string()))
-    .fetch_one(db)
-    .await?;
-    Ok((due, u32::try_from(fresh).unwrap_or(0)))
+            isin: r.isin,
+            id: r.id,
+            load_history_from,
+        });
+    }
+    Ok((due, fresh))
 }
 
 fn stamp(t: DateTime<Utc>) -> String {
@@ -261,7 +278,16 @@ pub async fn refresh_all(
     let _guard = market.running.lock().await;
     let mut report = RefreshReport::default();
     if market.enabled() {
-        match targets(db, portfolio, None, min_age, include_failing).await {
+        match targets(
+            db,
+            portfolio,
+            None,
+            min_age,
+            include_failing,
+            market.config.history_days,
+        )
+        .await
+        {
             Ok((due, fresh)) => {
                 report.skipped = fresh;
                 for t in due {
@@ -292,7 +318,8 @@ pub async fn refresh_instrument(db: &SqlitePool, market: &Market, instrument: Uu
     let work = async {
         let _guard = market.running.lock().await;
         let id = instrument.to_string();
-        let Ok((due, _)) = targets(db, None, Some(&id), MIN_AGE, true).await else {
+        let Ok((due, _)) = targets(db, None, Some(&id), MIN_AGE, true, market.config.history_days).await
+        else {
             return;
         };
         for t in due {
@@ -334,8 +361,8 @@ async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(),
             .execute(db)
             .await
             .map_err(|e| e.to_string())?;
-            if !t.history_loaded && market.config.history_days > 0 {
-                load_history(db, market, t, fetched.source).await;
+            if let Some(from) = t.load_history_from {
+                load_history(db, market, t, from, fetched.source).await;
             }
             Ok(())
         }
@@ -358,9 +385,14 @@ async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(),
     }
 }
 
-async fn load_history(db: &SqlitePool, market: &Market, t: &Target, preferred: &'static str) {
+async fn load_history(
+    db: &SqlitePool,
+    market: &Market,
+    t: &Target,
+    from: NaiveDate,
+    preferred: &'static str,
+) {
     let to = Utc::now().date_naive();
-    let from = to - chrono::Duration::days(i64::from(market.config.history_days));
     // Ask the provider that just answered first, so history and price match.
     let mut lookup = t.lookup.clone();
     if let Ok(symbols) = current_symbols(db, &t.id).await {
@@ -373,10 +405,13 @@ async fn load_history(db: &SqlitePool, market: &Market, t: &Target, preferred: &
                 warn!(instrument = %t.name, error = %e, "cannot store history");
                 return;
             }
-            let _ = sqlx::query("UPDATE quote_sync_state SET history_loaded = 1 WHERE instrument_id = ?")
-                .bind(&t.id)
-                .execute(db)
-                .await;
+            let _ = sqlx::query(
+                "UPDATE quote_sync_state SET history_loaded = 1, history_from = ? WHERE instrument_id = ?",
+            )
+            .bind(from.format("%Y-%m-%d").to_string())
+            .bind(&t.id)
+            .execute(db)
+            .await;
         }
         Err(e) => info!(instrument = %t.name, error = %e, "no price history"),
     }

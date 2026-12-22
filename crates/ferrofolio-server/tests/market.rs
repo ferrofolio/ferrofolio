@@ -46,9 +46,11 @@ async fn bf_symbols() -> impl IntoResponse {
 async fn bf_history(Query(q): Params) -> impl IntoResponse {
     if q.get("symbol").map(String::as_str) == Some(&format!("XETR:{WORLD}")) {
         let t = now();
+        let from: i64 = q["from"].parse().unwrap();
         Json(
-            json!({"s": "ok", "t": [t - 2 * 86_400, t - 86_400], "o": [120.0, 121.0], "h": [121.0, 122.0],
-                    "l": [119.0, 120.0], "c": [120.5, 121.5], "v": [1000.0, null]}),
+            json!({"s": "ok", "t": [from, t - 2 * 86_400, t - 86_400], "o": [80.0, 120.0, 121.0],
+                    "h": [80.0, 121.0, 122.0], "l": [80.0, 119.0, 120.0], "c": [80.0, 120.5, 121.5],
+                    "v": [1000.0, 1000.0, null]}),
         )
     } else {
         Json(json!({"s": "no_data"}))
@@ -321,4 +323,84 @@ async fn prices_come_from_providers_with_fallback_fx_and_manual_mode() {
     assert_eq!(info["providers"][1]["name"], "Yahoo Finance");
     assert_eq!(info["interval_minutes"], 240);
     assert_eq!(info["fx_rates"], true);
+}
+
+#[tokio::test]
+async fn prices_reach_back_to_the_first_trade() {
+    let s = Server::new().await;
+    let (_, p) = s
+        .call(Method::POST, "/api/v1/portfolios", Some(json!({"name": "Mine"})))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap());
+    let (_, depot) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            Some(json!({"name": "Depot", "kind": "brokerage"})),
+        )
+        .await;
+    let (_, world) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts/{}/holdings", depot["id"].as_str().unwrap()),
+            Some(json!({"name": "All-World", "isin": WORLD, "asset_class": "etf", "quantity": "0"})),
+        )
+        .await;
+    let holding = format!("{base}/holdings/{}", world["id"].as_str().unwrap());
+    // The same security elsewhere, without trades.
+    let (_, other) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            Some(json!({"name": "Depot 2", "kind": "brokerage"})),
+        )
+        .await;
+    let other = format!("{base}/accounts/{}", other["id"].as_str().unwrap());
+    s.call(
+        Method::POST,
+        &format!("{other}/holdings"),
+        Some(json!({"name": "All-World", "isin": WORLD, "asset_class": "etf", "quantity": "5"})),
+    )
+    .await;
+    let day = |ago: i64| {
+        (chrono::Utc::now().date_naive() - chrono::Duration::days(ago))
+            .format("%Y-%m-%d")
+            .to_string()
+    };
+    let first = async |of: &str| {
+        let (_, h) = s.call(Method::GET, &format!("{of}/history"), None).await;
+        h["points"][0]["day"].as_str().unwrap().to_owned()
+    };
+    let buy = async |ago: i64| {
+        let (status, t) = s
+            .call(
+                Method::POST,
+                &format!("{holding}/transactions"),
+                Some(json!({"kind": "buy", "day": day(ago), "quantity": "1", "price": "80"})),
+            )
+            .await;
+        assert_eq!(status, 201, "{t}");
+    };
+    let refresh = async || {
+        let (_, report) = s
+            .call(Method::POST, &format!("{base}/quotes/refresh"), None)
+            .await;
+        (report["updated"].clone(), report["skipped"].clone())
+    };
+    assert_eq!(first(&holding).await, day(30), "the configured days");
+
+    buy(10).await;
+    assert_eq!(refresh().await, (json!(0), json!(1)), "covered already");
+
+    buy(800).await;
+    assert_eq!(refresh().await, (json!(1), json!(0)));
+    assert_eq!(first(&holding).await, day(800));
+    assert_eq!(first(&other).await, day(30), "nobody knows about it before");
+    assert_eq!(refresh().await, (json!(0), json!(1)), "loaded once");
+
+    // Not further back than the ten years the setting allows.
+    buy(5000).await;
+    assert_eq!(refresh().await, (json!(1), json!(0)));
+    assert_eq!(first(&holding).await, day(3660));
+    assert_eq!(refresh().await, (json!(0), json!(1)));
 }

@@ -16,7 +16,7 @@ use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    CardTitle, ErrorAlert, Field, Input, LongList, Select,
 };
 
 /// The inline forms of the interest and bookings cards, kept at page level
@@ -268,6 +268,8 @@ pub fn Bookings(
     aid: Uuid,
     currency: Currency,
     bookings: Vec<Booking>,
+    /// How many of them are listed.
+    shown: RwSignal<usize>,
     /// The last interest period, to offer booking what it earned.
     previous: Option<InterestPeriod>,
     can_edit: bool,
@@ -285,6 +287,63 @@ pub fn Bookings(
         form.field(1).set(p.end.format("%Y-%m-%d").to_string());
         form.field(2).set(edit_amount(p.estimate.amount));
         form.field(5).set("1".into());
+    };
+    let booking_row = move |b: Booking| {
+        let bid = b.id;
+        let delete = move |_| {
+            spawn_local(async move {
+                match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/bookings/{bid}")).await {
+                    Ok(()) => {
+                        let _ = reload.try_run(());
+                    }
+                    Err(e) => {
+                        let _ = error.try_set(Some(e.message));
+                    }
+                }
+            });
+        };
+        let extras = [
+            b.counterparty.clone(),
+            b.taxes.map(|t| format!("Steuern {}", money(&t))),
+            (b.source == "calculated").then(|| "automatisch berechnet".to_owned()),
+            (b.source == "enable_banking").then(|| "von der Bank".to_owned()),
+            b.note.clone(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let (sign, class) = if b.kind.is_credit() {
+            ("+", "text-emerald-600 dark:text-emerald-400")
+        } else {
+            ("−", "")
+        };
+        let variant = match b.kind {
+            BookingKind::Interest => BadgeVariant::Default,
+            BookingKind::Deposit => BadgeVariant::Secondary,
+            _ => BadgeVariant::Outline,
+        };
+        let day = b.day.format("%d.%m.%Y").to_string();
+        view! {
+            <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5">
+                <div class="flex min-w-0 items-center gap-3">
+                    <div class="text-muted-foreground hidden w-20 shrink-0 text-xs tabular-nums sm:block">{day.clone()}</div>
+                    <div class="min-w-0">
+                        <Badge variant=variant>{booking_label(b.kind)}</Badge>
+                        <div class="text-muted-foreground text-xs">
+                            <span class="sm:hidden">{day}{if extras.is_empty() { "" } else { " · " }}</span>
+                            {extras.clone()}
+                        </div>
+                    </div>
+                </div>
+                <div class="flex shrink-0 items-center gap-1">
+                    <span class=format!("text-sm font-medium tabular-nums {class}")>{format!("{sign}{}", money(&b.amount))}</span>
+                    <Show when=move || can_edit>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                    </Show>
+                </div>
+            </div>
+        }
     };
     view! {
         <Card>
@@ -329,59 +388,7 @@ pub fn Bookings(
                 })}
                 <ErrorAlert message=error.into() />
                 <Show when=move || empty><p class="text-muted-foreground text-sm">"Noch keine Buchungen."</p></Show>
-                {bookings.into_iter().map(|b| {
-                    let bid = b.id;
-                    let delete = move |_| {
-                        spawn_local(async move {
-                            match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/bookings/{bid}")).await {
-                                Ok(()) => { let _ = reload.try_run(()); }
-                                Err(e) => { let _ = error.try_set(Some(e.message)); }
-                            }
-                        });
-                    };
-                    let extras = [
-                        b.counterparty.clone(),
-                        b.taxes.map(|t| format!("Steuern {}", money(&t))),
-                        (b.source == "calculated").then(|| "automatisch berechnet".to_owned()),
-                        (b.source == "enable_banking").then(|| "von der Bank".to_owned()),
-                        b.note.clone(),
-                    ]
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>()
-                    .join(" · ");
-                    let (sign, class) = if b.kind.is_credit() {
-                        ("+", "text-emerald-600 dark:text-emerald-400")
-                    } else {
-                        ("−", "")
-                    };
-                    let variant = match b.kind {
-                        BookingKind::Interest => BadgeVariant::Default,
-                        BookingKind::Deposit => BadgeVariant::Secondary,
-                        _ => BadgeVariant::Outline,
-                    };
-                    let day = b.day.format("%d.%m.%Y").to_string();
-                    view! {
-                        <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5">
-                            <div class="flex min-w-0 items-center gap-3">
-                                <div class="text-muted-foreground hidden w-20 shrink-0 text-xs tabular-nums sm:block">{day.clone()}</div>
-                                <div class="min-w-0">
-                                    <Badge variant=variant>{booking_label(b.kind)}</Badge>
-                                    <div class="text-muted-foreground text-xs">
-                                        <span class="sm:hidden">{day}{if extras.is_empty() { "" } else { " · " }}</span>
-                                        {extras.clone()}
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="flex shrink-0 items-center gap-1">
-                                <span class=format!("text-sm font-medium tabular-nums {class}")>{format!("{sign}{}", money(&b.amount))}</span>
-                                <Show when=move || can_edit>
-                                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
-                                </Show>
-                            </div>
-                        </div>
-                    }
-                }).collect_view()}
+                <LongList items=bookings shown row=booking_row />
             </CardContent>
         </Card>
     }
