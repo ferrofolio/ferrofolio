@@ -450,7 +450,7 @@ pub async fn begin_immediate(state: &AppState) -> ApiResult<sqlx::Transaction<'s
         (status = 201, description = "Account created and signed in", body = Session),
         (status = 403, description = "Sign-up not allowed", body = ferrofolio_types::ApiError),
         (status = 409, description = "Username taken", body = ferrofolio_types::ApiError),
-        (status = 422, description = "Invalid input", body = ferrofolio_types::ApiError)
+        (status = 422, description = "Invalid input, or `weak_password`", body = ferrofolio_types::ApiError)
     )
 )]
 pub async fn signup(
@@ -605,7 +605,8 @@ pub async fn me(user: CurrentUser) -> Json<User> {
     request_body = ChangePasswordRequest,
     responses(
         (status = 204, description = "Password changed"),
-        (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError)
+        (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
+        (status = 422, description = "New password too short, or `weak_password`", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]

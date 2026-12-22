@@ -13,9 +13,27 @@ use crate::error::{ApiResult, AppError};
 
 pub const MAX_LENGTH: usize = 1024;
 
-/// Guesses every attacker tries, on top of the word lists of zxcvbn, which
-/// are mostly English.
-const COMMON: [&str; 2] = ["ferrofolio", "passwort"];
+/// How much of a password is judged. The time zxcvbn needs explodes with
+/// length and symbols, and anyone can send a password to sign up with.
+const JUDGED_CHARS: usize = 32;
+
+/// Common guesses that neither word list has.
+const COMMON: [&str; 10] = [
+    "ferrofolio",
+    "passwort",
+    "meinpasswort",
+    "ichliebedich",
+    "qwertzuiop",
+    "asdfghjkl",
+    "yxcvbnm",
+    "sparkasse",
+    "volksbank",
+    "lieblingsmensch",
+];
+
+/// German words by frequency; the lists of zxcvbn are mostly English. For the
+/// source and licence see `german-words.NOTICE.md`.
+const GERMAN: &str = include_str!("german-words.txt");
 
 pub fn validate(password: &str) -> ApiResult<()> {
     if !is_long_enough(password) {
@@ -47,13 +65,19 @@ pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> 
 
 /// Whether guessing takes more than 10^10 attempts.
 fn is_hard_to_guess(password: &str, personal: &[&str]) -> bool {
+    let judged: String = password.chars().take(JUDGED_CHARS).collect();
+    let lower = judged.to_lowercase();
+    // zxcvbn ranks words by position, so words that do not occur keep their
+    // place but not their cost.
+    let german = GERMAN.lines().map(|w| if lower.contains(w) { w } else { "" });
     let words = personal
         .iter()
         .flat_map(|p| std::iter::once(*p).chain(p.split(|c: char| !c.is_alphanumeric())))
         .filter(|w| w.chars().count() > 2)
         .chain(COMMON)
+        .chain(german)
         .collect::<Vec<_>>();
-    zxcvbn::zxcvbn(password, &words).score() == zxcvbn::Score::Four
+    zxcvbn::zxcvbn(&judged, &words).score() == zxcvbn::Score::Four
 }
 
 pub async fn hash(password: String) -> anyhow::Result<String> {
@@ -139,6 +163,29 @@ mod tests {
     }
 
     #[test]
+    fn german_words_with_a_few_extras_are_easy_to_guess() {
+        for password in [
+            "Kartoffelsalat",
+            "Lieblingsfarbe1",
+            "Geburtstag1985!",
+            "MeinPasswort2026!",
+            "ichliebedich123",
+            "Sparkasse2026!!",
+            "QWERTZuiop1234!",
+        ] {
+            assert!(!is_hard_to_guess(password, &[]), "{password}");
+        }
+    }
+
+    #[test]
+    fn checking_a_password_full_of_substitutions_stays_cheap() {
+        let password = "4@8({[<369!1|0$57+%2".repeat(50);
+        let start = std::time::Instant::now();
+        is_hard_to_guess(&password, &[]);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
     fn personal_details_are_easy_to_guess() {
         let personal = ["erika.mustermann", "Erika Mustermann"];
         for password in ["Erika.Mustermann1", "MustermannErika99", "mustermann-2026"] {
@@ -154,6 +201,8 @@ mod tests {
             "hukwoq-9fuxpy-Vyrcyg",
             "Kaffee Fenster Wolke",
             "correct horse battery",
+            "Tisch Lampe Regen Schuh",
+            "Donaudampfschifffahrt Regenschirm Kaffee",
         ] {
             assert!(is_hard_to_guess(password, &["max"]), "{password}");
         }

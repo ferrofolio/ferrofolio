@@ -207,7 +207,7 @@ pub fn LoginPage() -> impl IntoView {
                 </Field>
                 {signup.then(|| view! {
                     <Field label="Anzeigename (optional)" r#for="display_name">
-                        <Input id="display_name" value=display_name autocomplete="name" attr:name="name" />
+                        <Input id="display_name" value=display_name autocomplete="name" attr:name="display_name" />
                     </Field>
                     {needs_invitation.then(|| view! {
                         <Field label="Einladung" r#for="invitation">
@@ -223,7 +223,13 @@ pub fn LoginPage() -> impl IntoView {
                 })}
 
                 {passkeys.then(|| view! {
-                    <Button disabled=busy on_click=Callback::new(move |_| use_passkey())>
+                    // Without passwords this is the submit button, so Enter
+                    // works and stops working while a request is running.
+                    <Button
+                        submit=!password_enabled
+                        disabled=busy
+                        on_click=Callback::new(move |_| if password_enabled { use_passkey() })
+                    >
                         {if signup { "Mit Passkey registrieren" } else { "Mit Passkey anmelden" }}
                     </Button>
                 })}
@@ -359,10 +365,13 @@ pub fn LoginPage() -> impl IntoView {
                     <Show when=move || can_signup || mode.get() == Mode::Signup>
                         <button
                             type="button"
-                            class="text-muted-foreground hover:text-foreground text-sm underline-offset-4 hover:underline"
+                            class="text-muted-foreground hover:text-foreground text-sm underline-offset-4 hover:underline disabled:pointer-events-none disabled:opacity-50"
+                            disabled=move || busy.get()
                             on:click=move |_| {
                                 error.set(None);
+                                password.set(String::new());
                                 repeat.set(String::new());
+                                rejected.set(None);
                                 submitted.set(false);
                                 password_visible.set(false);
                                 repeat_visible.set(false);
@@ -390,11 +399,11 @@ fn focus(id: &str) {
 fn Rule(
     #[prop(optional, into)] met: Signal<bool>,
     #[prop(into)] failed: Signal<bool>,
-    #[prop(into)] text: String,
+    #[prop(into)] text: Signal<String>,
 ) -> impl IntoView {
     view! {
         <li class=move || match (met.get(), failed.get()) {
-            (true, _) => "flex gap-1.5 text-emerald-600 dark:text-emerald-400",
+            (true, _) => "flex gap-1.5 text-emerald-700 dark:text-emerald-400",
             (false, true) => "text-destructive flex gap-1.5",
             (false, false) => "text-muted-foreground flex gap-1.5",
         }>
@@ -414,16 +423,19 @@ fn Rule(
                     (false, false) => "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
                 } />
             </svg>
-            <span>
-                <span class="sr-only">
-                    {move || match (met.get(), failed.get()) {
-                        (true, _) => "Erfüllt: ",
-                        (false, true) => "Nicht erfüllt: ",
-                        (false, false) => "",
-                    }}
-                </span>
-                {text}
-            </span>
+            <Show
+                when=move || failed.get()
+                fallback=move || view! {
+                    <span>
+                        <Show when=move || met.get()>
+                            <span class="sr-only">"Erfüllt: "</span>
+                        </Show>
+                        {text}
+                    </span>
+                }
+            >
+                <span role="alert"><span class="sr-only">"Nicht erfüllt: "</span>{text}</span>
+            </Show>
         </li>
     }
 }

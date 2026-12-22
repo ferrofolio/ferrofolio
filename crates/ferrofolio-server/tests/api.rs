@@ -244,6 +244,11 @@ async fn new_passwords_must_be_long_and_hard_to_guess() {
         assert_eq!(res.body["code"], code, "{}", res.body);
     }
 
+    let body =
+        json!({"username": "erika", "password": "mustermann-2026", "display_name": "Erika Mustermann"});
+    let res = s.post("/api/v1/auth/signup", None, body).await;
+    assert_eq!(res.body["code"], "weak_password", "{}", res.body);
+
     let token = s.user("erika.mustermann", None).await;
     for (password, code) in weak {
         let body = json!({"current_password": "correct horse battery", "new_password": password});
@@ -251,6 +256,29 @@ async fn new_passwords_must_be_long_and_hard_to_guess() {
         assert_eq!(res.status, 422, "{password}");
         assert_eq!(res.body["code"], code, "{}", res.body);
     }
+}
+
+#[tokio::test]
+async fn a_password_from_before_the_rules_still_works_until_it_is_changed() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let hash = ferrofolio_server::auth::password::hash("short".into())
+        .await
+        .unwrap();
+    sqlx::query("UPDATE credentials SET password_hash = ?")
+        .bind(hash)
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    let body = json!({"username": "alice", "password": "short"});
+    let res = s.post("/api/v1/auth/login", None, body).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let token = res.body["token"].as_str().unwrap().to_owned();
+
+    let body = json!({"current_password": "short", "new_password": "an even longer password"});
+    let res = s.post("/api/v1/auth/password", Some(&token), body).await;
+    assert_eq!(res.status, 204, "{}", res.body);
 }
 
 #[tokio::test]
