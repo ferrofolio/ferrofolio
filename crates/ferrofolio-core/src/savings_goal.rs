@@ -50,7 +50,8 @@ pub struct Goal {
 /// Priorities are served one after the other. Within one, a goal uses its
 /// links in order, and goals that meet on a source share it by weight. A goal
 /// that is full leaves its share to the others. In the end no goal is short
-/// of money that is left on some source only because of who was served where.
+/// of money that is left on some source only because of who was served where,
+/// and each goal is on the sources it prefers as far as the others allow.
 pub fn distribute(sources: &[Source], goals: &[Goal]) -> Vec<Vec<Decimal>> {
     let mut plan = Plan::new(sources, goals);
     let priorities: BTreeSet<u8> = goals.iter().map(|g| g.priority).collect();
@@ -167,6 +168,14 @@ fn share_out(available: i128, needs: &[i128], weights: &[i128]) -> Vec<i128> {
     out
 }
 
+/// A goal's money going from one source to another.
+#[derive(Clone, Copy)]
+struct Move {
+    goal: usize,
+    from: usize,
+    to: usize,
+}
+
 struct Plan<'a> {
     sources: &'a [Source],
     goals: &'a [Goal],
@@ -218,6 +227,7 @@ impl<'a> Plan<'a> {
         while let Some(source) = self.make_room(&level) {
             self.give(source, &level);
         }
+        while self.move_up() || self.trade() {}
     }
 
     /// Shares a source's free money among the goals of one priority.
@@ -239,6 +249,68 @@ impl<'a> Plan<'a> {
         }
     }
 
+    /// Moves up to `limit` along a chain, as much as every goal in it has to
+    /// move, and returns how much that was.
+    fn apply(&mut self, chain: &[Move], limit: i128) -> i128 {
+        let amount = chain
+            .iter()
+            .map(|m| self.given[m.goal][m.from])
+            .fold(limit, i128::min);
+        for m in chain {
+            self.given[m.goal][m.from] -= amount;
+            self.given[m.goal][m.to] += amount;
+        }
+        amount
+    }
+
+    /// Moves a goal's money to a source it prefers and that has money left.
+    fn move_up(&mut self) -> bool {
+        for (goal, links) in self.goals.iter().map(|g| &g.links).enumerate() {
+            for (at, from) in links.iter().map(|l| l.source).enumerate() {
+                for to in links[..at].iter().map(|l| l.source) {
+                    if self.free[to] > 0 && self.given[goal][from] > 0 {
+                        let moved = self.apply(&[Move { goal, from, to }], self.free[to]);
+                        self.free[to] -= moved;
+                        self.free[from] += moved;
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Lets goals that are on each other's preferred sources change places.
+    /// Every goal keeps its amount.
+    fn trade(&mut self) -> bool {
+        for start in 0..self.sources.len() {
+            let mut reached: Vec<Option<Move>> = vec![None; self.sources.len()];
+            let mut queue = VecDeque::from([start]);
+            while let Some(from) = queue.pop_front() {
+                for (goal, links) in self.goals.iter().map(|g| &g.links).enumerate() {
+                    if self.given[goal][from] == 0 {
+                        continue;
+                    }
+                    for to in links.iter().map(|l| l.source).take_while(|&s| s != from) {
+                        if reached[to].is_none() {
+                            reached[to] = Some(Move { goal, from, to });
+                            queue.push_back(to);
+                        }
+                    }
+                }
+            }
+            if let Some(last) = reached[start] {
+                let back = std::iter::successors(Some(last), |m| {
+                    (m.from != start).then(|| reached[m.from]).flatten()
+                });
+                let circle: Vec<Move> = back.collect();
+                self.apply(&circle, i128::MAX);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Frees money on a source that a goal of `level` is short on, by moving
     /// goals to other sources they are linked to, and returns that source.
     /// Nobody loses anything. This follows the shortest chain of moves, like
@@ -258,17 +330,10 @@ impl<'a> Plan<'a> {
                 let mut chain = Vec::new();
                 let mut at = source;
                 while let Some((goal, to)) = moves[at] {
-                    chain.push((goal, at, to));
+                    chain.push(Move { goal, from: at, to });
                     at = to;
                 }
-                let amount = chain
-                    .iter()
-                    .map(|&(goal, from, _)| self.given[goal][from])
-                    .fold(wanted.min(self.free[at]), i128::min);
-                for (goal, from, to) in chain {
-                    self.given[goal][from] -= amount;
-                    self.given[goal][to] += amount;
-                }
+                let amount = self.apply(&chain, wanted.min(self.free[at]));
                 self.free[at] -= amount;
                 self.free[source] += amount;
                 return Some(source);
@@ -417,6 +482,25 @@ mod tests {
             &[goal(1, dec!(1000), &[0, 1]), goal(2, dec!(800), &[0])],
         );
         assert_eq!(parts, [vec![dec!(200), dec!(800)], vec![dec!(800)]]);
+    }
+
+    #[test]
+    fn a_goal_that_moves_takes_the_next_account_in_its_order() {
+        let parts = distribute(
+            &[source(dec!(1000)), source(dec!(1000)), source(dec!(1000))],
+            &[goal(1, dec!(1000), &[1, 2, 0]), goal(2, dec!(800), &[1])],
+        );
+        assert_eq!(parts, [vec![dec!(200), dec!(800), dec!(0)], vec![dec!(800)]]);
+    }
+
+    #[test]
+    fn goals_with_opposite_orders_each_use_their_first_account() {
+        let goals = [goal(1, dec!(1000), &[0, 1]), goal(1, dec!(1000), &[1, 0])];
+        let parts = distribute(&[source(dec!(1000)), source(dec!(1000))], &goals);
+        assert_eq!(parts, [[dec!(1000), dec!(0)], [dec!(1000), dec!(0)]]);
+        // When the money is short, the order does not change who gets how much.
+        let parts = distribute(&[source(dec!(1000)), source(dec!(200))], &goals);
+        assert_eq!(parts, [[dec!(600), dec!(0)], [dec!(200), dec!(400)]]);
     }
 
     #[test]
@@ -627,6 +711,29 @@ mod tests {
                     "case {case}: more than the account holds"
                 );
             }
+            let mut free: Vec<Decimal> = sources.iter().map(|s| s.amount.max(Decimal::ZERO)).collect();
+            for (goal, part) in goals.iter().zip(&parts) {
+                for (link, amount) in goal.links.iter().zip(part) {
+                    free[link.source] -= amount;
+                }
+            }
+            // Pairs of a source some goal's money is on and one it prefers.
+            let mut wishes = Vec::new();
+            for (goal, part) in goals.iter().zip(&parts) {
+                for (at, _) in part.iter().enumerate().filter(|(_, p)| !p.is_zero()) {
+                    for better in &goal.links[..at] {
+                        assert!(
+                            free[better.source].is_zero(),
+                            "case {case}: a preferred account has money left"
+                        );
+                        wishes.push((goal.links[at].source, better.source));
+                    }
+                }
+            }
+            assert!(
+                wishes.iter().all(|&(from, to)| !wishes.contains(&(to, from))),
+                "case {case}: two goals could swap accounts"
+            );
             for priority in 1..=3 {
                 let (served, got): (Vec<&Goal>, Vec<Decimal>) = goals
                     .iter()

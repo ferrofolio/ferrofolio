@@ -55,7 +55,7 @@ WITH named AS (
     SELECT r.*, COALESCE(
         r.target_currency,
         (SELECT l.currency FROM reserve_links l WHERE l.reserve_id = r.id
-         ORDER BY l.fixed IS NULL, l.name, l.account_id LIMIT 1),
+         ORDER BY l.currency <> p.base_currency, l.fixed IS NULL, l.name, l.account_id LIMIT 1),
         p.base_currency) AS currency
     FROM reserves r
     JOIN portfolios p ON p.id = r.portfolio_id

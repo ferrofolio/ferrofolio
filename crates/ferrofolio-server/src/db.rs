@@ -102,7 +102,7 @@ mod tests {
                  ('cash', 'p', 'Cash', 'cash', 'EUR', 0),
                  ('old', 'p', 'Old', 'cash', 'EUR', 1),
                  ('savings', 'p', 'Savings', 'savings', 'EUR', 0),
-                 ('dollars', 'p', 'Dollars', 'savings', 'USD', 0),
+                 ('dollars', 'p', 'A dollar account', 'savings', 'USD', 0),
                  ('fixed', 'p', 'Fixed', 'fixed_term', 'EUR', 0),
                  ('card', 'p', 'Card', 'credit_card', 'EUR', 0),
                  ('depot', 'p', 'Depot', 'brokerage', 'EUR', 0);
@@ -112,7 +112,8 @@ mod tests {
                  ('emergency', 'p', 'Emergency', 'emergency', NULL, NULL, '3'),
                  ('holiday', 'p', 'Holiday', 'instant_access', '5000', 'EUR', '4'),
                  ('car', 'p', 'Car', 'custom', '20000', 'EUR', '5'),
-                 ('trip', 'p', 'Trip', 'custom', NULL, NULL, '6');
+                 ('trip', 'p', 'Trip', 'custom', NULL, NULL, '6'),
+                 ('mixed', 'p', 'Mixed', 'custom', NULL, NULL, '7');
              INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES
                  ('savings', 'emergency', 0, 'fixed', '6000'),
                  ('savings', 'holiday', 1, 'remainder', NULL),
@@ -120,7 +121,9 @@ mod tests {
                  ('depot', 'car', 1, 'fixed', '100'),
                  ('card', 'car', 0, 'remainder', NULL),
                  ('dollars', 'holiday', 0, 'percent', '50'),
-                 ('dollars', 'trip', 1, 'percent', '50');",
+                 ('dollars', 'trip', 1, 'percent', '50'),
+                 ('dollars', 'mixed', 2, 'fixed', '100'),
+                 ('depot', 'mixed', 2, 'fixed', '300');",
         )
         .execute(&pool)
         .await
@@ -152,6 +155,8 @@ mod tests {
                 goal("holiday", 2, "5000", "EUR", 4),
                 goal("car", 1, "20000", "EUR", 5),
                 goal("trip", 2, "0.00", "USD", 6),
+                // One currency per goal: the portfolio's, if any account has it.
+                goal("mixed", 1, "300.00", "EUR", 7),
             ]
         );
         let links: Vec<(String, String, i64)> = sqlx::query_as(
@@ -172,6 +177,7 @@ mod tests {
                 link("emergency", "depot", 0),
                 link("emergency", "savings", 1),
                 link("holiday", "savings", 0),
+                link("mixed", "depot", 0),
                 link("trip", "dollars", 0),
             ]
         );
