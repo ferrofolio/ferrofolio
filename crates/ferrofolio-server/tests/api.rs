@@ -240,7 +240,7 @@ async fn new_passwords_must_be_long_and_hard_to_guess() {
     for (password, code) in weak {
         let body = json!({"username": "erika.mustermann", "password": password});
         let res = s.post("/api/v1/auth/signup", None, body).await;
-        assert_eq!(res.status, 422, "{password}");
+        assert_eq!(res.status, 422, "{}", res.body);
         assert_eq!(res.body["code"], code, "{}", res.body);
     }
 
@@ -253,7 +253,7 @@ async fn new_passwords_must_be_long_and_hard_to_guess() {
     for (password, code) in weak {
         let body = json!({"current_password": "correct horse battery", "new_password": password});
         let res = s.post("/api/v1/auth/password", Some(&token), body).await;
-        assert_eq!(res.status, 422, "{password}");
+        assert_eq!(res.status, 422, "{}", res.body);
         assert_eq!(res.body["code"], code, "{}", res.body);
     }
 }
@@ -262,7 +262,8 @@ async fn new_passwords_must_be_long_and_hard_to_guess() {
 async fn a_password_from_before_the_rules_still_works_until_it_is_changed() {
     let s = TestServer::new(&[]).await;
     s.user("alice", None).await;
-    let hash = ferrofolio_server::auth::password::hash("short".into())
+    let short = "x".repeat(5);
+    let hash = ferrofolio_server::auth::password::hash(short.clone())
         .await
         .unwrap();
     sqlx::query("UPDATE credentials SET password_hash = ?")
@@ -271,12 +272,12 @@ async fn a_password_from_before_the_rules_still_works_until_it_is_changed() {
         .await
         .unwrap();
 
-    let body = json!({"username": "alice", "password": "short"});
+    let body = json!({"username": "alice", "password": short});
     let res = s.post("/api/v1/auth/login", None, body).await;
     assert_eq!(res.status, 200, "{}", res.body);
     let token = res.body["token"].as_str().unwrap().to_owned();
 
-    let body = json!({"current_password": "short", "new_password": "an even longer password"});
+    let body = json!({"current_password": short, "new_password": "an even longer password"});
     let res = s.post("/api/v1/auth/password", Some(&token), body).await;
     assert_eq!(res.status, 204, "{}", res.body);
 }

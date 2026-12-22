@@ -64,8 +64,8 @@ pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> 
 }
 
 /// Whether guessing takes more than 10^10 attempts.
-fn is_hard_to_guess(password: &str, personal: &[&str]) -> bool {
-    let judged: String = password.chars().take(JUDGED_CHARS).collect();
+fn is_hard_to_guess(candidate: &str, personal: &[&str]) -> bool {
+    let judged: String = candidate.chars().take(JUDGED_CHARS).collect();
     let lower = judged.to_lowercase();
     // zxcvbn ranks words by position, so words that do not occur keep their
     // place but not their cost.
@@ -142,13 +142,13 @@ mod tests {
     #[test]
     fn enforces_length() {
         assert!(validate("short").is_err());
-        assert!(validate("long enough password").is_ok());
+        assert!(validate(&"x".repeat(MIN_LENGTH)).is_ok());
         assert!(validate(&"x".repeat(MAX_LENGTH + 1)).is_err());
     }
 
     #[test]
     fn long_but_common_patterns_are_easy_to_guess() {
-        for password in [
+        for candidate in [
             "",
             "aaaaaaaaaaaaaa",
             "12345678901234",
@@ -158,13 +158,13 @@ mod tests {
             "Sommer2026!!!!",
             "Ferrofolio2026!",
         ] {
-            assert!(!is_hard_to_guess(password, &[]), "{password}");
+            assert!(!is_hard_to_guess(candidate, &[]), "{candidate}");
         }
     }
 
     #[test]
     fn german_words_with_a_few_extras_are_easy_to_guess() {
-        for password in [
+        for candidate in [
             "Kartoffelsalat",
             "Lieblingsfarbe1",
             "Geburtstag1985!",
@@ -173,7 +173,7 @@ mod tests {
             "Sparkasse2026!!",
             "QWERTZuiop1234!",
         ] {
-            assert!(!is_hard_to_guess(password, &[]), "{password}");
+            assert!(!is_hard_to_guess(candidate, &[]), "{candidate}");
         }
     }
 
@@ -188,15 +188,15 @@ mod tests {
     #[test]
     fn personal_details_are_easy_to_guess() {
         let personal = ["erika.mustermann", "Erika Mustermann"];
-        for password in ["Erika.Mustermann1", "MustermannErika99", "mustermann-2026"] {
-            assert!(is_hard_to_guess(password, &[]), "{password}");
-            assert!(!is_hard_to_guess(password, &personal), "{password}");
+        for candidate in ["Erika.Mustermann1", "MustermannErika99", "mustermann-2026"] {
+            assert!(is_hard_to_guess(candidate, &[]), "{candidate}");
+            assert!(!is_hard_to_guess(candidate, &personal), "{candidate}");
         }
     }
 
     #[test]
     fn generated_passwords_and_passphrases_are_hard_to_guess() {
-        for password in [
+        for candidate in [
             "vT7#kQ2m!xLp9Z",
             "hukwoq-9fuxpy-Vyrcyg",
             "Kaffee Fenster Wolke",
@@ -204,7 +204,7 @@ mod tests {
             "Tisch Lampe Regen Schuh",
             "Donaudampfschifffahrt Regenschirm Kaffee",
         ] {
-            assert!(is_hard_to_guess(password, &["max"]), "{password}");
+            assert!(is_hard_to_guess(candidate, &["max"]), "{candidate}");
         }
     }
 }

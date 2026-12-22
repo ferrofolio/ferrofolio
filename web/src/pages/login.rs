@@ -442,11 +442,11 @@ fn Rule(
 
 /// Until the form is submitted, a repeat that is right so far is no mismatch,
 /// so the message does not show from the first character on.
-fn repeat_mismatch(password: &str, repeat: &str, submitted: bool) -> bool {
+fn repeat_mismatch(first: &str, repeat: &str, submitted: bool) -> bool {
     if submitted {
-        repeat != password
+        repeat != first
     } else {
-        !password.starts_with(repeat)
+        !first.starts_with(repeat)
     }
 }
 
