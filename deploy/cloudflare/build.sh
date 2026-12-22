@@ -9,6 +9,11 @@ set -euo pipefail
 TRUNK_VERSION=0.22.2
 REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 
+if bash "$REPO_ROOT/deploy/cloudflare/preview-skipped.sh"; then
+  echo "Preview skipped, nothing to build"
+  exit 0
+fi
+
 if ! command -v cargo >/dev/null 2>&1; then
   echo "Installing Rust"
   curl --proto '=https' --tlsv1.2 -sSf -o /tmp/rustup-init \

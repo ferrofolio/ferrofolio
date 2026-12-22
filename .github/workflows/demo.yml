@@ -6,7 +6,37 @@ name: Cloudflare demo
 on:
   push:
     branches: [main]
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!docs/**"
+      - "!.github/**"
+      - "!docker/**"
+      - "!scripts/**"
+      - "!LICENSE"
+      - "!.gitignore"
+      - "!.dockerignore"
+      - "!docker-compose.example.yml"
+      - "!rustfmt.toml"
+      - "!release-please-config.json"
+      - "!.release-please-manifest.json"
+      - .github/workflows/demo.yml
   pull_request:
+    paths:
+      - "**"
+      - "!**/*.md"
+      - "!docs/**"
+      - "!.github/**"
+      - "!docker/**"
+      - "!scripts/**"
+      - "!LICENSE"
+      - "!.gitignore"
+      - "!.dockerignore"
+      - "!docker-compose.example.yml"
+      - "!rustfmt.toml"
+      - "!release-please-config.json"
+      - "!.release-please-manifest.json"
+      - .github/workflows/demo.yml
 
 permissions:
   contents: read
