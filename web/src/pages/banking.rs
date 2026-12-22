@@ -417,6 +417,8 @@ fn AppForm(
         };
         // Choosing the same file again must fire another change event.
         input.set_value("");
+        uploaded.set(None);
+        file_error.set(None);
         pending.set(true);
         spawn_local(async move {
             let read = read_key_file(&file).await;
@@ -428,17 +430,23 @@ fn AppForm(
                     return;
                 }
             };
-            let status = if found.app_id.is_some() {
-                "Application-ID und Schlüssel übernommen."
-            } else {
-                "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein oder prüfe, ob sie passt."
+            let id_missing = app_id
+                .try_with_untracked(|id| id.trim().is_empty())
+                .unwrap_or(true);
+            let status = match (&found.app_id, id_missing) {
+                (Some(_), _) => "Application-ID und Schlüssel übernommen.",
+                (None, true) => {
+                    "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein."
+                }
+                (None, false) => {
+                    "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte prüfe, ob die eingetragene passt."
+                }
             };
             if let Some(id) = found.app_id {
                 let _ = app_id.try_set(id);
             }
             let _ = key.try_set(found.private_key);
             let _ = uploaded.try_set(Some(status));
-            let _ = file_error.try_set(None);
             let _ = error.try_set(None);
         });
     };
@@ -790,6 +798,14 @@ AgEB
 MBsCAQACAQECAQECAQECAQECAQECAQECAQECAQE=
 -----END RSA PRIVATE KEY-----
 ";
+    const INCOMPLETE_PKCS1_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
+MBgCAQACAQECAQECAQECAQECAQECAQECAQE=
+-----END RSA PRIVATE KEY-----
+";
+    const ED25519_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
+-----END PRIVATE KEY-----
+";
 
     #[test]
     fn key_file_gives_application_id_and_key() {
@@ -837,6 +853,8 @@ MBsCAQACAQECAQECAQECAQECAQECAQECAQECAQE=
             ("missing line", KEY.replace("AgEB\n-----END", "-----END")),
             ("not base64", KEY.replace("MDEC", "M?EC")),
             ("broken key data", KEY.replace("MDEC", "MDED")),
+            ("not an RSA key", ED25519_KEY.into()),
+            ("incomplete RSA key", INCOMPLETE_PKCS1_KEY.into()),
         ] {
             assert!(parse_key_file(&format!("{ID}.pem"), &text).is_none(), "{case}");
         }
