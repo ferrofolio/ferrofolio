@@ -327,8 +327,6 @@ fn callback_url(state: &AppState) -> ApiResult<String> {
     ))
 }
 
-// ------------------------------------------------------------ application
-
 type AppRow = (String, Option<String>, Option<String>, String, Option<bool>, i64);
 
 fn app_view(redirect_url: &str, row: AppRow) -> EnableBankingApp {
@@ -980,8 +978,6 @@ async fn end_session(state: &AppState, connection_id: &str, session_id: &str) ->
         ))),
     }
 }
-
-// -------------------------------------------------------------------- sync
 
 /// Preference of balance types: booked end of day first.
 fn balance_rank(kind: Option<&str>) -> u8 {

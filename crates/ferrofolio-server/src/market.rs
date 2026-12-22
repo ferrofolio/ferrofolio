@@ -99,8 +99,6 @@ pub fn spawn_scheduler(state: AppState) {
     });
 }
 
-// ------------------------------------------------------------- instruments
-
 /// Finds or creates the instrument for a position; `None` when it has
 /// nothing to look prices up by.
 pub async fn ensure_instrument(
@@ -251,8 +249,6 @@ async fn targets(
 fn stamp(t: DateTime<Utc>) -> String {
     t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
-
-// ----------------------------------------------------------------- refresh
 
 /// Refreshes every due instrument, then FX rates.
 pub async fn refresh_all(
@@ -478,8 +474,6 @@ async fn refresh_fx(db: &SqlitePool, market: &Market) -> anyhow::Result<()> {
     Ok(())
 }
 
-// ----------------------------------------------------------- reading quotes
-
 /// The newest quote of an instrument.
 #[derive(Debug, Clone)]
 pub struct LatestQuote {
@@ -540,8 +534,6 @@ pub async fn latest_rates(db: &mut sqlx::SqliteConnection) -> ApiResult<HashMap<
         .filter_map(|(c, r)| Decimal::from_str(&r).ok().map(|r| (c, r)))
         .collect())
 }
-
-// --------------------------------------------------------------------- API
 
 /// How this server gets prices.
 #[utoipa::path(

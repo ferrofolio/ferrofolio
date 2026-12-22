@@ -422,7 +422,6 @@ async fn transactions(
     }
     trades.sort_by_key(|t| t.day);
 
-    // Positions of the account by ISIN and by name (with their ISIN).
     let existing: Vec<(String, String, Option<String>, String, bool)> = sqlx::query_as(
         "SELECT id, name, isin, quantity,
                 NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id)

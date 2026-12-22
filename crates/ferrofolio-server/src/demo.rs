@@ -304,7 +304,6 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         )
         .await?;
 
-    // Accounts with a few months of balance history.
     let accounts = format!("{base}/accounts");
     let today = Utc::now().date_naive();
     let giro = s
@@ -705,7 +704,6 @@ mod tests {
         assert_eq!(summary["status"], 200);
         let holdings = &responses[&format!("GET /api/v1/portfolios/{pid}/holdings")]["body"];
         assert_eq!(holdings.as_array().unwrap().len(), 5);
-        // 6 accounts, each with itself and its balances.
         let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();
         assert_eq!(balances, 6);
         let interest = responses

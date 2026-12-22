@@ -487,8 +487,6 @@ fn summarize(
     })
 }
 
-// ------------------------------------------------------- automatic booking
-
 /// Books the interest of every account with automatic booking for each
 /// period that ended before `today` and was not booked yet. Returns how
 /// many bookings it made.
