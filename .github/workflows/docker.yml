@@ -198,8 +198,8 @@ jobs:
             docker buildx imagetools create "${args[@]}" "${repo}:${VERSION}"
           done
 
-  # Builds for consecutive commits on main run in parallel, so :edge is moved
-  # here, one run at a time, and only while the commit is still main's head.
+  # Builds for consecutive commits on main run in parallel and can finish in
+  # any order, so :edge moves only while the commit is still main's head.
   edge:
     name: Move edge tag
     needs: image
@@ -209,14 +209,12 @@ jobs:
     permissions:
       contents: read
       packages: write
-    concurrency:
-      group: docker-edge
-      cancel-in-progress: false
     steps:
       - id: head
         name: Still the head of main?
         run: |
-          head=$(git ls-remote "https://github.com/${{ github.repository }}.git" refs/heads/main | cut -f1)
+          remote=$(git ls-remote "https://github.com/${{ github.repository }}.git" refs/heads/main)
+          head="${remote%%[[:space:]]*}"
           if [ "${head}" = "${GITHUB_SHA}" ]; then
             echo "current=true" >> "$GITHUB_OUTPUT"
           else

@@ -117,11 +117,11 @@ impl BuildInfo {
         }
     }
 
-    /// An edge build still carries the version of the last release, although
-    /// it is ahead of it.
+    /// An edge build carries the version of the last release, although it is
+    /// usually ahead of it.
     pub fn version_label(&self) -> String {
         match self.channel {
-            BuildChannel::Edge => format!("nach v{}", self.version),
+            BuildChannel::Edge => format!("ab v{}", self.version),
             _ => format!("v{}", self.version),
         }
     }
@@ -251,7 +251,7 @@ mod tests {
     #[test]
     fn edge_builds_are_not_labelled_as_a_release() {
         assert_eq!(build("release", None).version_label(), "v0.3.0");
-        assert_eq!(build("edge", None).version_label(), "nach v0.3.0");
+        assert_eq!(build("edge", None).version_label(), "ab v0.3.0");
         assert_eq!(build("preview", Some("26")).version_label(), "v0.3.0");
         assert_eq!(build("dev", None).version_label(), "v0.3.0");
     }
