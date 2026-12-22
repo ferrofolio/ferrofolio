@@ -509,7 +509,7 @@ pub fn SectionHeader(
                     }).collect_view()}
                 </nav>
                 </Show>
-                {actions.map(|a| a.run())}
+                {actions.map(|a| move || a.run())}
             </div>
         </div>
     }

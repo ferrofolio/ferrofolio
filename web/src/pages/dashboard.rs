@@ -266,7 +266,8 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
         .filter(|m| !m.amount.is_zero())
         .cloned()
         .collect::<Vec<_>>();
-    let cash_hint = if unallocated.is_empty() {
+    let planned = summary.savings_goals.iter().any(|g| !g.saved.amount.is_zero());
+    let cash_hint = if unallocated.is_empty() && planned {
         "Vollständig für Sparziele verplant".to_owned()
     } else {
         format!("{} frei", totals(&unallocated))

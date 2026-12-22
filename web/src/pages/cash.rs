@@ -31,9 +31,13 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
     // Outlives a reload and is shared by both tabs, so each shows at once
     // what was changed in the other.
     let savings = Savings::new(pid, Vec::new(), Vec::new());
+    let loaded = RwSignal::new(false);
     Effect::new(move |_| {
         if let Some(Ok(d)) = data.get() {
             savings.replace(d.accounts, d.goals);
+            if !loaded.get_untracked() {
+                loaded.set(true);
+            }
         }
     });
     let adding_account = RwSignal::new(false);
@@ -42,6 +46,7 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
         nav.0.track();
         adding_account.set(false);
     });
+    let on_goals = Memo::new(move |_| nav.0.get() == Page::SavingsGoals);
     let on_accounts = move || nav.0.get() == Page::Accounts;
 
     // Each opened form gets its own callback; see `instance_done`.
@@ -64,19 +69,19 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
                 </div>
             })}
         </SectionHeader>
-        // Outside the data branch, so refreshed lists keep an open draft.
+        // Both outside the data branch, so refreshed lists keep an open draft.
         {move || (on_accounts() && adding_account.get()).then(|| view! {
             <AddAccount pid reload=instance_done(&owner, adding_account, opened, reload) />
+        })}
+        {move || (loaded.get() && on_goals.get()).then(|| view! {
+            <SavingsGoals savings base_currency can_edit />
         })}
         {move || match data.get() {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
-            Some(Ok(d)) => match nav.0.get() {
-                Page::SavingsGoals => view! { <SavingsGoals savings base_currency can_edit /> }.into_any(),
-                _ => view! {
-                    <Accounts pid accounts=d.accounts.clone() savings can_edit reload />
-                }.into_any(),
-            },
+            Some(Ok(d)) => (!on_goals.get()).then(|| view! {
+                <Accounts pid accounts=d.accounts.clone() savings can_edit reload />
+            }).into_any(),
         }}
         {move || (bank_sync() && on_accounts()).then(|| view! {
             <BankConnections pid can_edit reload_accounts=reload />
