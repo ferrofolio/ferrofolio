@@ -2,9 +2,12 @@ use std::str::FromStr;
 
 use anyhow::Context;
 use sqlx::SqlitePool;
+use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
 
 use crate::Config;
+
+static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
 /// Opens the database (creating it and its directory if needed) and applies
 /// migrations.
@@ -29,10 +32,7 @@ pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
     let pool = SqlitePool::connect_with(options)
         .await
         .context("cannot open database")?;
-    sqlx::migrate!("./migrations")
-        .run(&pool)
-        .await
-        .context("database migration failed")?;
+    MIGRATIONS.run(&pool).await.context("database migration failed")?;
     Ok(pool)
 }
 
@@ -83,5 +83,97 @@ mod tests {
         assert_eq!((before, during, after), (10, 10, 0));
         pool.close().await;
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    /// Reserves used to split an account by rules; 0014 turns them into
+    /// savings goals.
+    #[tokio::test]
+    async fn reserves_become_savings_goals_and_keep_their_accounts() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        MIGRATIONS.run_to(10, &pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO portfolios (id, name) VALUES ('p', 'Mine');
+             INSERT INTO accounts (id, portfolio_id, name, kind, currency, archived) VALUES
+                 ('giro', 'p', 'Giro', 'checking', 'EUR', 0),
+                 ('cash', 'p', 'Cash', 'cash', 'EUR', 0),
+                 ('old', 'p', 'Old', 'cash', 'EUR', 1),
+                 ('savings', 'p', 'Savings', 'savings', 'EUR', 0),
+                 ('dollars', 'p', 'Dollars', 'savings', 'USD', 0),
+                 ('fixed', 'p', 'Fixed', 'fixed_term', 'EUR', 0),
+                 ('card', 'p', 'Card', 'credit_card', 'EUR', 0),
+                 ('depot', 'p', 'Depot', 'brokerage', 'EUR', 0);
+             INSERT INTO reserves (id, portfolio_id, name, kind, target_amount, target_currency, created_at) VALUES
+                 ('costs', 'p', 'Running costs', 'cashflow', NULL, NULL, '1'),
+                 ('costs2', 'p', 'More costs', 'cashflow', NULL, NULL, '2'),
+                 ('emergency', 'p', 'Emergency', 'emergency', NULL, NULL, '3'),
+                 ('holiday', 'p', 'Holiday', 'instant_access', '5000', 'EUR', '4'),
+                 ('car', 'p', 'Car', 'custom', '20000', 'EUR', '5'),
+                 ('trip', 'p', 'Trip', 'custom', NULL, NULL, '6');
+             INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES
+                 ('savings', 'emergency', 0, 'fixed', '6000'),
+                 ('savings', 'holiday', 1, 'remainder', NULL),
+                 ('depot', 'emergency', 0, 'fixed', '1500.5'),
+                 ('depot', 'car', 1, 'fixed', '100'),
+                 ('card', 'car', 0, 'remainder', NULL),
+                 ('dollars', 'holiday', 0, 'percent', '50'),
+                 ('dollars', 'trip', 1, 'percent', '50');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        MIGRATIONS.run(&pool).await.unwrap();
+
+        let goals: Vec<(String, i64, String, String, i64)> = sqlx::query_as(
+            "SELECT id, priority, target_amount, target_currency, color FROM savings_goals ORDER BY color",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let goal = |id: &str, priority, target: &str, currency: &str, color| {
+            (
+                id.to_owned(),
+                priority,
+                target.to_owned(),
+                currency.to_owned(),
+                color,
+            )
+        };
+        assert_eq!(
+            goals,
+            [
+                goal("costs", 2, "0.00", "EUR", 1),
+                goal("costs2", 2, "0.00", "EUR", 2),
+                goal("emergency", 1, "7500.50", "EUR", 3),
+                goal("holiday", 2, "5000", "EUR", 4),
+                goal("car", 1, "20000", "EUR", 5),
+                goal("trip", 2, "0.00", "USD", 6),
+            ]
+        );
+        let links: Vec<(String, String, i64)> = sqlx::query_as(
+            "SELECT goal_id, account_id, position FROM savings_goal_accounts ORDER BY goal_id, position",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        let link = |goal: &str, account: &str, position| (goal.to_owned(), account.to_owned(), position);
+        assert_eq!(
+            links,
+            [
+                link("car", "depot", 0),
+                // Accounts without rules belonged to the first reserve for
+                // their kind.
+                link("costs", "cash", 0),
+                link("costs", "giro", 1),
+                link("emergency", "depot", 0),
+                link("emergency", "savings", 1),
+                link("holiday", "savings", 0),
+                link("trip", "dollars", 0),
+            ]
+        );
     }
 }

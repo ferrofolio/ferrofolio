@@ -133,7 +133,7 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             "",
             "/members",
             "/summary",
-            "/reserves",
+            "/savings-goals",
             "/savings-plans",
             "/history",
             "/performance",
@@ -274,36 +274,6 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         .await?;
     let base = format!("/api/v1/portfolios/{pid}");
 
-    // Reserves: what the money is for.
-    let reserves = format!("{base}/reserves");
-    let notgroschen = s
-        .id(
-            &reserves,
-            json!({ "name": "Notgroschen", "kind": "emergency",
-                    "target": { "amount": "15000", "currency": "EUR" } }),
-        )
-        .await?;
-    let urlaub = s
-        .id(
-            &reserves,
-            json!({ "name": "Urlaub & Anschaffungen", "kind": "instant_access",
-                    "target": { "amount": "5000", "currency": "EUR" } }),
-        )
-        .await?;
-    let auto = s
-        .id(
-            &reserves,
-            json!({ "name": "Neues Auto", "kind": "fixed_term",
-                    "target": { "amount": "20000", "currency": "EUR" } }),
-        )
-        .await?;
-    let laufend = s
-        .id(
-            &reserves,
-            json!({ "name": "Laufende Kosten", "kind": "cashflow" }),
-        )
-        .await?;
-
     let accounts = format!("{base}/accounts");
     let today = Utc::now().date_naive();
     let giro = s
@@ -404,28 +374,29 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         )
         .await?;
 
-    // Which reserve each account's money belongs to.
-    let allocate = |account: &str, body: Value| {
-        let uri = format!("{base}/accounts/{account}/allocations");
-        let s = &s;
-        async move { s.send(Method::PUT, &uri, body).await }
-    };
-    allocate(
-        &tagesgeld,
-        json!([
-            { "reserve_id": notgroschen, "allocation": { "type": "fixed", "value": "15000" } },
-            { "reserve_id": urlaub, "allocation": { "type": "remainder" } }
-        ]),
-    )
-    .await?;
-    allocate(
-        &festgeld,
-        json!([{ "reserve_id": auto, "allocation": { "type": "remainder" } }]),
-    )
-    .await?;
-    allocate(
-        &giro,
-        json!([{ "reserve_id": laufend, "allocation": { "type": "remainder" } }]),
+    // What the money is for.
+    let mut goals = Vec::new();
+    for (name, priority, target, from) in [
+        ("Notgroschen", 1, "15000", vec![&tagesgeld]),
+        ("Urlaub", 2, "5000", vec![&tagesgeld, &giro]),
+        ("Neues Auto", 2, "20000", vec![&festgeld, &tagesgeld]),
+        ("Steuernachzahlung", 1, "1500", vec![&giro]),
+    ] {
+        let goal = json!({
+            "name": name,
+            "priority": priority,
+            "target": { "amount": target, "currency": "EUR" },
+            "account_ids": from,
+        });
+        goals.push(s.id(&format!("{base}/savings-goals"), goal).await?);
+    }
+    s.send(
+        Method::PUT,
+        &format!("{base}/accounts/{tagesgeld}/goal-weighting"),
+        json!({ "mode": "custom", "weights": [
+            { "goal_id": goals[1], "weight": 40 },
+            { "goal_id": goals[2], "weight": 60 },
+        ] }),
     )
     .await?;
 
@@ -683,7 +654,7 @@ mod tests {
         reset(&state).await.unwrap();
         assert_eq!(count(&state, "users").await, 1);
         assert_eq!(count(&state, "accounts").await, 6);
-        assert_eq!(count(&state, "reserves").await, 4);
+        assert_eq!(count(&state, "savings_goals").await, 4);
     }
 
     #[tokio::test]
@@ -702,6 +673,13 @@ mod tests {
         let pid = portfolios[0]["id"].as_str().unwrap();
         let summary = &responses[&format!("GET /api/v1/portfolios/{pid}/summary")];
         assert_eq!(summary["status"], 200);
+        let saved: Vec<_> = summary["body"]["savings_goals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["saved"]["amount"].as_str().unwrap())
+            .collect();
+        assert_eq!(saved, ["15000", "3191.35", "12169.25", "1500"]);
         let holdings = &responses[&format!("GET /api/v1/portfolios/{pid}/holdings")]["body"];
         assert_eq!(holdings.as_array().unwrap().len(), 5);
         let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();

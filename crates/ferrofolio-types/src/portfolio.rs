@@ -1,9 +1,8 @@
-//! Portfolios, sharing, accounts, balances and reserves.
+//! Portfolios, sharing, accounts, balances and savings goals.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use ferrofolio_core::{
-    AccountKind, Allocation, AssetClass, Currency, InterestInterval, Money, PortfolioRole, ReserveKind,
-    SavingsInterval,
+    AccountKind, AssetClass, Currency, InterestInterval, Money, PortfolioRole, SavingsInterval, WeightingMode,
 };
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
@@ -98,9 +97,8 @@ pub struct Account {
     /// What the account is worth: for a securities account with positions
     /// the sum of their values, otherwise the latest balance.
     pub value: Option<Money>,
-    /// How the balance is split across reserves. Empty means the default
-    /// reserve for the account kind, if the portfolio has one.
-    pub allocations: Vec<AccountAllocation>,
+    /// How savings goals of the same priority share this account's money.
+    pub goal_weighting: GoalWeighting,
     /// Interest the account pays, if any.
     #[serde(default)]
     pub interest: Option<InterestTerms>,
@@ -183,43 +181,74 @@ pub struct RecordBalance {
     pub as_of: Option<NaiveDate>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// How savings goals of the same priority share an account's money.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct AccountAllocation {
-    pub reserve_id: Uuid,
-    pub allocation: Allocation,
+pub struct GoalWeighting {
+    pub mode: WeightingMode,
+    /// Weights for `custom`; they are kept while the mode is `by_target`. A
+    /// linked goal without one counts with the average of the others.
+    #[serde(default)]
+    pub weights: Vec<GoalWeight>,
+}
+
+impl GoalWeighting {
+    pub fn weight(&self, goal_id: Uuid) -> Option<u8> {
+        self.weights
+            .iter()
+            .find(|w| w.goal_id == goal_id)
+            .map(|w| w.weight)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct Reserve {
+pub struct GoalWeight {
+    pub goal_id: Uuid,
+    /// 0 to 100, relative to the other goals of the same priority.
+    pub weight: u8,
+}
+
+/// Something the user saves for (Sparziel). It draws on the money of one or
+/// more accounts; nothing is booked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct SavingsGoal {
     pub id: Uuid,
     pub name: String,
-    pub kind: ReserveKind,
-    /// Savings goal in the portfolio's base currency.
-    pub target: Option<Money>,
+    /// 1 to 5; 1 is filled first, across all accounts.
+    pub priority: u8,
+    /// Zero for a goal that has no target yet; it gets no money until it
+    /// has one.
+    pub target: Money,
+    /// Accounts the goal draws on; the first is used first.
+    pub account_ids: Vec<Uuid>,
+    /// Number of the colour the goal is shown in, 1 to 8.
+    pub color: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct CreateReserve {
+pub struct CreateSavingsGoal {
     pub name: String,
-    pub kind: ReserveKind,
+    pub priority: u8,
+    pub target: Money,
     #[serde(default)]
-    pub target: Option<Money>,
+    pub account_ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct UpdateReserve {
+pub struct UpdateSavingsGoal {
     #[serde(default)]
     pub name: Option<String>,
     #[serde(default)]
-    pub kind: Option<ReserveKind>,
-    /// `null` removes the target; leaving it out keeps it.
-    #[serde(default, with = "double_option", skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "openapi", schema(value_type = Option<Money>))]
-    pub target: Option<Option<Money>>,
+    pub priority: Option<u8>,
+    #[serde(default)]
+    pub target: Option<Money>,
+    /// Replaces the linked accounts and their order.
+    #[serde(default)]
+    pub account_ids: Option<Vec<Uuid>>,
 }
 
 /// A position in a securities account (Depot): a stock, ETF, fund, ...
@@ -442,22 +471,27 @@ pub struct Summary {
     pub savings_per_month: Vec<Money>,
     /// The part of the net worth held in cash accounts.
     pub cash: Vec<Money>,
-    pub reserves: Vec<ReserveSummary>,
-    /// Cash that is in no reserve.
+    pub savings_goals: Vec<SavingsGoalSummary>,
+    /// Cash that no savings goal uses. An overdrawn account counts as zero.
     pub unallocated_cash: Vec<Money>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct ReserveSummary {
-    pub reserve: Reserve,
-    pub total: Vec<Money>,
-    pub accounts: Vec<ReserveShare>,
+pub struct SavingsGoalSummary {
+    pub goal: SavingsGoal,
+    /// What the linked accounts hold for the goal, at most its target.
+    pub saved: Money,
+    /// What is missing to reach the target.
+    pub missing: Money,
+    /// Where the money is, in the goal's order of accounts. Accounts that
+    /// hold nothing for it are left out.
+    pub accounts: Vec<SavingsGoalShare>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
-pub struct ReserveShare {
+pub struct SavingsGoalShare {
     pub account_id: Uuid,
     pub amount: Money,
 }

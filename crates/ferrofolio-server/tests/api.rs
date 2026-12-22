@@ -369,7 +369,7 @@ async fn portfolios_are_private_until_shared() {
 }
 
 #[tokio::test]
-async fn accounts_balances_reserves_and_summary() {
+async fn accounts_balances_and_summary() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
     let pid = s
@@ -380,30 +380,6 @@ async fn accounts_balances_reserves_and_summary() {
         .unwrap()
         .to_owned();
     let base = format!("/api/v1/portfolios/{pid}");
-
-    let reserve = |name: &str, kind: &str| json!({"name": name, "kind": kind});
-    let tagesgeld = s
-        .post(
-            &format!("{base}/reserves"),
-            Some(&t),
-            reserve("Tagesgeld", "instant_access"),
-        )
-        .await;
-    assert_eq!(tagesgeld.status, 201, "{}", tagesgeld.body);
-    let emergency = s
-        .post(
-            &format!("{base}/reserves"),
-            Some(&t),
-            json!({"name": "Notgroschen", "kind": "emergency", "target": {"amount": "10000", "currency": "EUR"}}),
-        )
-        .await;
-    let cashflow = s
-        .post(
-            &format!("{base}/reserves"),
-            Some(&t),
-            reserve("Cashflow", "cashflow"),
-        )
-        .await;
 
     let giro = s
         .post(
@@ -457,53 +433,18 @@ async fn accounts_balances_reserves_and_summary() {
     assert_eq!(history.body.as_array().unwrap().len(), 2);
     assert_eq!(history.body[0]["amount"]["amount"], "1499.5");
 
-    let res = s
-        .send(
-            Method::PUT,
-            &format!("{base}/accounts/{tg_id}/allocations"),
-            Some(&t),
-            Some(json!([
-                {"reserve_id": emergency.body["id"], "allocation": {"type": "fixed", "value": "6000"}},
-                {"reserve_id": tagesgeld.body["id"], "allocation": {"type": "remainder"}}
-            ])),
-        )
-        .await;
-    assert_eq!(res.status, 200, "{}", res.body);
-    assert_eq!(res.body["allocations"].as_array().unwrap().len(), 2);
-    assert_eq!(res.body["balance"]["amount"]["amount"], "10000");
-
     let summary = s.get(&format!("{base}/summary"), &t).await;
     assert_eq!(summary.status, 200, "{}", summary.body);
     assert_eq!(
         summary.body["net_worth"],
         json!([{"amount": "11499.5", "currency": "EUR"}])
     );
-    let totals: Vec<_> = summary.body["reserves"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|r| {
-            (
-                r["reserve"]["name"].as_str().unwrap().to_owned(),
-                r["total"][0]["amount"].clone(),
-            )
-        })
-        .collect();
-    assert_eq!(
-        totals,
-        vec![
-            ("Tagesgeld".to_owned(), json!("4000")),
-            ("Notgroschen".to_owned(), json!("6000")),
-            ("Cashflow".to_owned(), json!("1499.5")),
-        ]
-    );
     assert_eq!(
         summary.body["unallocated_cash"],
-        json!([{"amount": "0", "currency": "EUR"}])
+        json!([{"amount": "11499.5", "currency": "EUR"}])
     );
-    assert_eq!(cashflow.status, 201);
 
-    // A reserve of another portfolio cannot be used.
+    // An account cannot be reached through another portfolio.
     let other = s
         .post("/api/v1/portfolios", Some(&t), json!({"name": "Other"}))
         .await
@@ -511,23 +452,6 @@ async fn accounts_balances_reserves_and_summary() {
         .as_str()
         .unwrap()
         .to_owned();
-    let foreign = s
-        .post(
-            &format!("/api/v1/portfolios/{other}/reserves"),
-            Some(&t),
-            reserve("X", "custom"),
-        )
-        .await;
-    let res = s
-        .send(
-            Method::PUT,
-            &format!("{base}/accounts/{tg_id}/allocations"),
-            Some(&t),
-            Some(json!([{"reserve_id": foreign.body["id"], "allocation": {"type": "remainder"}}])),
-        )
-        .await;
-    assert_eq!(res.status, 404);
-    // Nor can an account be reached through another portfolio.
     assert_eq!(
         s.get(&format!("/api/v1/portfolios/{other}/accounts/{tg_id}"), &t)
             .await
@@ -564,6 +488,237 @@ async fn accounts_balances_reserves_and_summary() {
         .await;
     assert_eq!(res.status, 422);
     assert_eq!(res.body["code"], "invalid");
+}
+
+/// A portfolio with accounts that hold the given balances.
+async fn portfolio_with(
+    s: &TestServer,
+    token: &str,
+    accounts: &[(&str, &str, &str)],
+) -> (String, Vec<String>) {
+    let id = |body: &Value| body["id"].as_str().unwrap().to_owned();
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(token), json!({"name": "Mine"}))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", id(&portfolio.body));
+    let mut ids = Vec::new();
+    for (name, kind, balance) in accounts {
+        let account = s
+            .post(
+                &format!("{base}/accounts"),
+                Some(token),
+                json!({"name": name, "kind": kind}),
+            )
+            .await;
+        ids.push(id(&account.body));
+        let balances = format!("{base}/accounts/{}/balances", id(&account.body));
+        let res = s.post(&balances, Some(token), json!({"amount": balance})).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    (base, ids)
+}
+
+fn eur(amount: &str) -> Value {
+    json!({"amount": amount, "currency": "EUR"})
+}
+
+#[tokio::test]
+async fn savings_goals_share_accounts_by_priority_and_weight() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let accounts = [
+        ("Girokonto", "checking", "1100"),
+        ("Tagesgeld", "savings", "2000"),
+        ("Bargeld", "cash", "150"),
+    ];
+    let (base, ids) = portfolio_with(&s, &t, &accounts).await;
+    let [giro, tagesgeld, cash] = &ids[..] else {
+        panic!("three accounts")
+    };
+    let mut goals = Vec::new();
+    for (name, priority, target, from) in [
+        ("Notgroschen", 1, "2500", [tagesgeld, giro]),
+        ("Urlaub", 2, "1000", [cash, giro]),
+        ("Auto", 2, "3000", [tagesgeld, giro]),
+    ] {
+        let res = s
+            .post(
+                &format!("{base}/savings-goals"),
+                Some(&t),
+                json!({"name": name, "priority": priority, "target": eur(target), "account_ids": from}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        assert_eq!(res.body["account_ids"], json!(from));
+        goals.push(res.body["id"].as_str().unwrap().to_owned());
+    }
+    let [_, holiday, car] = &goals[..] else {
+        panic!("three goals")
+    };
+    let list = s.get(&format!("{base}/savings-goals"), &t).await;
+    let colors: Vec<_> = list
+        .body
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| &g["color"])
+        .collect();
+    assert_eq!(colors, [1, 2, 3]);
+    let progress = async || -> Vec<(String, String)> {
+        let summary = s.get(&format!("{base}/summary"), &t).await;
+        assert_eq!(summary.status, 200, "{}", summary.body);
+        let text = |v: &Value| v["amount"].as_str().unwrap().to_owned();
+        let goals = summary.body["savings_goals"].as_array().unwrap();
+        goals
+            .iter()
+            .map(|g| (text(&g["saved"]), text(&g["missing"])))
+            .collect()
+    };
+    let amounts = |list: [(&str, &str); 3]| list.map(|(a, b)| (a.to_owned(), b.to_owned()));
+    assert_eq!(
+        progress().await,
+        amounts([("2500", "0"), ("300", "700"), ("450", "2550")])
+    );
+
+    let weighting = json!({"mode": "custom", "weights": [
+        {"goal_id": holiday, "weight": 60},
+        {"goal_id": car, "weight": 40}
+    ]});
+    let uri = format!("{base}/accounts/{giro}/goal-weighting");
+    let res = s.send(Method::PUT, &uri, Some(&t), Some(weighting.clone())).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["goal_weighting"], weighting);
+    assert_eq!(
+        progress().await,
+        amounts([("2500", "0"), ("510", "490"), ("240", "2760")])
+    );
+    let summary = s.get(&format!("{base}/summary"), &t).await.body;
+    assert_eq!(
+        summary["savings_goals"][1]["accounts"],
+        json!([
+            {"account_id": cash, "amount": eur("150")},
+            {"account_id": giro, "amount": eur("360")}
+        ])
+    );
+    assert_eq!(summary["unallocated_cash"], json!([eur("0")]));
+
+    // A new order of accounts keeps the weights.
+    let goal = format!("{base}/savings-goals/{holiday}");
+    let change = json!({"account_ids": [giro, cash], "priority": 1, "target": eur("400"), "name": "Reise"});
+    let res = s.send(Method::PATCH, &goal, Some(&t), Some(change)).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["account_ids"], json!([giro, cash]));
+    assert_eq!(
+        (&res.body["name"], &res.body["priority"]),
+        (&json!("Reise"), &json!(1))
+    );
+    let account = s.get(&format!("{base}/accounts/{giro}"), &t).await;
+    assert_eq!(account.body["goal_weighting"], weighting);
+
+    // The colour of a deleted goal is free again; the others keep theirs.
+    assert_eq!(s.send(Method::DELETE, &goal, Some(&t), None).await.status, 204);
+    assert_eq!(s.send(Method::DELETE, &goal, Some(&t), None).await.status, 404);
+    let res = s
+        .post(
+            &format!("{base}/savings-goals"),
+            Some(&t),
+            json!({"name": "Rad", "priority": 5, "target": eur("10")}),
+        )
+        .await;
+    assert_eq!((res.status, &res.body["color"]), (201, &json!(2)));
+
+    // A credit card cannot hold savings.
+    let res = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/accounts/{giro}"),
+            Some(&t),
+            Some(json!({"kind": "credit_card"})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
+    assert_eq!(list[1]["account_ids"], json!([tagesgeld]));
+}
+
+#[tokio::test]
+async fn savings_goals_reject_what_they_cannot_use() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let accounts = [("Giro", "checking", "100"), ("Karte", "credit_card", "-50")];
+    let (base, ids) = portfolio_with(&s, &t, &accounts).await;
+    let (_, foreign) = portfolio_with(&s, &t, &[("Giro", "checking", "100")]).await;
+    let usd = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Dollar", "kind": "savings", "currency": "USD"}),
+        )
+        .await;
+    let goals = format!("{base}/savings-goals");
+    let goal = |change: Value| {
+        let mut body =
+            json!({"name": "Urlaub", "priority": 1, "target": eur("1000"), "account_ids": [ids[0]]});
+        body.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
+        body
+    };
+    let created = s.post(&goals, Some(&t), goal(json!({}))).await;
+    assert_eq!(created.status, 201, "{}", created.body);
+    let uri = format!("{goals}/{}", created.body["id"].as_str().unwrap());
+    for (change, status) in [
+        (json!({"name": " "}), 422),
+        (json!({"priority": 0}), 422),
+        (json!({"priority": 6}), 422),
+        (json!({"target": eur("0")}), 422),
+        (json!({"target": eur("-5")}), 422),
+        (json!({"target": eur("1000000000000000")}), 422),
+        (json!({"target": {"amount": "5", "currency": "USD"}}), 422),
+        (json!({"account_ids": [ids[0], ids[0]]}), 422),
+        (json!({"account_ids": [ids[1]]}), 422),
+        (json!({"account_ids": [usd.body["id"]]}), 422),
+        (json!({"account_ids": [foreign[0]]}), 404),
+    ] {
+        let res = s.post(&goals, Some(&t), goal(change.clone())).await;
+        assert_eq!(res.status, status, "create {change}: {}", res.body);
+        let res = s.send(Method::PATCH, &uri, Some(&t), Some(change.clone())).await;
+        assert_eq!(res.status, status, "update {change}: {}", res.body);
+    }
+    let list = s.get(&goals, &t).await;
+    assert_eq!(list.body, json!([created.body]));
+
+    let id = &created.body["id"];
+    for (weights, account, status) in [
+        (json!([{"goal_id": id, "weight": 101}]), &ids[0], 422),
+        (
+            json!([{"goal_id": id, "weight": 1}, {"goal_id": id, "weight": 2}]),
+            &ids[0],
+            422,
+        ),
+        // The goal does not use this account.
+        (json!([{"goal_id": id, "weight": 1}]), &ids[1], 404),
+    ] {
+        let res = s
+            .send(
+                Method::PUT,
+                &format!("{base}/accounts/{account}/goal-weighting"),
+                Some(&t),
+                Some(json!({"mode": "custom", "weights": weights})),
+            )
+            .await;
+        assert_eq!(res.status, status, "{weights}: {}", res.body);
+    }
+
+    // Viewers see goals but cannot change them.
+    let code = s.invite(&t).await;
+    let bob = s.user("bob", Some(&code)).await;
+    let share = json!({"username": "bob", "role": "viewer"});
+    s.send(Method::PUT, &format!("{base}/members"), Some(&t), Some(share))
+        .await;
+    assert_eq!(s.get(&goals, &bob).await.status, 200);
+    assert_eq!(s.post(&goals, Some(&bob), goal(json!({}))).await.status, 403);
+    assert_eq!(s.send(Method::DELETE, &uri, Some(&bob), None).await.status, 403);
 }
 
 #[tokio::test]
@@ -1044,7 +1199,9 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         "/api/v1/auth/signup",
         "/api/v1/auth/login",
         "/api/v1/portfolios/{id}/members",
-        "/api/v1/portfolios/{id}/accounts/{account_id}/allocations",
+        "/api/v1/portfolios/{id}/accounts/{account_id}/goal-weighting",
+        "/api/v1/portfolios/{id}/savings-goals",
+        "/api/v1/portfolios/{id}/savings-goals/{goal_id}",
         "/api/v1/portfolios/{id}/summary",
         "/api/v1/portfolios/{id}/accounts/{account_id}/holdings",
         "/api/v1/portfolios/{id}/savings-plans/{plan_id}",
@@ -1083,7 +1240,7 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
     assert_eq!(res.status, 204);
     assert!(res.set_cookie.is_none());
     assert_eq!(s.get("/api/v1/auth/me", &other_token).await.status, 200);
-    assert!(doc["components"]["schemas"]["Allocation"].is_object());
+    assert!(doc["components"]["schemas"]["GoalWeighting"].is_object());
 }
 
 #[tokio::test]

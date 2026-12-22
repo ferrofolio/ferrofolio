@@ -1,6 +1,6 @@
 [package]
 name = "ferrofolio-core"
-description = "Domain model of ferrofolio: accounts, portfolios, reserves and permissions."
+description = "Domain model of ferrofolio: accounts, portfolios, savings goals and permissions."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
