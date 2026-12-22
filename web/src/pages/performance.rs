@@ -9,7 +9,7 @@ use super::detail::segmented;
 use super::investments::signed;
 use crate::api;
 use crate::format::{amount, money};
-use crate::ui::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::ui::{Card, CardContent, CardDescription, CardHeader, CardTitle, ProblemAlert};
 
 fn range_key(r: PerformanceRange) -> &'static str {
     match r {
@@ -115,7 +115,7 @@ pub fn PerformanceCard(pid: Uuid) -> impl IntoView {
             <CardContent class="grid gap-2">
                 {move || match data.get() {
                     None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
+                    Some(Err(e)) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some(Ok(PortfolioPerformance { total: None, .. })) => view! {
                         <p class="text-muted-foreground text-sm">"Noch keine Werte in diesem Zeitraum."</p>
                     }.into_any(),

@@ -29,7 +29,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::error::{ApiResult, AppError, JsonBody};
+use crate::error::{ApiResult, AppError, CauseVisible, JsonBody};
 use crate::util::{clean_optional, now, parse_uuid};
 
 pub const COOKIE_NAME: &str = "ferrofolio_session";
@@ -135,6 +135,12 @@ impl FromRequestParts<AppState> for CurrentUser {
         }
 
         let is_admin = is_admin || state.config.is_admin_user(&username);
+        if is_admin
+            && !state.config.demo
+            && let Some(slot) = parts.extensions.get::<CauseVisible>()
+        {
+            slot.allow();
+        }
         Ok(CurrentUser {
             id: parse_uuid(&id)?,
             username,

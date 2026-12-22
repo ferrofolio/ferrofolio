@@ -5,6 +5,8 @@
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+use crate::problem::{Problem, excerpt};
+
 #[wasm_bindgen(inline_js = r#"
 const b64 = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), (c) => c.charCodeAt(0)).buffer;
 const enc = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -63,6 +65,7 @@ pub fn supported() -> bool {
 }
 
 const CANCELLED: &str = "Die Passkey-Abfrage wurde abgebrochen oder ist abgelaufen.";
+const UNKNOWN: &str = "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal.";
 
 fn describe(name: &str, message: &str) -> &'static str {
     match name {
@@ -75,11 +78,11 @@ fn describe(name: &str, message: &str) -> &'static str {
         "InvalidStateError" => "Für dieses Konto ist hier schon ein Passkey eingerichtet.",
         "SecurityError" => "Unter dieser Adresse funktionieren Passkeys nicht.",
         "NotSupportedError" => "Dieses Gerät oder dieser Browser unterstützt den Passkey nicht.",
-        _ => "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal.",
+        _ => UNKNOWN,
     }
 }
 
-fn failure(error: &JsValue) -> String {
+fn failure(error: &JsValue) -> Problem {
     leptos::logging::warn!("passkey request failed: {error:?}");
     let field = |key: &str| {
         js_sys::Reflect::get(error, &key.into())
@@ -87,22 +90,31 @@ fn failure(error: &JsValue) -> String {
             .and_then(|v| v.as_string())
             .unwrap_or_default()
     };
-    describe(&field("name"), &field("message")).to_owned()
+    problem(&field("name"), &field("message"))
 }
 
-async fn run(promise: js_sys_promise::Promise) -> Result<serde_json::Value, String> {
+/// Only an unknown failure needs its technical name; the others say all.
+fn problem(name: &str, message: &str) -> Problem {
+    let text = describe(name, message);
+    Problem {
+        message: text.to_owned(),
+        details: (text == UNKNOWN).then(|| excerpt(&format!("{name}: {message}"))),
+    }
+}
+
+async fn run(promise: js_sys_promise::Promise) -> Result<serde_json::Value, Problem> {
     let value = JsFuture::from(promise).await.map_err(|e| failure(&e))?;
     let text = value.as_string().ok_or("Passkey lieferte keine Antwort")?;
-    serde_json::from_str(&text).map_err(|e| e.to_string())
+    serde_json::from_str(&text).map_err(|e| e.to_string().into())
 }
 
 /// Runs `navigator.credentials.create()` with the backend's options.
-pub async fn create(options: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn create(options: &serde_json::Value) -> Result<serde_json::Value, Problem> {
     run(passkey_create(&options.to_string())).await
 }
 
 /// Runs `navigator.credentials.get()` with the backend's options.
-pub async fn get(options: &serde_json::Value) -> Result<serde_json::Value, String> {
+pub async fn get(options: &serde_json::Value) -> Result<serde_json::Value, Problem> {
     run(passkey_get(&options.to_string())).await
 }
 
@@ -167,13 +179,20 @@ mod tests {
     }
 
     #[test]
-    fn unknown_failures_show_no_technical_details() {
-        assert_eq!(
-            describe(
-                "TypeError",
-                "x is not a function at chrome-extension://abc/page.js:1:2"
-            ),
-            "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal."
+    fn unknown_failures_keep_the_technical_part_out_of_the_message() {
+        let p = problem(
+            "TypeError",
+            "x is not a function at chrome-extension://abc/page.js:1:2",
         );
+        assert_eq!(p.message, UNKNOWN);
+        assert_eq!(
+            p.details.unwrap(),
+            "TypeError: x is not a function at chrome-extension://abc/page.js:1:2"
+        );
+    }
+
+    #[test]
+    fn a_dismissed_prompt_has_no_technical_part() {
+        assert_eq!(problem("NotAllowedError", "").details, None);
     }
 }

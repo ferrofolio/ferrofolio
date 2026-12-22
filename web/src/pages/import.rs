@@ -19,6 +19,7 @@ use wasm_bindgen_futures::JsFuture;
 
 use crate::api;
 use crate::format::money;
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert,
@@ -36,7 +37,7 @@ pub struct ImportState {
     done: RwSignal<Option<String>>,
     /// Rows the last import could not take.
     failed: RwSignal<Vec<ImportRow>>,
-    error: RwSignal<Option<String>>,
+    error: RwSignal<Option<Problem>>,
     pending: RwSignal<bool>,
     /// Counts requests, so only the answer to the latest one is shown.
     generation: RwSignal<u32>,
@@ -246,7 +247,10 @@ async fn run(
             Some(r)
         }
         Err(e) => {
-            let _ = state.error.try_set(Some(error_text(e.message)));
+            let _ = state.error.try_set(Some(Problem {
+                message: error_text(e.message),
+                details: e.details,
+            }));
             None
         }
     }
@@ -297,7 +301,7 @@ pub fn ImportCard(
             let res = api::download(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/export"), &file).await;
             let _ = exporting.try_set(false);
             if let Err(e) = res {
-                let _ = state.error.try_set(Some(e.message));
+                let _ = state.error.try_set(Some(e.into()));
             }
         });
     };
@@ -314,7 +318,7 @@ pub fn ImportCard(
                     preview(pid, aid, target, state);
                 }
                 Ok(None) => {}
-                Err(e) => state.error.set(Some(e)),
+                Err(e) => state.error.set(Some(e.into())),
             }
             el.set_value("");
         });

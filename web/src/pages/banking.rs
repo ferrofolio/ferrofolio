@@ -10,9 +10,10 @@ use uuid::Uuid;
 
 use super::investments::local_time;
 use crate::api;
+use crate::problem::{Problem, backend_message};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    CardTitle, ErrorAlert, Field, Input, ProblemAlert, Select,
 };
 
 const COUNTRIES: [(&str, &str); 8] = [
@@ -28,7 +29,7 @@ const COUNTRIES: [(&str, &str); 8] = [
 
 /// `bank=connected&connection={id}` or `bank_error=…` in the hash route,
 /// set by the server after the bank's login.
-fn outcome_from_hash() -> Option<Result<Option<Uuid>, String>> {
+fn outcome_from_hash() -> Option<Result<Option<Uuid>, Problem>> {
     let hash = window().location().hash().ok()?;
     let (route, query) = hash.split_once('?')?;
     // Read once: a reload must not report the login again.
@@ -77,7 +78,7 @@ async fn watch_first_sync(
     pid: Uuid,
     id: Uuid,
     message: RwSignal<Option<String>>,
-    error: RwSignal<Option<String>>,
+    error: RwSignal<Option<Problem>>,
 ) {
     for _ in 0..20 {
         sleep(3000).await;
@@ -95,7 +96,9 @@ async fn watch_first_sync(
         match (&c.last_sync_at, &c.last_error) {
             (None, Some(e)) => {
                 let _ = message.try_set(None);
-                let _ = error.try_set(Some(format!("Der erste Abruf ist fehlgeschlagen: {e}")));
+                let _ = error.try_set(Some(
+                    backend_message(e).prefixed("Der erste Abruf ist fehlgeschlagen"),
+                ));
             }
             _ => {
                 let _ = message.try_set(Some("Bank verbunden und abgerufen.".into()));
@@ -149,7 +152,7 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
     });
     let adding = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     match outcome_from_hash() {
         Some(Ok(id)) => {
             message.set(Some(
@@ -189,13 +192,13 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                 <ErrorAlert message=error.into() />
                 {move || match setup.get() {
                     None => None,
-                    Some(Err(e)) => Some(view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any()),
+                    Some(Err(e)) => Some(view! { <ProblemAlert problem=e /> }.into_any()),
                     Some(Ok(s)) => Some(view! { <AppSetup setup=s reload=reload_setup /> }.into_any()),
                 }}
                 {move || (adding.get() && has_app()).then(|| view! { <ConnectForm pid /> })}
                 {move || match connections.get() {
                     None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
+                    Some(Err(e)) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some(Ok(list)) if list.is_empty() => view! {
                         <p class="text-muted-foreground text-sm">"Noch keine Bank verbunden."</p>
                     }.into_any(),
@@ -249,7 +252,7 @@ fn AppStatus(
     on_edit: Callback<()>,
 ) -> impl IntoView {
     let busy = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let confirm_remove = RwSignal::new(false);
     let label = match (&app.name, &app.environment) {
         (Some(n), Some(e)) => format!("{n} ({})", e.to_lowercase()),
@@ -272,7 +275,7 @@ fn AppStatus(
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                 }
             }
             let _ = busy.try_set(false);
@@ -293,7 +296,7 @@ fn AppStatus(
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                 }
             }
             let _ = busy.try_set(false);
@@ -401,9 +404,9 @@ fn AppForm(
     let app_id = RwSignal::new(app_id);
     let key = RwSignal::new(String::new());
     let pending = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let uploaded = RwSignal::new(None::<&'static str>);
-    let file_error = RwSignal::new(None::<String>);
+    let file_error = RwSignal::new(None::<Problem>);
     let file_input = NodeRef::<leptos::html::Input>::new();
     let choose_file = move |_| {
         if let Some(el) = file_input.get() {
@@ -426,7 +429,7 @@ fn AppForm(
             let found = match read {
                 Ok(found) => found,
                 Err(e) => {
-                    let _ = file_error.try_set(Some(e));
+                    let _ = file_error.try_set(Some(e.into()));
                     return;
                 }
             };
@@ -467,7 +470,7 @@ fn AppForm(
                     let _ = on_saved.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                 }
             }
             let _ = pending.try_set(false);
@@ -547,7 +550,7 @@ fn ConnectionRow(
     can_edit: bool,
     reload: Callback<()>,
     message: RwSignal<Option<String>>,
-    error: RwSignal<Option<String>>,
+    error: RwSignal<Option<Problem>>,
 ) -> impl IntoView {
     let cid = connection.id;
     let busy = RwSignal::new(false);
@@ -605,7 +608,7 @@ fn ConnectionRow(
                     let _ = error.try_set(None);
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                 }
             }
             let _ = busy.try_set(false);
@@ -620,7 +623,7 @@ fn ConnectionRow(
         let (bank, country) = (bank.clone(), country.clone());
         spawn_local(async move {
             if let Err(e) = start(pid, bank, country).await {
-                let _ = error.try_set(Some(e.message));
+                let _ = error.try_set(Some(e.into()));
                 let _ = busy.try_set(false);
             }
         });
@@ -644,7 +647,7 @@ fn ConnectionRow(
                     ));
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                 }
             }
             let _ = busy.try_set(false);
@@ -677,7 +680,7 @@ fn ConnectionRow(
                     "Ältere Umsätze können noch fehlen: Banken geben sie nur kurz nach der Anmeldung heraus. „Erneuern“ holt alles, was die Bank noch hat."
                 </p>
             })}
-            {connection.last_error.clone().map(|e| view! { <div class="text-destructive text-xs">{e}</div> })}
+            {connection.last_error.as_deref().map(|e| view! { <ProblemAlert problem=backend_message(e) /> })}
         </div>
     }
 }
@@ -688,7 +691,7 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
     let search = RwSignal::new(String::new());
     let chosen = RwSignal::new(String::new());
     let pending = RwSignal::new(false);
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     // Each list keeps its country: while another loads, the old one stays.
     let banks = LocalResource::new(move || {
         let c = country.get();
@@ -724,7 +727,7 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
         pending.set(true);
         spawn_local(async move {
             if let Err(e) = start(pid, bank, country).await {
-                let _ = error.try_set(Some(e.message));
+                let _ = error.try_set(Some(e.into()));
                 let _ = pending.try_set(false);
             }
         });
@@ -737,7 +740,7 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
                 {move || match banks.get() {
                     Some((c, _)) if c != country.get() => view! { <p class="text-muted-foreground text-sm">"Lade Banken …"</p> }.into_any(),
                     None => view! { <p class="text-muted-foreground text-sm">"Lade Banken …"</p> }.into_any(),
-                    Some((_, Err(e))) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
+                    Some((_, Err(e))) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some((_, Ok(list))) => {
                         let needle = search.get().to_lowercase();
                         let shown: Vec<Bank> = list

@@ -16,6 +16,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::AppState;
+use crate::error::reveal_cause;
 use crate::{
     accounts, auth, bookings, enable_banking, export, history, import, investments, market, performance,
     portfolios, transactions,
@@ -134,14 +135,7 @@ async fn json_errors(res: axum::response::Response) -> axum::response::Response 
         StatusCode::PAYLOAD_TOO_LARGE => "too_large",
         _ => "invalid",
     };
-    (
-        status,
-        Json(ApiError {
-            code: code.into(),
-            message,
-        }),
-    )
-        .into_response()
+    (status, Json(ApiError::new(code, message))).into_response()
 }
 
 pub fn routes(state: AppState) -> Router {
@@ -149,6 +143,7 @@ pub fn routes(state: AppState) -> Router {
     let doc = Arc::new(doc);
     router
         .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
+        .layer(axum::middleware::from_fn(reveal_cause))
         .layer(axum::middleware::from_fn(auth::renew_cookie))
         .layer(axum::middleware::map_response(json_errors))
         .with_state(state)
