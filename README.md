@@ -127,7 +127,13 @@ market-data crate; the code is our own.
 Current and savings accounts can be read from the bank through
 [Enable Banking](https://enablebanking.com) (PSD2 account information): the
 balance and the booked transactions, which become bookings on the account;
-interest credits are recognised as interest.
+interest credits are recognised as interest. The first read loads
+everything the bank has, often two years or more. Banks only tell the current
+balance, so the balances of the days before are worked out from the bank's
+bookings and the charts show the whole history; balances you recorded or
+imported yourself stay. Banks hand out bookings older than about 90 days only
+shortly after the login: for a connection made with an older version,
+*Erneuern* loads them.
 
 Each user brings their own Enable Banking application, since in the free,
 restricted production mode an application only reads the accounts its owner
@@ -135,9 +141,10 @@ linked to it. Under *Konten* the card *Bankverbindungen* walks through it:
 create a production application in the Enable Banking control panel,
 register the return address it shows
 (`<FERROFOLIO_PUBLIC_URL>/api/v1/connections/enable-banking/callback`),
-activate the application by linking your accounts, then choose its `.pem`
-file. ferrofolio checks the id and key with Enable Banking before it saves
-them and never shows the key again. The key is stored unencrypted in the
+activate the application by linking your accounts, then upload its `.pem`
+file. ferrofolio takes the application id from the file name and the key from
+the file, checks both with Enable Banking before it saves them and never
+shows the key again. The key is stored unencrypted in the
 database, so the database file and its backups now give read access to the
 linked bank accounts: keep them as private as the key itself. Bank sync needs
 `FERROFOLIO_PUBLIC_URL` and is off on a public demo.

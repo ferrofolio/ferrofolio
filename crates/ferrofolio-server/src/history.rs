@@ -78,6 +78,24 @@ impl Rates {
     }
 }
 
+/// The first day whose quotes count for a position: the configured days
+/// before it was added, or its first trade. Quotes can go back further for
+/// other positions of the same instrument.
+async fn quotes_from(
+    db: impl sqlx::SqliteExecutor<'_>,
+    holding: Uuid,
+    history_days: u32,
+) -> ApiResult<String> {
+    Ok(sqlx::query_scalar(
+        "SELECT MIN(date(h.created_at, ?), COALESCE((SELECT MIN(day) FROM transactions WHERE holding_id = h.id), '9999'))
+         FROM holdings h WHERE h.id = ?",
+    )
+    .bind(format!("-{history_days} days"))
+    .bind(holding.to_string())
+    .fetch_one(db)
+    .await?)
+}
+
 /// Daily closes of an instrument in `currency`, oldest first.
 ///
 /// Several providers can have a quote for the same day; the one with the
@@ -87,11 +105,14 @@ async fn price_series(
     rates: &Rates,
     instrument: &str,
     currency: Currency,
+    from: &str,
 ) -> ApiResult<Vec<HistoryPoint>> {
     let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT day, source, close, currency FROM quotes WHERE instrument_id = ? ORDER BY day, time",
+        "SELECT day, source, close, currency FROM quotes WHERE instrument_id = ? AND day >= ?
+         ORDER BY day, time",
     )
     .bind(instrument)
+    .bind(from)
     .fetch_all(db)
     .await?;
     let mut per_source: HashMap<&str, usize> = HashMap::new();
@@ -160,7 +181,8 @@ pub async fn holding_history(
     let points = match instrument.filter(|_| auto) {
         Some(i) => {
             let rates = Rates::load(&state.db).await?;
-            price_series(&state.db, &rates, &i, currency).await?
+            let from = quotes_from(&state.db, holding_id, state.config.quotes.history_days).await?;
+            price_series(&state.db, &rates, &i, currency, &from).await?
         }
         None => Vec::new(),
     };
@@ -236,11 +258,12 @@ pub async fn account_history(
             .await?;
     let (currency,) = row.ok_or(AppError::NotFound("account"))?;
     let currency: Currency = currency.parse().map_err(|e| bad_data("currency", e))?;
-    Ok(Json(account_series(&state.db, account_id, currency).await?))
+    Ok(Json(account_series(&state, account_id, currency).await?))
 }
 
 /// The value history of one account; see [`account_history`].
-async fn account_series(db: &SqlitePool, account_id: Uuid, currency: Currency) -> ApiResult<History> {
+async fn account_series(state: &AppState, account_id: Uuid, currency: Currency) -> ApiResult<History> {
+    let db = &state.db;
     // Like the current valuation: an account with positions, of any kind,
     // is worth what its positions are worth.
     {
@@ -249,7 +272,7 @@ async fn account_series(db: &SqlitePool, account_id: Uuid, currency: Currency) -
             .fetch_one(db)
             .await?;
         if positions > 0 {
-            let points = positions_value(db, account_id, currency).await?;
+            let (points, _) = position_values(state, account_id, currency, None).await?;
             if !points.is_empty() {
                 return Ok(History {
                     currency,
@@ -313,7 +336,7 @@ pub async fn portfolio_history(
     for (account, currency) in accounts {
         let account = Uuid::parse_str(&account).map_err(|e| bad_data("id", e))?;
         let currency: Currency = currency.parse().map_err(|e| bad_data("currency", e))?;
-        let history = account_series(&state.db, account, currency).await?;
+        let history = account_series(&state, account, currency).await?;
         all.push(history);
     }
     let days: std::collections::BTreeSet<NaiveDate> =
@@ -395,18 +418,17 @@ fn add(slot: &mut Decimal, amount: Decimal) -> ApiResult<()> {
 /// quote on a day counts with its last known price, and before its first
 /// quote with its first one. A position with transactions counts with the
 /// quantity and cost it had that day, one without with today's.
-async fn positions_value(db: &SqlitePool, account: Uuid, currency: Currency) -> ApiResult<Vec<HistoryPoint>> {
-    Ok(position_values(db, account, currency, None).await?.0)
-}
-
-/// Like [`positions_value`], for all positions of the account or only
-/// `only`; also returns their transactions, read from the same snapshot.
+///
+/// For all positions of the account or only `only`; also returns their
+/// transactions, read from the same snapshot.
 pub(crate) async fn position_values(
-    db: &SqlitePool,
+    state: &AppState,
     account: Uuid,
     currency: Currency,
     only: Option<Uuid>,
 ) -> ApiResult<(Vec<HistoryPoint>, Vec<ferrofolio_types::portfolio::Transaction>)> {
+    let db = &state.db;
+    let history_days = state.config.quotes.history_days;
     // Positions and their ledgers from one snapshot, so a trade committed
     // in between cannot pair old holding fields with a new ledger.
     let mut snapshot = db.begin().await?;
@@ -443,7 +465,10 @@ pub(crate) async fn position_values(
             .as_deref()
             .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
         let mut points = match instrument.as_deref().filter(|_| auto) {
-            Some(i) => price_series(db, &rates, i, currency).await?,
+            Some(i) => {
+                let from = quotes_from(&mut *snapshot, id, history_days).await?;
+                price_series(db, &rates, i, currency, &from).await?
+            }
             None => Vec::new(),
         };
         // A manual price newer than the last quote takes over from its day,

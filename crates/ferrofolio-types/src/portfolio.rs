@@ -164,7 +164,8 @@ pub struct Balance {
     pub id: Uuid,
     pub as_of: NaiveDate,
     pub amount: Money,
-    /// `manual`, `enable_banking` or a plugin id.
+    /// `manual`, `booking`, `csv`, `enable_banking`, `calculated` (worked out
+    /// from the bank's bookings) or a plugin id.
     pub source: String,
 }
 
