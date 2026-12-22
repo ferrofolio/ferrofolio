@@ -1,3 +1,4 @@
+use leptos::attr::custom::custom_attribute;
 use leptos::prelude::*;
 
 use super::cn;
@@ -9,25 +10,97 @@ const INPUT: &str = "file:text-foreground placeholder:text-muted-foreground sele
 pub fn Input(
     value: RwSignal<String>,
     #[prop(optional, into)] id: String,
-    #[prop(optional, into)] kind: Option<&'static str>,
+    #[prop(optional, into)] kind: MaybeProp<&'static str>,
     #[prop(optional, into)] placeholder: String,
-    #[prop(optional, into)] autocomplete: Option<&'static str>,
+    #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
     #[prop(optional, into)] class: String,
     #[prop(optional)] required: bool,
     #[prop(optional, into)] step: Option<&'static str>,
+    #[prop(optional, into)] invalid: Signal<bool>,
+    /// Id of the element with the hint or error for this input.
+    #[prop(optional, into)]
+    described_by: MaybeProp<&'static str>,
 ) -> impl IntoView {
     view! {
         <input
             id=id
-            type=kind.unwrap_or("text")
+            type=move || kind.get().unwrap_or("text")
             class=cn(&[INPUT, &class])
             placeholder=placeholder
-            autocomplete=autocomplete
+            autocomplete=move || autocomplete.get()
             required=required
             step=step
+            aria-invalid=move || invalid.get().then_some("true")
+            aria-describedby=move || described_by.get()
             prop:value=move || value.get()
             on:input=move |ev| value.set(event_target_value(&ev))
         />
+    }
+}
+
+/// Password input with a button that shows or hides what was typed.
+#[component]
+pub fn PasswordInput(
+    value: RwSignal<String>,
+    visible: RwSignal<bool>,
+    #[prop(into)] id: String,
+    /// What the show button calls this field.
+    #[prop(default = "Passwort")]
+    name: &'static str,
+    #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
+    #[prop(optional, into)] invalid: Signal<bool>,
+    #[prop(optional, into)] described_by: MaybeProp<&'static str>,
+) -> impl IntoView {
+    let label = move || {
+        if visible.get() {
+            format!("{name} verbergen")
+        } else {
+            format!("{name} anzeigen")
+        }
+    };
+    view! {
+        <div class="relative">
+            // Edge adds its own reveal button; one is enough.
+            <Input
+                id=id.clone()
+                kind=Signal::derive(move || if visible.get() { "text" } else { "password" })
+                value=value
+                autocomplete=autocomplete
+                invalid=invalid
+                described_by=described_by
+                class="pr-9 [&::-ms-reveal]:hidden"
+                // A visible password is a text field to the browser: cloud spell
+                // checkers would receive it and phones would autocorrect it.
+                attr:spellcheck="false"
+                attr:autocapitalize="none"
+                {..custom_attribute("autocorrect", "off")}
+            />
+            <button
+                type="button"
+                class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute inset-y-0 right-0 inline-flex w-9 items-center justify-center rounded-md outline-none focus-visible:ring-[3px]"
+                title=label
+                aria-label=label
+                aria-controls=id
+                on:click=move |_| visible.update(|v| *v = !*v)
+            >
+                <svg
+                    class="size-4"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    stroke-width="2"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                    aria-hidden="true"
+                >
+                    <path d="M2.06 12.35a1 1 0 0 1 0-.7 10.75 10.75 0 0 1 19.88 0 1 1 0 0 1 0 .7 10.75 10.75 0 0 1-19.88 0" />
+                    <circle cx="12" cy="12" r="3" />
+                    <Show when=move || visible.get()>
+                        <path d="m3 3 18 18" />
+                    </Show>
+                </svg>
+            </button>
+        </div>
     }
 }
 

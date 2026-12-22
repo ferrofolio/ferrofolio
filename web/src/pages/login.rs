@@ -2,15 +2,16 @@
 
 use ferrofolio_types::SignupMode;
 use ferrofolio_types::auth::{
-    LoginRequest, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse, PasskeySignupRequest,
-    Session as ApiSession, SignupRequest,
+    LoginRequest, PASSWORD_MIN_LENGTH, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse,
+    PasskeySignupRequest, Session as ApiSession, SignupRequest,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use wasm_bindgen::JsCast;
 
 use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorAlert, Field,
-    Input, Logo,
+    Input, Logo, PasswordInput,
 };
 use crate::{Session, ThemeToggle, api, passkey, query_param};
 
@@ -46,6 +47,12 @@ pub fn LoginPage() -> impl IntoView {
     let demo = info.demo.clone();
     let username = RwSignal::new(demo.as_ref().map(|d| d.username.clone()).unwrap_or_default());
     let password = RwSignal::new(demo.as_ref().map(|d| d.password.clone()).unwrap_or_default());
+    let password_visible = RwSignal::new(false);
+    let repeat = RwSignal::new(String::new());
+    let repeat_visible = RwSignal::new(false);
+    let submitted = RwSignal::new(false);
+    let too_short = Memo::new(move |_| submitted.get() && is_too_short(&password.read()));
+    let mismatch = Memo::new(move |_| repeat_mismatch(&password.read(), &repeat.read(), submitted.get()));
     let display_name = RwSignal::new(String::new());
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
@@ -68,9 +75,21 @@ pub fn LoginPage() -> impl IntoView {
 
     let password_submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
-        busy.set(true);
         error.set(None);
         let signup = mode.get_untracked() == Mode::Signup;
+        if signup {
+            submitted.set(true);
+            if too_short.get_untracked() {
+                return focus("password");
+            }
+            if mismatch.get_untracked() {
+                return focus("password_repeat");
+            }
+        }
+        busy.set(true);
+        // Browsers may remember what a visible text field held on submit.
+        password_visible.set(false);
+        repeat_visible.set(false);
         let (u, p, d, i) = (
             username.get_untracked(),
             password.get_untracked(),
@@ -239,13 +258,51 @@ pub fn LoginPage() -> impl IntoView {
                         </div>
                         <form class="grid gap-4" on:submit=password_submit>
                             <Field label="Passwort" r#for="password">
-                                <Input
+                                <PasswordInput
                                     id="password"
-                                    kind="password"
                                     value=password
-                                    autocomplete=if mode.get_untracked() == Mode::Login { "current-password" } else { "new-password" }
+                                    visible=password_visible
+                                    autocomplete=Signal::derive(move || {
+                                        if mode.get() == Mode::Login { "current-password" } else { "new-password" }
+                                    })
+                                    invalid=too_short
+                                    described_by=Signal::derive(move || {
+                                        (mode.get() == Mode::Signup).then_some("password_hint")
+                                    })
                                 />
+                                <Show when=move || mode.get() == Mode::Signup>
+                                    <p
+                                        id="password_hint"
+                                        class=move || if too_short.get() {
+                                            "text-destructive text-xs"
+                                        } else {
+                                            "text-muted-foreground text-xs"
+                                        }
+                                    >
+                                        {format!("Mindestens {PASSWORD_MIN_LENGTH} Zeichen")}
+                                    </p>
+                                </Show>
                             </Field>
+                            <Show when=move || mode.get() == Mode::Signup>
+                                <Field label="Passwort wiederholen" r#for="password_repeat">
+                                    <PasswordInput
+                                        id="password_repeat"
+                                        name="Wiederholtes Passwort"
+                                        value=repeat
+                                        visible=repeat_visible
+                                        autocomplete="new-password"
+                                        invalid=mismatch
+                                        described_by=Signal::derive(move || {
+                                            mismatch.get().then_some("password_repeat_error")
+                                        })
+                                    />
+                                    <Show when=move || mismatch.get()>
+                                        <p id="password_repeat_error" role="alert" class="text-destructive text-xs">
+                                            "Die Passwörter stimmen nicht überein."
+                                        </p>
+                                    </Show>
+                                </Field>
+                            </Show>
                             <Button submit=true variant=ButtonVariant::Outline disabled=busy>
                                 {move || if mode.get() == Mode::Login { "Anmelden" } else { "Mit Passwort registrieren" }}
                             </Button>
@@ -259,6 +316,10 @@ pub fn LoginPage() -> impl IntoView {
                             class="text-muted-foreground hover:text-foreground text-sm underline-offset-4 hover:underline"
                             on:click=move |_| {
                                 error.set(None);
+                                repeat.set(String::new());
+                                submitted.set(false);
+                                password_visible.set(false);
+                                repeat_visible.set(false);
                                 mode.update(|m| *m = if *m == Mode::Login { Mode::Signup } else { Mode::Login });
                             }
                         >
@@ -268,6 +329,27 @@ pub fn LoginPage() -> impl IntoView {
                 </CardContent>
             </Card>
         </div>
+    }
+}
+
+fn focus(id: &str) {
+    if let Some(el) = document().get_element_by_id(id) {
+        let _ = el.unchecked_into::<web_sys::HtmlElement>().focus();
+    }
+}
+
+/// Counts characters like the server does, not bytes.
+fn is_too_short(password: &str) -> bool {
+    password.chars().count() < PASSWORD_MIN_LENGTH
+}
+
+/// Until the form is submitted, a repeat that is right so far is no mismatch,
+/// so the message does not show from the first character on.
+fn repeat_mismatch(password: &str, repeat: &str, submitted: bool) -> bool {
+    if submitted {
+        repeat != password
+    } else {
+        !password.starts_with(repeat)
     }
 }
 
@@ -336,4 +418,36 @@ pub fn device_label() -> String {
     .find(|(needle, _)| ua.contains(needle))
     .map_or("Passkey", |(_, l)| *l);
     label.to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_minimum_length_counts_characters() {
+        assert!(is_too_short(&"ä".repeat(PASSWORD_MIN_LENGTH - 1)));
+        assert!(!is_too_short(&"ä".repeat(PASSWORD_MIN_LENGTH)));
+    }
+
+    #[test]
+    fn typing_the_same_password_again_is_no_mismatch() {
+        for typed in ["", "c", "correct hor", "correct horse"] {
+            assert!(!repeat_mismatch("correct horse", typed, false), "{typed:?}");
+        }
+    }
+
+    #[test]
+    fn a_typo_is_a_mismatch_while_typing() {
+        assert!(repeat_mismatch("correct horse", "corrext", false));
+        assert!(repeat_mismatch("correct horse", "correct horses", false));
+        assert!(repeat_mismatch("correct horse", "Correct", false));
+    }
+
+    #[test]
+    fn an_unfinished_repeat_is_a_mismatch_on_submit() {
+        assert!(repeat_mismatch("correct horse", "", true));
+        assert!(repeat_mismatch("correct horse", "correct hors", true));
+        assert!(!repeat_mismatch("correct horse", "correct horse", true));
+    }
 }

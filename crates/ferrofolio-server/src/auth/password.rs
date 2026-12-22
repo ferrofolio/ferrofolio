@@ -7,17 +7,17 @@ use anyhow::Context;
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
+use ferrofolio_types::auth::PASSWORD_MIN_LENGTH;
 
 use crate::error::{ApiResult, AppError};
 
-pub const MIN_LENGTH: usize = 10;
 pub const MAX_LENGTH: usize = 1024;
 
 pub fn validate(password: &str) -> ApiResult<()> {
     let len = password.chars().count();
-    if len < MIN_LENGTH {
+    if len < PASSWORD_MIN_LENGTH {
         return Err(AppError::invalid(format!(
-            "password must have at least {MIN_LENGTH} characters"
+            "password must have at least {PASSWORD_MIN_LENGTH} characters"
         )));
     }
     if password.len() > MAX_LENGTH {

@@ -7,6 +7,9 @@ use uuid::Uuid;
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
+/// Fewest characters a new password may have.
+pub const PASSWORD_MIN_LENGTH: usize = 10;
+
 /// A signed-in user as the API shows them to themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
