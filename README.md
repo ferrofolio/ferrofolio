@@ -134,9 +134,10 @@ linked to it. Under *Konten* the card *Bankverbindungen* walks through it:
 create a production application in the Enable Banking control panel,
 register the return address it shows
 (`<FERROFOLIO_PUBLIC_URL>/api/v1/connections/enable-banking/callback`),
-activate the application by linking your accounts, then choose its `.pem`
-file. ferrofolio checks the id and key with Enable Banking before it saves
-them and never shows the key again. The key is stored unencrypted in the
+activate the application by linking your accounts, then upload its `.pem`
+file. ferrofolio takes the application id from the file name and the key from
+the file, checks both with Enable Banking before it saves them and never
+shows the key again. The key is stored unencrypted in the
 database, so the database file and its backups now give read access to the
 linked bank accounts: keep them as private as the key itself. Bank sync needs
 `FERROFOLIO_PUBLIC_URL` and is off on a public demo.
