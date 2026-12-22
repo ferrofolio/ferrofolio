@@ -7,7 +7,6 @@ use ferrofolio_types::banking::{
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use uuid::Uuid;
-use wasm_bindgen::JsCast;
 
 use super::investments::local_time;
 use crate::api;
@@ -337,6 +336,60 @@ fn AppStatus(
 
 const KEY_CLASS: &str = "border-input dark:bg-input/30 placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 min-h-24 w-full rounded-md border bg-transparent px-3 py-2 font-mono text-xs shadow-xs outline-none focus-visible:ring-[3px]";
 
+struct KeyFile {
+    app_id: Option<String>,
+    private_key: String,
+}
+
+/// Accepts the formats the backend accepts, PKCS#8 and PKCS#1.
+fn is_rsa_private_key(pem: &str) -> bool {
+    let Ok((label, document)) = pkcs8::SecretDocument::from_pem(pem) else {
+        return false;
+    };
+    let key = match label {
+        "PRIVATE KEY" => match pkcs8::PrivateKeyInfo::try_from(document.as_bytes()) {
+            Ok(info) => info.private_key,
+            Err(_) => return false,
+        },
+        "RSA PRIVATE KEY" => document.as_bytes(),
+        _ => return false,
+    };
+    pkcs1::RsaPrivateKey::try_from(key).is_ok()
+}
+
+/// Enable Banking names the file after the application id. Browsers and file
+/// managers add to that name, as in `{id} (1).pem`, so the id is searched for.
+fn parse_key_file(name: &str, text: &str) -> Option<KeyFile> {
+    const ID_LEN: usize = uuid::fmt::Hyphenated::LENGTH;
+    if !is_rsa_private_key(text.trim()) {
+        return None;
+    }
+    let app_id = name
+        .char_indices()
+        .filter_map(|(i, _)| name.get(i..i + ID_LEN))
+        .find(|id| Uuid::try_parse(id).is_ok())
+        .map(str::to_owned);
+    Some(KeyFile {
+        app_id,
+        private_key: text.to_owned(),
+    })
+}
+
+async fn read_key_file(file: &web_sys::File) -> Result<KeyFile, String> {
+    let name = file.name();
+    if file.size() > 1024.0 * 1024.0 {
+        return Err(format!("„{name}“ ist zu groß für eine Schlüsseldatei."));
+    }
+    let text = wasm_bindgen_futures::JsFuture::from(file.text())
+        .await
+        .ok()
+        .and_then(|t| t.as_string())
+        .ok_or_else(|| format!("„{name}“ ließ sich nicht lesen."))?;
+    parse_key_file(&name, &text).ok_or_else(|| {
+        format!("„{name}“ enthält keinen gültigen privaten Schlüssel. Wähle die .pem-Datei, die der Browser nach „Register“ heruntergeladen hat.")
+    })
+}
+
 #[component]
 fn AppForm(
     redirect_url: String,
@@ -349,26 +402,52 @@ fn AppForm(
     let key = RwSignal::new(String::new());
     let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let read_file = move |ev: leptos::ev::Event| {
-        let Some(input) = ev
-            .target()
-            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
-        else {
-            return;
-        };
+    let uploaded = RwSignal::new(None::<&'static str>);
+    let file_error = RwSignal::new(None::<String>);
+    let file_input = NodeRef::<leptos::html::Input>::new();
+    let choose_file = move |_| {
+        if let Some(el) = file_input.get() {
+            el.click();
+        }
+    };
+    let read_file = move |_| {
+        let Some(input) = file_input.get() else { return };
         let Some(file) = input.files().and_then(|f| f.get(0)) else {
             return;
         };
-        // Enable Banking names the file after the application id.
-        if let Some(id) = file.name().strip_suffix(".pem") {
-            app_id.set(id.to_owned());
-        }
+        // Choosing the same file again must fire another change event.
+        input.set_value("");
+        uploaded.set(None);
+        file_error.set(None);
+        pending.set(true);
         spawn_local(async move {
-            if let Ok(text) = wasm_bindgen_futures::JsFuture::from(file.text()).await
-                && let Some(text) = text.as_string()
-            {
-                let _ = key.try_set(text);
+            let read = read_key_file(&file).await;
+            let _ = pending.try_set(false);
+            let found = match read {
+                Ok(found) => found,
+                Err(e) => {
+                    let _ = file_error.try_set(Some(e));
+                    return;
+                }
+            };
+            let id_missing = app_id
+                .try_with_untracked(|id| id.trim().is_empty())
+                .unwrap_or(true);
+            let status = match (&found.app_id, id_missing) {
+                (Some(_), _) => "Application-ID und Schlüssel übernommen.",
+                (None, true) => {
+                    "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein."
+                }
+                (None, false) => {
+                    "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte prüfe, ob die eingetragene passt."
+                }
+            };
+            if let Some(id) = found.app_id {
+                let _ = app_id.try_set(id);
             }
+            let _ = key.try_set(found.private_key);
+            let _ = uploaded.try_set(Some(status));
+            let _ = error.try_set(None);
         });
     };
     let submit = move |ev: leptos::ev::SubmitEvent| {
@@ -405,7 +484,9 @@ fn AppForm(
                     <li>
                         "Melde dich bei "
                         <a class="underline" href="https://enablebanking.com/sign-in" target="_blank" rel="noopener noreferrer">"enablebanking.com"</a>
-                        " an und lege unter „API applications“ eine Anwendung mit der Umgebung „Production“ an. Wähle „Generate in the browser“ für den Schlüssel."
+                        " an und lege unter „"
+                        <a class="underline" href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">"API applications"</a>
+                        "“ eine Anwendung mit der Umgebung „Production“ an. Wähle „Generate in the browser“ für den Schlüssel."
                     </li>
                     <li>
                         "Trag als „Allowed redirect URL“ genau diese Adresse ein: "
@@ -413,24 +494,38 @@ fn AppForm(
                     </li>
                     <li>"Nach „Register“ lädt der Browser eine .pem-Datei herunter. Sie ist der private Schlüssel, ihr Name ist die Application-ID."</li>
                     <li>"Aktiviere die Anwendung mit „Activate by linking accounts“ und verknüpfe alle Konten, die du abrufen willst."</li>
-                    <li>"Wähle hier die .pem-Datei aus und speichere. Danach verbindest du deine Bank noch einmal über ferrofolio."</li>
+                    <li>"Lade die .pem-Datei hier über „Zertifikat hochladen“ hoch und speichere. Danach verbindest du deine Bank noch einmal über ferrofolio."</li>
                 </ol>
             </div>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
+                <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(choose_file)>"Zertifikat hochladen"</Button>
+                <input
+                    node_ref=file_input
+                    type="file"
+                    accept=".pem,application/x-pem-file,text/plain"
+                    class="hidden"
+                    aria-label="Zertifikat (.pem)"
+                    on:change=read_file
+                />
+                <p role="status" class="text-muted-foreground min-w-0 flex-1 basis-56 text-sm break-words">
+                    {move || uploaded.get().unwrap_or("Application-ID und Schlüssel werden aus der Datei übernommen.")}
+                </p>
+            </div>
+            <ErrorAlert message=file_error.into() />
             <Field label="Application-ID" r#for="eb_app_id">
-                <Input id="eb_app_id" value=app_id placeholder="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" autocomplete="off" required=true />
+                <Input id="eb_app_id" value=app_id placeholder="z. B. 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" autocomplete="off" required=true />
             </Field>
-            <Field label="Privater Schlüssel (.pem)" r#for="eb_key_file">
-                <input id="eb_key_file" type="file" accept=".pem,application/x-pem-file,text/plain" class="text-sm" on:change=read_file />
+            <Field label="Privater Schlüssel" r#for="eb_key">
+                <textarea
+                    id="eb_key"
+                    class=KEY_CLASS
+                    spellcheck="false"
+                    autocomplete="off"
+                    placeholder=if has_app { "Leer lassen, um den gespeicherten Schlüssel zu behalten" } else { "-----BEGIN PRIVATE KEY----- …" }
+                    prop:value=move || key.get()
+                    on:input=move |ev| key.set(event_target_value(&ev))
+                ></textarea>
             </Field>
-            <textarea
-                class=KEY_CLASS
-                aria-label="Privater Schlüssel als Text"
-                spellcheck="false"
-                autocomplete="off"
-                placeholder=if has_app { "Leer lassen, um den gespeicherten Schlüssel zu behalten" } else { "-----BEGIN PRIVATE KEY----- …" }
-                prop:value=move || key.get()
-                on:input=move |ev| key.set(event_target_value(&ev))
-            ></textarea>
             <p class="text-muted-foreground text-xs">
                 "Der Schlüssel wird vor dem Speichern bei Enable Banking geprüft und danach nicht mehr angezeigt."
             </p>
@@ -692,5 +787,83 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
             <div class="sm:col-span-2"><Button submit=true size=ButtonSize::Sm disabled=pending>"Weiter zur Bank"</Button></div>
         </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    // Complete PKCS#8 and PKCS#1 structures with every number set to 1.
+    const KEY: &str = "-----BEGIN PRIVATE KEY-----
+MDECAQAwDQYJKoZIhvcNAQEBBQAEHTAbAgEAAgEBAgEBAgEBAgEBAgEBAgEBAgEB
+AgEB
+-----END PRIVATE KEY-----
+";
+    const PKCS1_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
+MBsCAQACAQECAQECAQECAQECAQECAQECAQECAQE=
+-----END RSA PRIVATE KEY-----
+";
+    const INCOMPLETE_PKCS1_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
+MBgCAQACAQECAQECAQECAQECAQECAQECAQE=
+-----END RSA PRIVATE KEY-----
+";
+    const ED25519_KEY: &str = "-----BEGIN PRIVATE KEY-----
+MC4CAQAwBQYDK2VwBCIEIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
+-----END PRIVATE KEY-----
+";
+
+    #[test]
+    fn key_file_gives_application_id_and_key() {
+        let file = parse_key_file(&format!("{ID}.pem"), KEY).unwrap();
+        assert_eq!(file.app_id.as_deref(), Some(ID));
+        assert_eq!(file.private_key, KEY);
+    }
+
+    #[test]
+    fn application_id_is_found_in_renamed_downloads() {
+        for name in [
+            format!("{ID} (1).pem"),
+            format!("{ID}(2).PEM"),
+            format!("{ID} – Kopie.pem"),
+            format!("Schlüssel_{ID}.pem"),
+            format!("{ID}.pem.txt"),
+        ] {
+            let file = parse_key_file(&name, KEY).unwrap();
+            assert_eq!(file.app_id.as_deref(), Some(ID), "{name}");
+        }
+    }
+
+    #[test]
+    fn file_name_without_an_application_id_still_gives_the_key() {
+        let file = parse_key_file("enable-banking.pem", KEY).unwrap();
+        assert_eq!(file.app_id, None);
+        assert_eq!(file.private_key, KEY);
+    }
+
+    #[test]
+    fn both_rsa_key_formats_and_windows_line_ends_are_accepted() {
+        for text in [PKCS1_KEY.to_owned(), KEY.replace('\n', "\r\n")] {
+            assert!(parse_key_file(&format!("{ID}.pem"), &text).is_some());
+        }
+    }
+
+    #[test]
+    fn files_without_a_usable_private_key_are_refused() {
+        for (case, text) in [
+            ("empty file", String::new()),
+            ("other text", "Datum;Betrag".into()),
+            ("only the marker", "PRIVATE KEY-----".into()),
+            ("certificate", KEY.replace("PRIVATE KEY", "CERTIFICATE")),
+            ("missing end", KEY.replace("-----END PRIVATE KEY-----\n", "")),
+            ("missing line", KEY.replace("AgEB\n-----END", "-----END")),
+            ("not base64", KEY.replace("MDEC", "M?EC")),
+            ("broken key data", KEY.replace("MDEC", "MDED")),
+            ("not an RSA key", ED25519_KEY.into()),
+            ("incomplete RSA key", INCOMPLETE_PKCS1_KEY.into()),
+        ] {
+            assert!(parse_key_file(&format!("{ID}.pem"), &text).is_none(), "{case}");
+        }
     }
 }
