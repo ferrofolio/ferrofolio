@@ -604,6 +604,226 @@ async fn connect_a_bank_and_sync() {
     assert_eq!(setup["app"], Value::Null);
 }
 
+fn days_ago(n: u64) -> String {
+    (chrono::Utc::now().date_naive() - chrono::Days::new(n)).to_string()
+}
+
+/// A user with a portfolio, about to connect the test bank.
+struct Customer {
+    token: String,
+    base: String,
+}
+
+impl Server {
+    async fn ok(&self, method: Method, uri: &str, token: Option<&str>, body: Option<Value>) -> Value {
+        let (status, body, _) = self.call(method, uri, token, body).await;
+        assert!((200..300).contains(&status), "{uri}: {status} {body}");
+        body
+    }
+
+    async fn customer(&self) -> Customer {
+        let login = json!({"username": "alice", "password": "a long password"});
+        let body = self
+            .ok(Method::POST, "/api/v1/auth/signup", None, Some(login))
+            .await;
+        let token = body["token"].as_str().unwrap().to_owned();
+        let p = self
+            .ok(
+                Method::POST,
+                "/api/v1/portfolios",
+                Some(&token),
+                Some(json!({"name": "Family"})),
+            )
+            .await;
+        let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap());
+        Customer { token, base }
+    }
+
+    /// Connects the bank and waits for the first sync; returns the
+    /// connection's id.
+    async fn connect_bank(&self, m: &Shared, c: &Customer) -> String {
+        let t = Some(c.token.as_str());
+        let app = json!({"app_id": "app-1", "private_key": self.pem});
+        self.ok(Method::PUT, "/api/v1/enable-banking/app", t, Some(app))
+            .await;
+        let connections = format!("{}/connections", c.base);
+        let bank = json!({"bank_name": "Testbank", "country": "DE"});
+        self.ok(Method::POST, &connections, t, Some(bank)).await;
+        let state = m.lock().unwrap().state.clone().unwrap();
+        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+        self.call(Method::GET, &callback, None, None).await;
+        for _ in 0..100 {
+            let list = self.ok(Method::GET, &connections, t, None).await;
+            if list[0]["last_sync_at"].is_string() {
+                return list[0]["id"].as_str().unwrap().to_owned();
+            }
+            assert_eq!(list[0]["last_error"], Value::Null);
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the first sync did not finish");
+    }
+
+    async fn account(&self, c: &Customer, name: &str) -> String {
+        let accounts = self
+            .ok(Method::GET, &format!("{}/accounts", c.base), Some(&c.token), None)
+            .await;
+        let found = accounts.as_array().unwrap().iter().find(|a| a["name"] == name);
+        found.unwrap()["id"].as_str().unwrap().to_owned()
+    }
+
+    /// Day and value of each point of a history.
+    async fn history(&self, c: &Customer, path: &str) -> Vec<(String, String)> {
+        let uri = format!("{}{path}/history", c.base);
+        let history = self.ok(Method::GET, &uri, Some(&c.token), None).await;
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        history["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| (text(&p["day"]), text(&p["value"])))
+            .collect()
+    }
+}
+
+fn value_on(history: &[(String, String)], day: String) -> Option<&str> {
+    history.iter().find(|p| p.0 == day).map(|p| p.1.as_str())
+}
+
+#[tokio::test]
+async fn the_first_sync_gives_the_charts_a_history() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    s.connect_bank(&m, &c).await;
+
+    let giro = s.account(&c, "Girokonto").await;
+    let giro = s.history(&c, &format!("/accounts/{giro}")).await;
+    assert_eq!(giro.len(), 91, "one closing balance a day: {giro:?}");
+    assert_eq!(giro[0].0, days_ago(90));
+    assert_eq!(value_on(&giro, days_ago(0)), Some("2345.67"));
+    assert_eq!(value_on(&giro, days_ago(2)), Some("2345.67"));
+    assert_eq!(value_on(&giro, days_ago(3)), Some("2365.65"));
+    assert_eq!(value_on(&giro, days_ago(10)), Some("2419.85"));
+    assert_eq!(value_on(&giro, days_ago(11)), Some("-580.15"));
+    assert_eq!(value_on(&giro, days_ago(90)), Some("-650.15"));
+
+    let savings = s.account(&c, "Tagesgeld").await;
+    let savings = s.history(&c, &format!("/accounts/{savings}")).await;
+    assert_eq!(value_on(&savings, days_ago(90)), Some("9978.5"));
+
+    let net_worth = s.history(&c, "").await;
+    assert_eq!(net_worth.len(), 91);
+    assert_eq!(value_on(&net_worth, days_ago(90)), Some("9328.35"));
+    assert_eq!(value_on(&net_worth, days_ago(0)), Some("12345.67"));
+}
+
+/// Giro, kept by hand before the bank is connected.
+async fn giro_by_hand(s: &Server, c: &Customer, balances: &[(u64, &str)]) -> String {
+    let t = Some(c.token.as_str());
+    let account = json!({"name": "Giro", "kind": "checking", "iban": IBAN});
+    let giro = s
+        .ok(Method::POST, &format!("{}/accounts", c.base), t, Some(account))
+        .await;
+    let giro = format!("/accounts/{}", giro["id"].as_str().unwrap());
+    let uri = format!("{}{giro}/balances", c.base);
+    for (day, amount) in balances {
+        let balance = json!({"as_of": days_ago(*day), "amount": amount});
+        s.ok(Method::POST, &uri, t, Some(balance)).await;
+    }
+    giro
+}
+
+#[tokio::test]
+async fn the_first_sync_keeps_what_was_recorded_by_hand() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let giro = giro_by_hand(&s, &c, &[(200, "1000"), (5, "2300")]).await;
+    let booking = json!({"kind": "deposit", "day": days_ago(12), "amount": "50"});
+    let bookings = format!("{}{giro}/bookings", c.base);
+    s.ok(Method::POST, &bookings, Some(&c.token), Some(booking)).await;
+
+    s.connect_bank(&m, &c).await;
+
+    let expected = [
+        (200, "1000"),
+        // From the day the bank's bookings start.
+        (11, "-580.15"),
+        (10, "2419.85"),
+        (9, "2419.85"),
+        (8, "2419.85"),
+        (7, "2419.85"),
+        (6, "2419.85"),
+        (5, "2300"),
+        (4, "2365.65"),
+        (3, "2365.65"),
+        (2, "2345.67"),
+        (1, "2345.67"),
+        (0, "2345.67"),
+    ]
+    .map(|(n, value)| (days_ago(n), value.to_owned()));
+    assert_eq!(s.history(&c, &giro).await, expected);
+}
+
+#[tokio::test]
+async fn accounts_synced_by_an_older_version_get_their_history() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let giro = giro_by_hand(&s, &c, &[(200, "1000")]).await;
+    let connection = s.connect_bank(&m, &c).await;
+    for sql in [
+        "DELETE FROM balances WHERE source = 'calculated'",
+        "UPDATE bank_accounts SET history_done = 0",
+    ] {
+        sqlx::query(sql).execute(&s.db).await.unwrap();
+    }
+    assert_eq!(s.history(&c, &giro).await.len(), 2);
+
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, Some(&c.token), None).await;
+
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 92);
+    assert_eq!(value_on(&history, days_ago(90)), Some("-650.15"));
+}
+
+#[tokio::test]
+async fn a_calculated_balance_can_be_deleted_and_replaced_by_a_statement() {
+    use base64::Engine;
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let savings = format!("/accounts/{}", s.account(&c, "Tagesgeld").await);
+    let balances = format!("{}{savings}/balances", c.base);
+    let list = s.ok(Method::GET, &balances, t, None).await;
+    let oldest = list.as_array().unwrap().last().unwrap();
+    assert_eq!(oldest["as_of"], days_ago(90));
+    assert_eq!(oldest["source"], "calculated");
+    let oldest = format!("{balances}/{}", oldest["id"].as_str().unwrap());
+    s.ok(Method::DELETE, &oldest, t, None).await;
+
+    let csv = format!("Datum;Betrag;Saldo\n{};5,00;9.000,00\n", days_ago(40));
+    let file = base64::engine::general_purpose::STANDARD.encode(csv);
+    for dry_run in [true, false] {
+        let body = json!({"target": "bookings", "content": file, "dry_run": dry_run});
+        let import = format!("{}{savings}/import", c.base);
+        let report = s.ok(Method::POST, &import, t, Some(body)).await;
+        assert_eq!(report["balances"], 1, "dry run {dry_run}: {report}");
+    }
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, t, None).await;
+    // The consent is renewed.
+    s.connect_bank(&m, &c).await;
+
+    let history = s.history(&c, &savings).await;
+    assert_eq!(history.len(), 90);
+    assert_eq!(value_on(&history, days_ago(90)), None);
+    assert_eq!(value_on(&history, days_ago(40)), Some("9000"));
+}
+
 #[test]
 fn enable_banking_settings_are_checked() {
     let config = |pairs: &[(&str, &str)]| {

@@ -937,6 +937,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
         load_account(pid, id)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    let all_balances = RwSignal::new(false);
     provide_context(InlineForm::new());
     provide_context(AccountForms::new());
     provide_context(ImportState::new());
@@ -949,13 +950,22 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit all_balances reload /> }.into_any(),
         }}
     }
 }
 
+/// Recorded balances listed before the older ones are asked for.
+const BALANCES_SHOWN: usize = 10;
+
 #[component]
-fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()>) -> impl IntoView {
+fn AccountView(
+    pid: Uuid,
+    data: AccountData,
+    can_edit: bool,
+    all_balances: RwSignal<bool>,
+    reload: Callback<()>,
+) -> impl IntoView {
     let nav = Nav::get();
     let AccountData {
         account: a,
@@ -986,6 +996,9 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     let note = match history.source {
         HistorySource::Positions => {
             "Wert der Positionen mit den Börsenkursen und den Stückzahlen laut Transaktionen."
+        }
+        HistorySource::Balances if balances.iter().any(|b| b.source == "calculated") => {
+            "Aus den Kontoständen. Die Tage vor dem ersten Bankabruf sind aus den Umsätzen berechnet."
         }
         HistorySource::Balances => "Aus den eingetragenen Kontoständen.",
         _ => "",
@@ -1038,7 +1051,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     let aid = a.id;
     let no_balances = balances.is_empty();
     // Change against the previous (older) balance.
-    let rows: Vec<(Balance, Option<Decimal>)> = balances
+    let mut rows: Vec<(Balance, Option<Decimal>)> = balances
         .iter()
         .enumerate()
         .map(|(i, b)| {
@@ -1050,6 +1063,42 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
             )
         })
         .collect();
+    let older = rows.split_off(rows.len().min(BALANCES_SHOWN));
+    let older_count = older.len();
+    let balance_row = move |(b, change): (Balance, Option<Decimal>)| {
+        let bid = b.id;
+        let delete = move |_| {
+            spawn_local(async move {
+                match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/balances/{bid}")).await {
+                    Ok(()) => {
+                        let _ = reload.try_run(());
+                    }
+                    Err(e) => {
+                        let _ = error.try_set(Some(e.message));
+                    }
+                }
+            });
+        };
+        let change = change.map(|c| {
+            let (text, class) = signed(&Money::new(c, b.amount.currency));
+            view! { <span class=format!("text-xs tabular-nums {class}")>{text}</span> }
+        });
+        view! {
+            <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-2 sm:gap-3">
+                <div class="text-sm tabular-nums">{b.as_of.format("%d.%m.%Y").to_string()}</div>
+                <div class="flex shrink-0 items-center gap-1 sm:gap-3">
+                    // Change under the balance on a phone, beside it from sm up.
+                    <div class="flex flex-col items-end sm:flex-row-reverse sm:items-center sm:gap-3">
+                        <span class="font-medium tabular-nums">{money(&b.amount)}</span>
+                        {change}
+                    </div>
+                    <Show when=move || can_edit>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                    </Show>
+                </div>
+            </div>
+        }
+    };
 
     view! {
         <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
@@ -1158,36 +1207,16 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
-                        {rows.into_iter().map(|(b, change)| {
-                            let bid = b.id;
-                            let delete = move |_| {
-                                spawn_local(async move {
-                                    match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/balances/{bid}")).await {
-                                        Ok(()) => { let _ = reload.try_run(()); }
-                                        Err(e) => { let _ = error.try_set(Some(e.message)); }
-                                    }
-                                });
-                            };
-                            let change = change.map(|c| {
-                                let (text, class) = signed(&Money::new(c, b.amount.currency));
-                                view! { <span class=format!("text-xs tabular-nums {class}")>{text}</span> }
-                            });
-                            view! {
-                                <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-2 sm:gap-3">
-                                    <div class="text-sm tabular-nums">{b.as_of.format("%d.%m.%Y").to_string()}</div>
-                                    <div class="flex shrink-0 items-center gap-1 sm:gap-3">
-                                        // Change under the balance on a phone, beside it from sm up.
-                                        <div class="flex flex-col items-end sm:flex-row-reverse sm:items-center sm:gap-3">
-                                            <span class="font-medium tabular-nums">{money(&b.amount)}</span>
-                                            {change}
-                                        </div>
-                                        <Show when=move || can_edit>
-                                            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
-                                        </Show>
-                                    </div>
-                                </div>
-                            }
-                        }).collect_view()}
+                        {rows.into_iter().map(balance_row).collect_view()}
+                        {move || if all_balances.get() {
+                            Some(older.iter().cloned().map(balance_row).collect_view().into_any())
+                        } else {
+                            (older_count > 0).then(|| view! {
+                                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| all_balances.set(true))>
+                                    {format!("{older_count} ältere anzeigen")}
+                                </Button>
+                            }.into_any())
+                        }}
                     </CardContent>
                 </Card>
                 {cash.then(|| view! {

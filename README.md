@@ -126,7 +126,10 @@ market-data crate; the code is our own.
 Current and savings accounts can be read from the bank through
 [Enable Banking](https://enablebanking.com) (PSD2 account information): the
 balance and the booked transactions, which become bookings on the account;
-interest credits are recognised as interest.
+interest credits are recognised as interest. The first read goes back 90 days.
+Banks only tell the current balance, so the balances of the days before are
+worked out from the bank's bookings and the charts start with a history;
+balances you recorded or imported yourself stay.
 
 Each user brings their own Enable Banking application, since in the free,
 restricted production mode an application only reads the accounts its owner

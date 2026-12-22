@@ -8,7 +8,9 @@
 //! A connection keeps using the application of the user who made it.
 //! Each account the user shared becomes an account in the portfolio (or is
 //! linked to one with the same IBAN). Syncs record the balance and add the
-//! booked transactions as bookings, deduplicated by the bank's id.
+//! booked transactions as bookings, deduplicated by the bank's id. Banks only
+//! tell the current balance, so the first sync works out the days before it
+//! from the bookings: charts start with a history.
 //!
 //! Banks often allow only four reads a day without the user present, so
 //! background syncs run every six hours by default; a sync the user starts
@@ -31,6 +33,7 @@ use ferrofolio_types::banking::{
     Bank, BankConnection, ConnectedAccount, ConnectionStatus, EnableBankingApp, EnableBankingSetup,
     SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
 };
+use ferrofolio_types::portfolio::BookingKind;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -51,7 +54,7 @@ use crate::util::{from_db, now, parse_uuid, to_db};
 const PENDING_SECS: i64 = 3600;
 /// Pause after the bank's rate limit.
 const RATE_LIMIT_PAUSE_SECS: i64 = 6 * 3600;
-/// How far back the first sync reads bookings.
+/// How far back the first sync reads bookings and works out balances.
 const FIRST_SYNC_DAYS: u64 = 90;
 /// Overlap of later syncs, for bookings that arrive late.
 const OVERLAP_DAYS: u64 = 7;
@@ -794,19 +797,22 @@ async fn link(
         // bookings to an account kept by hand so far.
         let mut synced_until: Option<String> = None;
         let mut not_before: Option<String> = None;
+        let mut history_done = false;
         let account_id = match existing {
             Some((id,)) if linked.insert(id.clone()) => {
                 // Moves over from an older connection of the same accounts.
-                let old: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-                    "DELETE FROM bank_accounts WHERE account_id = ? RETURNING synced_until, not_before",
+                let old: Option<(Option<String>, Option<String>, bool)> = sqlx::query_as(
+                    "DELETE FROM bank_accounts WHERE account_id = ?
+                     RETURNING synced_until, not_before, history_done",
                 )
                 .bind(&id)
                 .fetch_optional(&mut *tx)
                 .await?;
                 match old {
-                    Some((until, from)) => {
+                    Some((until, from, done)) => {
                         synced_until = until;
                         not_before = from;
+                        history_done = done;
                     }
                     None => {
                         let (last,): (Option<String>,) = sqlx::query_as(
@@ -851,8 +857,9 @@ async fn link(
             }
         };
         sqlx::query(
-            "INSERT INTO bank_accounts (id, connection_id, uid, account_id, synced_until, not_before)
-             VALUES (?, ?, ?, ?, ?, ?)",
+            "INSERT INTO bank_accounts
+                 (id, connection_id, uid, account_id, synced_until, not_before, history_done)
+             VALUES (?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::now_v7().to_string())
         .bind(connection_id)
@@ -860,6 +867,7 @@ async fn link(
         .bind(&account_id)
         .bind(&synced_until)
         .bind(&not_before)
+        .bind(history_done)
         .execute(&mut *tx)
         .await?;
     }
@@ -1039,6 +1047,83 @@ fn external_id(t: &EbTransaction, day: NaiveDate) -> String {
         })
 }
 
+/// Closing balances of the days from `earliest` until before `day`, worked
+/// out backwards from the closing balance of `day` and the signed bookings.
+/// Stops at an amount too large to represent.
+fn earlier_balances(
+    day: NaiveDate,
+    closing: Decimal,
+    changes: &[(NaiveDate, Decimal)],
+    earliest: NaiveDate,
+) -> Vec<(NaiveDate, Decimal)> {
+    let mut balance = closing;
+    std::iter::successors(Some(day), NaiveDate::pred_opt)
+        .take_while(|d| *d > earliest)
+        .map_while(|d| {
+            balance = changes
+                .iter()
+                .filter(|(on, _)| *on == d)
+                .try_fold(balance, |b, (_, change)| b.checked_sub(*change))?;
+            Some((d.pred_opt()?, balance))
+        })
+        .collect()
+}
+
+/// Works out the balances from `earliest` until before `day` from the bank's
+/// bookings and records them on the days that have none; once per account.
+async fn record_history(
+    db: &sqlx::SqlitePool,
+    link_id: &str,
+    account_id: &str,
+    (day, closing): (NaiveDate, Decimal),
+    earliest: NaiveDate,
+) -> ApiResult<()> {
+    let mut tx = db.begin().await?;
+    // First, so of two syncs at the same time only one goes on.
+    let taken = sqlx::query(
+        "UPDATE bank_accounts SET history_done = 1 WHERE id = ? AND account_id = ? AND history_done = 0",
+    )
+    .bind(link_id)
+    .bind(account_id)
+    .execute(&mut *tx)
+    .await?;
+    if taken.rows_affected() == 0 {
+        return Ok(());
+    }
+    let rows: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT day, kind, amount FROM bookings
+         WHERE account_id = ? AND source = 'enable_banking' AND day > ?",
+    )
+    .bind(account_id)
+    .bind(earliest.format("%Y-%m-%d").to_string())
+    .fetch_all(&mut *tx)
+    .await?;
+    let changes = rows
+        .iter()
+        .map(|(day, kind, amount)| {
+            let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(anyhow::Error::from)?;
+            let amount = Decimal::from_str(amount).map_err(anyhow::Error::from)?;
+            let credit = from_db::<BookingKind>(kind)?.is_credit();
+            Ok((day, if credit { amount } else { -amount }))
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
+    for (day, amount) in earlier_balances(day, closing, &changes, earliest) {
+        sqlx::query(
+            "INSERT INTO balances (id, account_id, as_of, amount, source)
+             VALUES (?, ?, ?, ?, 'calculated')
+             ON CONFLICT (account_id, as_of) DO NOTHING",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(account_id)
+        .bind(day.format("%Y-%m-%d").to_string())
+        .bind(amount.normalize().to_string())
+        .execute(&mut *tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Reads one connection. Records the outcome on it, so the UI can show it.
 pub async fn sync_connection(
     state: &AppState,
@@ -1194,15 +1279,12 @@ async fn read(
         let mut balances = eb.balances(&uid, psu).await?;
         balances.retain(|b| b.balance_amount.currency.eq_ignore_ascii_case(&currency));
         balances.sort_by_key(|b| balance_rank(b.balance_type.as_deref()));
+        let mut closing: Option<(NaiveDate, Decimal)> = None;
         if let Some(b) = balances.first()
             && let Ok(amount) = Decimal::from_str(&b.balance_amount.amount)
         {
-            let day = b
-                .reference_date
-                .unwrap_or(today)
-                .min(today)
-                .format("%Y-%m-%d")
-                .to_string();
+            let as_of = b.reference_date.unwrap_or(today).min(today);
+            let day = as_of.format("%Y-%m-%d").to_string();
             // Writes only while this link still feeds the account: a
             // disconnect or renewal during the read wins.
             let mut tx = state.db.begin().await?;
@@ -1232,16 +1314,17 @@ async fn read(
                 .await?;
             tx.commit().await?;
             report.balances += 1;
+            closing = Some((as_of, amount));
         }
 
+        // Bookings kept by hand before the account was connected stay alone.
+        let connected = |d: NaiveDate| not_before.map_or(d, |n| d.max(n.min(today)));
+        let earliest = connected(today - Days::new(FIRST_SYNC_DAYS));
         // Bookings since the last read, with some overlap.
         let from = synced_until
             .as_deref()
             .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-            .map(|d| d - Days::new(OVERLAP_DAYS))
-            .unwrap_or(today - Days::new(FIRST_SYNC_DAYS));
-        // Bookings kept by hand before the account was connected stay alone.
-        let from = not_before.map_or(from, |n| from.max(n.min(today)));
+            .map_or(earliest, |d| connected(d - Days::new(OVERLAP_DAYS)));
         let mut seen: HashMap<String, u32> = HashMap::new();
         let mut key: Option<String> = None;
         let mut latest: Option<NaiveDate> = None;
@@ -1331,6 +1414,9 @@ async fn read(
                 Some(k) => key = Some(k),
                 None => break,
             }
+        }
+        if let Some(closing) = closing {
+            record_history(&state.db, &link_id, &account_id, closing, earliest).await?;
         }
         if let Some(latest) = latest {
             sqlx::query(
@@ -1427,6 +1513,36 @@ mod tests {
         assert_eq!(external_id(&b, day), external_id(&a, day));
         b.entry_reference = Some("ref-1".into());
         assert_eq!(external_id(&b, day), "ref-1");
+    }
+
+    #[test]
+    fn earlier_balances_undo_the_bookings_day_by_day() {
+        let d = |day| NaiveDate::from_ymd_opt(2026, 3, day).unwrap();
+        let changes = [
+            // Not part of yesterday's closing balance yet.
+            (d(11), Decimal::from(500)),
+            (d(10), Decimal::from(-20)),
+            (d(8), Decimal::from(300)),
+            (d(8), Decimal::from(-5)),
+            (d(6), Decimal::from(7)),
+        ];
+        let closing = Decimal::from(1000);
+        assert_eq!(
+            earlier_balances(d(10), closing, &changes, d(6)),
+            [
+                (d(9), Decimal::from(1020)),
+                (d(8), Decimal::from(1020)),
+                (d(7), Decimal::from(725)),
+                (d(6), Decimal::from(725)),
+            ]
+        );
+        assert_eq!(
+            earlier_balances(d(10), closing, &[], d(8)),
+            [(d(9), closing), (d(8), closing)]
+        );
+        assert!(earlier_balances(d(10), closing, &changes, d(10)).is_empty());
+        let huge = [(d(10), Decimal::MIN)];
+        assert!(earlier_balances(d(10), Decimal::MAX, &huge, d(6)).is_empty());
     }
 
     #[test]
