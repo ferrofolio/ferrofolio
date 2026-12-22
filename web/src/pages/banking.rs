@@ -341,11 +341,27 @@ struct KeyFile {
     private_key: String,
 }
 
+/// Accepts the formats the backend accepts, PKCS#8 and PKCS#1.
+fn is_rsa_private_key(pem: &str) -> bool {
+    let Ok((label, document)) = pkcs8::SecretDocument::from_pem(pem) else {
+        return false;
+    };
+    let key = match label {
+        "PRIVATE KEY" => match pkcs8::PrivateKeyInfo::try_from(document.as_bytes()) {
+            Ok(info) => info.private_key,
+            Err(_) => return false,
+        },
+        "RSA PRIVATE KEY" => document.as_bytes(),
+        _ => return false,
+    };
+    pkcs1::RsaPrivateKey::try_from(key).is_ok()
+}
+
 /// Enable Banking names the file after the application id. Browsers and file
 /// managers add to that name, as in `{id} (1).pem`, so the id is searched for.
 fn parse_key_file(name: &str, text: &str) -> Option<KeyFile> {
     const ID_LEN: usize = uuid::fmt::Hyphenated::LENGTH;
-    if !text.contains("PRIVATE KEY-----") {
+    if !is_rsa_private_key(text.trim()) {
         return None;
     }
     let app_id = name
@@ -370,7 +386,7 @@ async fn read_key_file(file: &web_sys::File) -> Result<KeyFile, String> {
         .and_then(|t| t.as_string())
         .ok_or_else(|| format!("„{name}“ ließ sich nicht lesen."))?;
     parse_key_file(&name, &text).ok_or_else(|| {
-        format!("„{name}“ enthält keinen privaten Schlüssel. Wähle die .pem-Datei, die der Browser nach „Register“ heruntergeladen hat.")
+        format!("„{name}“ enthält keinen gültigen privaten Schlüssel. Wähle die .pem-Datei, die der Browser nach „Register“ heruntergeladen hat.")
     })
 }
 
@@ -764,7 +780,16 @@ mod tests {
     use super::*;
 
     const ID: &str = "0f8fad5b-d9cb-469f-a165-70867728950e";
-    const KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIIE\n-----END PRIVATE KEY-----\n";
+    // Complete PKCS#8 and PKCS#1 structures with every number set to 1.
+    const KEY: &str = "-----BEGIN PRIVATE KEY-----
+MDECAQAwDQYJKoZIhvcNAQEBBQAEHTAbAgEAAgEBAgEBAgEBAgEBAgEBAgEBAgEB
+AgEB
+-----END PRIVATE KEY-----
+";
+    const PKCS1_KEY: &str = "-----BEGIN RSA PRIVATE KEY-----
+MBsCAQACAQECAQECAQECAQECAQECAQECAQECAQE=
+-----END RSA PRIVATE KEY-----
+";
 
     #[test]
     fn key_file_gives_application_id_and_key() {
@@ -795,16 +820,25 @@ mod tests {
     }
 
     #[test]
-    fn files_without_a_private_key_are_refused() {
+    fn both_rsa_key_formats_and_windows_line_ends_are_accepted() {
+        for text in [PKCS1_KEY.to_owned(), KEY.replace('\n', "\r\n")] {
+            assert!(parse_key_file(&format!("{ID}.pem"), &text).is_some());
+        }
+    }
+
+    #[test]
+    fn files_without_a_usable_private_key_are_refused() {
         for (case, text) in [
-            (
-                "certificate",
-                "-----BEGIN CERTIFICATE-----\nMIIE\n-----END CERTIFICATE-----\n",
-            ),
-            ("empty file", ""),
-            ("other text", "Datum;Betrag"),
+            ("empty file", String::new()),
+            ("other text", "Datum;Betrag".into()),
+            ("only the marker", "PRIVATE KEY-----".into()),
+            ("certificate", KEY.replace("PRIVATE KEY", "CERTIFICATE")),
+            ("missing end", KEY.replace("-----END PRIVATE KEY-----\n", "")),
+            ("missing line", KEY.replace("AgEB\n-----END", "-----END")),
+            ("not base64", KEY.replace("MDEC", "M?EC")),
+            ("broken key data", KEY.replace("MDEC", "MDED")),
         ] {
-            assert!(parse_key_file(&format!("{ID}.pem"), text).is_none(), "{case}");
+            assert!(parse_key_file(&format!("{ID}.pem"), &text).is_none(), "{case}");
         }
     }
 }
