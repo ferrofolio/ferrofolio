@@ -66,28 +66,28 @@ const CANCELLED: &str = "Die Passkey-Abfrage wurde abgebrochen oder ist abgelauf
 
 fn describe(name: &str, message: &str) -> &'static str {
     match name {
+        // Chromium reports this as NotAllowedError, like a cancelled prompt.
+        _ if message.contains("TLS certificate") => "Passkeys brauchen ein gültiges TLS-Zertifikat.",
         "NotAllowedError" | "AbortError" => CANCELLED,
-        // Password manager extensions rethrow the browser's NotAllowedError
-        // as a plain Error, which leaves only the message to go by.
+        // Password manager extensions can lose the error's name on the way
+        // to the page, which leaves only the message to go by.
         _ if message.contains("timed out or was not allowed") => CANCELLED,
-        "InvalidStateError" => "Auf diesem Gerät ist für dieses Konto schon ein Passkey eingerichtet.",
+        "InvalidStateError" => "Für dieses Konto ist hier schon ein Passkey eingerichtet.",
         "SecurityError" => "Unter dieser Adresse funktionieren Passkeys nicht.",
+        "NotSupportedError" => "Dieses Gerät oder dieser Browser unterstützt den Passkey nicht.",
         _ => "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal.",
     }
 }
 
 fn failure(error: &JsValue) -> String {
+    leptos::logging::warn!("passkey request failed: {error:?}");
     let field = |key: &str| {
         js_sys::Reflect::get(error, &key.into())
             .ok()
             .and_then(|v| v.as_string())
             .unwrap_or_default()
     };
-    let text = describe(&field("name"), &field("message"));
-    if text != CANCELLED {
-        leptos::logging::error!("passkey request failed: {error:?}");
-    }
-    text.to_owned()
+    describe(&field("name"), &field("message")).to_owned()
 }
 
 async fn run(promise: js_sys_promise::Promise) -> Result<serde_json::Value, String> {
@@ -140,7 +140,7 @@ mod tests {
                 "InvalidStateError",
                 "The user attempted to register an authenticator"
             ),
-            "Auf diesem Gerät ist für dieses Konto schon ein Passkey eingerichtet."
+            "Für dieses Konto ist hier schon ein Passkey eingerichtet."
         );
         assert_eq!(
             describe(
@@ -148,6 +148,21 @@ mod tests {
                 "The relying party ID is not a registrable domain suffix"
             ),
             "Unter dieser Adresse funktionieren Passkeys nicht."
+        );
+        assert_eq!(
+            describe("NotSupportedError", "No available authenticator"),
+            "Dieses Gerät oder dieser Browser unterstützt den Passkey nicht."
+        );
+    }
+
+    #[test]
+    fn a_certificate_error_does_not_read_as_cancelled() {
+        assert_eq!(
+            describe(
+                "NotAllowedError",
+                "WebAuthn is not supported on sites with TLS certificate errors."
+            ),
+            "Passkeys brauchen ein gültiges TLS-Zertifikat."
         );
     }
 
