@@ -58,6 +58,9 @@ pub struct Config {
     pub update_check_url: String,
 }
 
+/// Price histories never go back further than this many days.
+pub const MAX_HISTORY_DAYS: u32 = 3660;
+
 /// Market data: which providers, how often, where.
 #[derive(Debug, Clone, Serialize)]
 pub struct QuotesConfig {
@@ -66,7 +69,8 @@ pub struct QuotesConfig {
     /// Background refresh; `None` turns it off.
     #[serde(with = "duration_secs_opt")]
     pub interval: Option<Duration>,
-    /// Days of daily closes fetched once for each new instrument.
+    /// Days of daily closes fetched for each instrument, more when its first
+    /// trade is longer ago; 0 fetches none.
     pub history_days: u32,
     /// Convert foreign-currency prices with ECB reference rates.
     pub fx_rates: bool,
@@ -392,7 +396,7 @@ fn quotes_config(env: &Env) -> Result<QuotesConfig, ConfigError> {
         }
     };
     let history_days: u32 = env.parse("QUOTES_HISTORY_DAYS", 365)?;
-    if history_days > 3660 {
+    if history_days > MAX_HISTORY_DAYS {
         return Err(invalid("QUOTES_HISTORY_DAYS", "at most 3660 (ten years)"));
     }
     let urls = ferrofolio_quotes::providers::Urls::default();

@@ -786,8 +786,9 @@ async fn bookings(
             // A balance recorded by hand or by the bank stays.
             let done = sqlx::query(
                 "INSERT INTO balances (id, account_id, as_of, amount, source) VALUES (?, ?, ?, ?, 'csv')
-                 ON CONFLICT (account_id, as_of) DO UPDATE SET amount = excluded.amount
-                 WHERE balances.source = 'csv'",
+                 ON CONFLICT (account_id, as_of) DO UPDATE SET
+                     amount = excluded.amount, source = excluded.source
+                 WHERE balances.source IN ('csv', 'calculated')",
             )
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
@@ -800,7 +801,8 @@ async fn bookings(
     } else {
         for day in closing.keys() {
             let kept: Option<i64> = sqlx::query_scalar(
-                "SELECT 1 FROM balances WHERE account_id = ? AND as_of = ? AND source <> 'csv'",
+                "SELECT 1 FROM balances
+                 WHERE account_id = ? AND as_of = ? AND source NOT IN ('csv', 'calculated')",
             )
             .bind(account.to_string())
             .bind(day.format("%Y-%m-%d").to_string())

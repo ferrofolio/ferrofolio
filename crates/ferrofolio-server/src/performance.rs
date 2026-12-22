@@ -213,7 +213,7 @@ pub async fn portfolio_performance(
         // does not turn into gain when another one is bought.
         let mut parts = Vec::new();
         for holding_id in ids {
-            let (points, ledger) = position_values(&state.db, account_id, currency, Some(holding_id)).await?;
+            let (points, ledger) = position_values(&state, account_id, currency, Some(holding_id)).await?;
             let s = series(points, &ledger, currency).until(today);
             if let Some(p) = performance(&s.values, &s.flows, from) {
                 holdings.push(HoldingPerformance {

@@ -19,6 +19,9 @@ use serde_json::{Value, json};
 
 use crate::config::EnableBankingConfig;
 
+/// Most pages of bookings one account read may take.
+const MAX_PAGES: usize = 500;
+
 /// Reads an application's private key, PKCS#8 or PKCS#1 PEM.
 pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
     if pem.contains("BEGIN CERTIFICATE") {
@@ -92,6 +95,8 @@ pub enum EbError {
     Api { status: u16, message: String },
     #[error("cannot reach Enable Banking: {0}")]
     Network(String),
+    #[error("the bank sent more than {MAX_PAGES} pages of bookings; nothing was saved")]
+    TooManyPages,
 }
 
 /// Who is at the keyboard, for reads the user started themselves: banks
@@ -307,26 +312,32 @@ impl Client {
         Ok(res.balances)
     }
 
-    /// One page of transactions from `date_from` on.
+    /// All transactions from `date_from` on; without it, everything the bank
+    /// has.
     pub async fn transactions(
         &self,
         account: &str,
-        date_from: chrono::NaiveDate,
-        continuation_key: Option<&str>,
+        date_from: Option<chrono::NaiveDate>,
         psu: Option<&Psu>,
-    ) -> Result<TransactionPage, EbError> {
-        let mut query = vec![("date_from", date_from.format("%Y-%m-%d").to_string())];
-        if let Some(k) = continuation_key {
-            query.push(("continuation_key", k.to_owned()));
+    ) -> Result<Vec<EbTransaction>, EbError> {
+        let path = format!("/accounts/{}/transactions", segment(account));
+        let range = match date_from {
+            Some(d) => ("date_from", d.format("%Y-%m-%d").to_string()),
+            None => ("strategy", "longest".to_owned()),
+        };
+        let mut query = vec![range];
+        let mut all = Vec::new();
+        for _ in 0..MAX_PAGES {
+            let page: TransactionPage = self.send(Method::GET, &path, &query, None, psu).await?;
+            all.extend(page.transactions);
+            // Pages may be empty and still continue.
+            let Some(key) = page.continuation_key.filter(|k| !k.is_empty()) else {
+                return Ok(all);
+            };
+            query.truncate(1);
+            query.push(("continuation_key", key));
         }
-        self.send(
-            Method::GET,
-            &format!("/accounts/{}/transactions", segment(account)),
-            &query,
-            None,
-            psu,
-        )
-        .await
+        Err(EbError::TooManyPages)
     }
 }
 
