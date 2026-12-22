@@ -9,8 +9,8 @@
 //! Each account the user shared becomes an account in the portfolio (or is
 //! linked to one with the same IBAN). Syncs record the balance and add the
 //! booked transactions as bookings, deduplicated by the bank's id. Banks only
-//! tell the current balance, so the first sync works out the days before it
-//! from the bookings: charts start with a history.
+//! tell the current balance, so the first sync reads every booking the bank
+//! has and works out the days before from them: charts show the whole history.
 //!
 //! Banks often allow only four reads a day without the user present, so
 //! background syncs run every six hours by default; a sync the user starts
@@ -19,7 +19,7 @@
 
 pub mod client;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
 use std::time::Duration;
 
@@ -54,12 +54,14 @@ use crate::util::{from_db, now, parse_uuid, to_db};
 const PENDING_SECS: i64 = 3600;
 /// Pause after the bank's rate limit.
 const RATE_LIMIT_PAUSE_SECS: i64 = 6 * 3600;
-/// How far back the first sync reads bookings and works out balances.
-const FIRST_SYNC_DAYS: u64 = 90;
+/// How far back banks hand out bookings at any time.
+const RECENT_DAYS: u64 = 90;
+/// How long after the login they hand out older ones too.
+const WHOLE_HISTORY_SECS: i64 = 3600;
+/// Oldest day a balance is worked out for, against nonsense dates.
+const MAX_HISTORY_DAYS: usize = 20 * 366;
 /// Overlap of later syncs, for bookings that arrive late.
 const OVERLAP_DAYS: u64 = 7;
-/// Most pages of bookings one account read may take.
-const MAX_PAGES: usize = 500;
 /// Longest consent asked for; most banks grant 180 days.
 const MAX_CONSENT_DAYS: i64 = 180;
 
@@ -253,9 +255,9 @@ async fn load_connections(db: &sqlx::SqlitePool, portfolio_id: Uuid) -> ApiResul
     .bind(portfolio_id.to_string())
     .fetch_all(db)
     .await?;
-    type LinkRow = (String, String, String, Option<String>, Option<String>);
+    type LinkRow = (String, String, String, Option<String>, Option<String>, bool);
     let accounts: Vec<LinkRow> = sqlx::query_as(
-        "SELECT ba.connection_id, a.id, a.name, a.iban, ba.synced_until
+        "SELECT ba.connection_id, a.id, a.name, a.iban, ba.synced_until, ba.history_complete
          FROM bank_accounts ba JOIN accounts a ON a.id = ba.account_id
          WHERE a.portfolio_id = ? ORDER BY a.name",
     )
@@ -274,7 +276,7 @@ async fn load_connections(db: &sqlx::SqlitePool, portfolio_id: Uuid) -> ApiResul
                     accounts: accounts
                         .iter()
                         .filter(|a| a.0 == id)
-                        .map(|(_, aid, name, iban, until)| {
+                        .map(|(_, aid, name, iban, until, history_complete)| {
                             Ok(ConnectedAccount {
                                 account_id: parse_uuid(aid)?,
                                 name: name.clone(),
@@ -282,6 +284,7 @@ async fn load_connections(db: &sqlx::SqlitePool, portfolio_id: Uuid) -> ApiResul
                                 synced_until: until
                                     .as_deref()
                                     .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()),
+                                history_complete: *history_complete,
                             })
                         })
                         .collect::<ApiResult<_>>()?,
@@ -797,22 +800,22 @@ async fn link(
         // bookings to an account kept by hand so far.
         let mut synced_until: Option<String> = None;
         let mut not_before: Option<String> = None;
-        let mut history_done = false;
+        let mut history = (false, false);
         let account_id = match existing {
             Some((id,)) if linked.insert(id.clone()) => {
                 // Moves over from an older connection of the same accounts.
-                let old: Option<(Option<String>, Option<String>, bool)> = sqlx::query_as(
+                let old: Option<(Option<String>, Option<String>, bool, bool)> = sqlx::query_as(
                     "DELETE FROM bank_accounts WHERE account_id = ?
-                     RETURNING synced_until, not_before, history_done",
+                     RETURNING synced_until, not_before, history_done, history_complete",
                 )
                 .bind(&id)
                 .fetch_optional(&mut *tx)
                 .await?;
                 match old {
-                    Some((until, from, done)) => {
+                    Some((until, from, done, complete)) => {
                         synced_until = until;
                         not_before = from;
-                        history_done = done;
+                        history = (done, complete);
                     }
                     None => {
                         let (last,): (Option<String>,) = sqlx::query_as(
@@ -858,8 +861,8 @@ async fn link(
         };
         sqlx::query(
             "INSERT INTO bank_accounts
-                 (id, connection_id, uid, account_id, synced_until, not_before, history_done)
-             VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (id, connection_id, uid, account_id, synced_until, not_before, history_done, history_complete)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(Uuid::now_v7().to_string())
         .bind(connection_id)
@@ -867,7 +870,8 @@ async fn link(
         .bind(&account_id)
         .bind(&synced_until)
         .bind(&not_before)
-        .bind(history_done)
+        .bind(history.0)
+        .bind(history.1)
         .execute(&mut *tx)
         .await?;
     }
@@ -1047,58 +1051,168 @@ fn external_id(t: &EbTransaction, day: NaiveDate) -> String {
         })
 }
 
-/// Closing balances of the days from `earliest` until before `day`, worked
-/// out backwards from the closing balance of `day` and the signed bookings.
-/// Stops at an amount too large to represent.
+/// Closing balances of the days before `day`, latest first, worked out
+/// backwards from the closing balance of `day` and what was booked on each
+/// day. Stops at an amount too large to represent.
+fn balances_before(
+    day: NaiveDate,
+    closing: Decimal,
+    changes: &BTreeMap<NaiveDate, Decimal>,
+) -> impl Iterator<Item = (NaiveDate, Decimal)> {
+    std::iter::successors(Some((day, closing)), |(d, balance)| {
+        let change = changes.get(d).copied().unwrap_or_default();
+        Some((d.pred_opt()?, balance.checked_sub(change)?))
+    })
+    .skip(1)
+    .take(MAX_HISTORY_DAYS)
+}
+
+/// The balances back to the first booking, and to `recent` at least unless
+/// the account was empty before its first one.
 fn earlier_balances(
     day: NaiveDate,
     closing: Decimal,
-    changes: &[(NaiveDate, Decimal)],
-    earliest: NaiveDate,
+    changes: &BTreeMap<NaiveDate, Decimal>,
+    recent: NaiveDate,
 ) -> Vec<(NaiveDate, Decimal)> {
-    let mut balance = closing;
-    std::iter::successors(Some(day), NaiveDate::pred_opt)
-        .take_while(|d| *d > earliest)
-        .map_while(|d| {
-            balance = changes
-                .iter()
-                .filter(|(on, _)| *on == d)
-                .try_fold(balance, |b, (_, change)| b.checked_sub(*change))?;
-            Some((d.pred_opt()?, balance))
+    let first = changes.range(..=day).next().map(|(d, _)| *d);
+    balances_before(day, closing, changes)
+        .take_while(|(d, balance)| {
+            let before_first = first.is_none_or(|f| *d < f);
+            let opened = first == d.succ_opt() && balance.is_zero();
+            !opened && (*d >= recent || !before_first)
         })
         .collect()
 }
 
-/// Works out the balances from `earliest` until before `day` from the bank's
-/// bookings and records them on the days that have none; once per account.
+/// Records worked out balances. Recorded ones stay; those worked out
+/// earlier, from fewer bookings, are replaced.
 async fn record_history(
-    db: &sqlx::SqlitePool,
-    link_id: &str,
+    db: &mut sqlx::SqliteConnection,
     account_id: &str,
-    (day, closing): (NaiveDate, Decimal),
-    earliest: NaiveDate,
+    balances: &[(NaiveDate, Decimal)],
 ) -> ApiResult<()> {
-    let mut tx = db.begin().await?;
-    // First, so of two syncs at the same time only one goes on.
-    let taken = sqlx::query(
-        "UPDATE bank_accounts SET history_done = 1 WHERE id = ? AND account_id = ? AND history_done = 0",
-    )
-    .bind(link_id)
-    .bind(account_id)
-    .execute(&mut *tx)
-    .await?;
-    if taken.rows_affected() == 0 {
-        return Ok(());
+    for (day, amount) in balances {
+        sqlx::query(
+            "INSERT INTO balances (id, account_id, as_of, amount, source)
+             VALUES (?, ?, ?, ?, 'calculated')
+             ON CONFLICT (account_id, as_of) DO UPDATE SET amount = excluded.amount
+             WHERE balances.source = 'calculated'",
+        )
+        .bind(Uuid::now_v7().to_string())
+        .bind(account_id)
+        .bind(day_text(*day))
+        .bind(amount.normalize().to_string())
+        .execute(&mut *db)
+        .await?;
     }
+    Ok(())
+}
+
+/// A booked transaction, as it is stored.
+struct Booked {
+    id: String,
+    day: NaiveDate,
+    /// Positive for a credit.
+    amount: Decimal,
+    kind: BookingKind,
+    counterparty: Option<String>,
+    note: Option<String>,
+}
+
+/// The booked transactions in the account's currency; pending ones are left
+/// out.
+fn booked(transactions: &[EbTransaction], currency: &str, today: NaiveDate) -> Vec<Booked> {
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    let mut taken = HashSet::new();
+    let mut out = Vec::new();
+    for t in transactions {
+        if t.status.as_deref().is_some_and(|s| s != "BOOK")
+            || !t.transaction_amount.currency.eq_ignore_ascii_case(currency)
+        {
+            continue;
+        }
+        let Ok(amount) = Decimal::from_str(&t.transaction_amount.amount) else {
+            continue;
+        };
+        let amount = amount.abs().normalize();
+        if amount.is_zero() {
+            continue;
+        }
+        let day = t
+            .booking_date
+            .or(t.value_date)
+            .or(t.transaction_date)
+            .unwrap_or(today);
+        // Equal bookings on one day (two equal card payments) stay apart;
+        // the read covers whole days, so the count is stable.
+        let id = external_id(t, day);
+        let id = if id.starts_with("h:") {
+            let n = seen.entry(id.clone()).or_insert(0);
+            *n += 1;
+            if *n == 1 { id } else { format!("{id}#{n}") }
+        } else {
+            id
+        };
+        let credit = t.credit_debit_indicator == "CRDT";
+        // Pages can overlap.
+        if !taken.insert((id.clone(), day, credit, amount)) {
+            continue;
+        }
+        let kind = if looks_like_interest(t) {
+            BookingKind::Interest
+        } else if credit {
+            BookingKind::Deposit
+        } else {
+            BookingKind::Withdrawal
+        };
+        let party = if credit { &t.debtor } else { &t.creditor };
+        let counterparty = party
+            .as_ref()
+            .and_then(|p| p.name.as_deref())
+            .map(|n| n.trim().chars().take(140).collect::<String>())
+            .filter(|n| !n.is_empty());
+        let note = t
+            .remittance_information
+            .as_ref()
+            .map(|r| r.join(" ").split_whitespace().collect::<Vec<_>>().join(" "))
+            .map(|n| n.chars().take(200).collect::<String>())
+            .filter(|n| !n.is_empty());
+        out.push(Booked {
+            id,
+            day,
+            amount: if credit { amount } else { -amount },
+            kind,
+            counterparty,
+            note,
+        });
+    }
+    out
+}
+
+/// What was booked on each day. Days with an amount too large to represent
+/// are left out.
+fn daily_changes(bookings: impl IntoIterator<Item = (NaiveDate, Decimal)>) -> BTreeMap<NaiveDate, Decimal> {
+    let mut changes: BTreeMap<NaiveDate, Decimal> = BTreeMap::new();
+    for (day, amount) in bookings {
+        let change = changes.entry(day).or_default();
+        *change = change.checked_add(amount).unwrap_or(*change);
+    }
+    changes
+}
+
+/// The bank's bookings on an account that are stored already.
+async fn stored_changes(
+    db: &mut sqlx::SqliteConnection,
+    account_id: &str,
+) -> ApiResult<BTreeMap<NaiveDate, Decimal>> {
     let rows: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT day, kind, amount FROM bookings
-         WHERE account_id = ? AND source = 'enable_banking' AND day > ?",
+        "SELECT day, kind, amount FROM bookings WHERE account_id = ? AND source = 'enable_banking'",
     )
     .bind(account_id)
-    .bind(earliest.format("%Y-%m-%d").to_string())
-    .fetch_all(&mut *tx)
+    .fetch_all(&mut *db)
     .await?;
-    let changes = rows
+    let bookings = rows
         .iter()
         .map(|(day, kind, amount)| {
             let day = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(anyhow::Error::from)?;
@@ -1107,21 +1221,15 @@ async fn record_history(
             Ok((day, if credit { amount } else { -amount }))
         })
         .collect::<ApiResult<Vec<_>>>()?;
-    for (day, amount) in earlier_balances(day, closing, &changes, earliest) {
-        sqlx::query(
-            "INSERT INTO balances (id, account_id, as_of, amount, source)
-             VALUES (?, ?, ?, ?, 'calculated')
-             ON CONFLICT (account_id, as_of) DO NOTHING",
-        )
-        .bind(Uuid::now_v7().to_string())
-        .bind(account_id)
-        .bind(day.format("%Y-%m-%d").to_string())
-        .bind(amount.normalize().to_string())
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(())
+    Ok(daily_changes(bookings))
+}
+
+fn day_text(d: NaiveDate) -> String {
+    d.format("%Y-%m-%d").to_string()
+}
+
+fn parse_day(s: Option<&str>) -> Option<NaiveDate> {
+    s.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
 }
 
 /// Reads one connection. Records the outcome on it, so the UI can show it.
@@ -1137,15 +1245,18 @@ pub async fn sync_connection(
         String,
         String,
         Option<String>,
+        i64,
     );
     let row: Option<Row> = sqlx::query_as(
-        "SELECT status, session_id, valid_until, portfolio_id, created_by, psu_headers
+        "SELECT status, session_id, valid_until, portfolio_id, created_by, psu_headers, created_at
          FROM bank_connections WHERE id = ?",
     )
     .bind(connection_id)
     .fetch_optional(&state.db)
     .await?;
-    let Some((status, Some(_session), valid_until, portfolio_id, created_by, psu_headers)) = row else {
+    let Some((status, Some(_session), valid_until, portfolio_id, created_by, psu_headers, connected_at)) =
+        row
+    else {
         return Err(AppError::NotFound("connection"));
     };
     if !can_edit(&state.db, &portfolio_id, &created_by).await? {
@@ -1177,7 +1288,8 @@ pub async fn sync_connection(
             return Err(e);
         }
     };
-    match read(state, &eb, connection_id, psu).await {
+    let just_connected = now() - connected_at < WHOLE_HISTORY_SECS;
+    match read(state, &eb, connection_id, psu, just_connected).await {
         Ok(report) => {
             sqlx::query(
                 "UPDATE bank_connections SET status = 'active', last_sync_at = ?, last_error = NULL, paused_until = NULL
@@ -1257,10 +1369,21 @@ async fn read(
     eb: &Client,
     connection_id: &str,
     psu: Option<&Psu>,
+    just_connected: bool,
 ) -> Result<SyncReport, SyncError> {
-    type LinkRow = (String, String, String, Option<String>, String, Option<String>);
+    type LinkRow = (
+        String,
+        String,
+        String,
+        Option<String>,
+        String,
+        Option<String>,
+        bool,
+        bool,
+    );
     let accounts: Vec<LinkRow> = sqlx::query_as(
-        "SELECT ba.id, ba.uid, ba.account_id, ba.synced_until, a.currency, ba.not_before
+        "SELECT ba.id, ba.uid, ba.account_id, ba.synced_until, a.currency, ba.not_before,
+                ba.history_done, ba.history_complete
          FROM bank_accounts ba JOIN accounts a ON a.id = ba.account_id
          WHERE ba.connection_id = ?",
     )
@@ -1268,11 +1391,11 @@ async fn read(
     .fetch_all(&state.db)
     .await?;
     let today = Utc::now().date_naive();
+    let recent = today - Days::new(RECENT_DAYS);
     let mut report = SyncReport::default();
-    for (link_id, uid, account_id, synced_until, currency, not_before) in accounts {
-        let not_before = not_before
-            .as_deref()
-            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+    for (link_id, uid, account_id, synced_until, currency, not_before, history_done, complete) in accounts {
+        let not_before = parse_day(not_before.as_deref());
+        let synced_until = parse_day(synced_until.as_deref());
         report.accounts += 1;
         // Balance: the most final kind the bank reports, in the account's
         // currency.
@@ -1283,8 +1406,7 @@ async fn read(
         if let Some(b) = balances.first()
             && let Ok(amount) = Decimal::from_str(&b.balance_amount.amount)
         {
-            let as_of = b.reference_date.unwrap_or(today).min(today);
-            let day = as_of.format("%Y-%m-%d").to_string();
+            let day = b.reference_date.unwrap_or(today).min(today);
             // Writes only while this link still feeds the account: a
             // disconnect or renewal during the read wins.
             let mut tx = state.db.begin().await?;
@@ -1297,7 +1419,7 @@ async fn read(
             )
             .bind(Uuid::now_v7().to_string())
             .bind(&account_id)
-            .bind(&day)
+            .bind(day_text(day))
             .bind(amount.normalize().to_string())
             .bind(&link_id)
             .bind(&account_id)
@@ -1309,124 +1431,114 @@ async fn read(
             // The bank's balance already contains that day's bookings.
             sqlx::query("UPDATE bookings SET balance_applied = 0 WHERE account_id = ? AND day = ?")
                 .bind(&account_id)
-                .bind(&day)
+                .bind(day_text(day))
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
             report.balances += 1;
-            closing = Some((as_of, amount));
+            closing = Some((day, amount));
         }
 
         // Bookings kept by hand before the account was connected stay alone.
         let connected = |d: NaiveDate| not_before.map_or(d, |n| d.max(n.min(today)));
-        let earliest = connected(today - Days::new(FIRST_SYNC_DAYS));
         // Bookings since the last read, with some overlap.
-        let from = synced_until
-            .as_deref()
-            .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
-            .map_or(earliest, |d| connected(d - Days::new(OVERLAP_DAYS)));
-        let mut seen: HashMap<String, u32> = HashMap::new();
-        let mut key: Option<String> = None;
-        let mut latest: Option<NaiveDate> = None;
-        let mut pages = 0;
-        loop {
-            pages += 1;
-            if pages > MAX_PAGES {
-                return Err(SyncError::App(AppError::Upstream(format!(
-                    "the bank sent more than {MAX_PAGES} pages of bookings; nothing was marked as read"
-                ))));
+        let unread = connected(synced_until.map_or(recent, |d| d - Days::new(OVERLAP_DAYS)));
+        let from = unread.max(recent);
+        let everything = if just_connected && (!complete || unread < recent) {
+            match eb.transactions(&uid, None, psu).await {
+                Ok(all) => Some(all),
+                Err(e @ (EbError::RateLimited | EbError::Expired)) => return Err(e.into()),
+                Err(e) => {
+                    tracing::warn!(error = %e, "reading a bank's whole history failed, reading recent bookings");
+                    None
+                }
             }
-            let page = eb.transactions(&uid, from, key.as_deref(), psu).await?;
-            for t in &page.transactions {
-                if t.status.as_deref().is_some_and(|s| s != "BOOK")
-                    || !t.transaction_amount.currency.eq_ignore_ascii_case(&currency)
-                {
-                    continue;
-                }
-                let Ok(amount) = Decimal::from_str(&t.transaction_amount.amount) else {
-                    continue;
-                };
-                let amount = amount.abs().normalize();
-                if amount.is_zero() {
-                    continue;
-                }
-                let day = t
-                    .booking_date
-                    .or(t.value_date)
-                    .or(t.transaction_date)
-                    .unwrap_or(today);
-                latest = Some(latest.map_or(day, |l| l.max(day)));
-                if not_before.is_some_and(|n| day < n) {
-                    continue;
-                }
-                // Equal bookings on one day (two equal card payments) stay
-                // apart; the read covers whole days, so the count is stable.
-                let id = external_id(t, day);
-                let id = if id.starts_with("h:") {
-                    let n = seen.entry(id.clone()).or_insert(0);
-                    *n += 1;
-                    if *n == 1 { id } else { format!("{id}#{n}") }
-                } else {
-                    id
-                };
-                let credit = t.credit_debit_indicator == "CRDT";
-                let kind = if looks_like_interest(t) {
-                    "interest"
-                } else if credit {
-                    "deposit"
-                } else {
-                    "withdrawal"
-                };
-                let party = if credit { &t.debtor } else { &t.creditor };
-                let counterparty = party
-                    .as_ref()
-                    .and_then(|p| p.name.as_deref())
-                    .map(|n| n.trim().chars().take(140).collect::<String>())
-                    .filter(|n| !n.is_empty());
-                let note = t
-                    .remittance_information
-                    .as_ref()
-                    .map(|r| r.join(" ").split_whitespace().collect::<Vec<_>>().join(" "))
-                    .map(|n| n.chars().take(200).collect::<String>())
-                    .filter(|n| !n.is_empty());
-                let done = sqlx::query(
-                    "INSERT OR IGNORE INTO bookings
-                         (id, account_id, kind, day, amount, note, source, external_id, counterparty)
-                     SELECT ?, ?, ?, ?, ?, ?, 'enable_banking', ?, ?
-                     WHERE EXISTS (SELECT 1 FROM bank_accounts WHERE id = ? AND account_id = ?)",
+        } else {
+            None
+        };
+        let complete = everything.is_some();
+        let transactions = match everything {
+            Some(all) => all,
+            None => eb.transactions(&uid, Some(from), psu).await?,
+        };
+        let bookings = booked(&transactions, &currency, today);
+
+        let mut tx = state.db.begin().await?;
+        let latest = bookings.iter().map(|b| b.day.min(today)).max();
+        let linked = sqlx::query(
+            "UPDATE bank_accounts SET
+                 synced_until = NULLIF(MAX(COALESCE(synced_until, ''), COALESCE(?, '')), ''),
+                 history_done = MAX(history_done, ?),
+                 history_complete = MAX(history_complete, ?)
+             WHERE id = ? AND account_id = ?",
+        )
+        .bind(latest.map(day_text))
+        .bind(closing.is_some())
+        .bind(complete)
+        .bind(&link_id)
+        .bind(&account_id)
+        .execute(&mut *tx)
+        .await?;
+        if linked.rows_affected() == 0 {
+            continue;
+        }
+        // Days read before: what is missing there was deleted by the user.
+        let known = match synced_until {
+            Some(_) => {
+                let first: Option<String> = sqlx::query_scalar(
+                    "SELECT MIN(day) FROM bookings WHERE account_id = ? AND source = 'enable_banking'",
                 )
-                .bind(Uuid::now_v7().to_string())
                 .bind(&account_id)
-                .bind(kind)
-                .bind(day.format("%Y-%m-%d").to_string())
-                .bind(amount.to_string())
-                .bind(note)
-                .bind(id)
-                .bind(counterparty)
-                .bind(&link_id)
-                .bind(&account_id)
-                .execute(&state.db)
+                .fetch_one(&mut *tx)
                 .await?;
-                report.bookings += done.rows_affected() as u32;
+                parse_day(first.as_deref()).map(|first| first..unread)
             }
-            // Pages may be empty and still continue.
-            match page.continuation_key.filter(|k| !k.is_empty()) {
-                Some(k) => key = Some(k),
-                None => break,
+            None => None,
+        };
+        for b in &bookings {
+            if not_before.is_some_and(|n| b.day < n) || known.as_ref().is_some_and(|k| k.contains(&b.day)) {
+                continue;
             }
-        }
-        if let Some(closing) = closing {
-            record_history(&state.db, &link_id, &account_id, closing, earliest).await?;
-        }
-        if let Some(latest) = latest {
-            sqlx::query(
-                "UPDATE bank_accounts SET synced_until = MAX(COALESCE(synced_until, ''), ?) WHERE id = ?",
+            let done = sqlx::query(
+                "INSERT OR IGNORE INTO bookings
+                     (id, account_id, kind, day, amount, note, source, external_id, counterparty)
+                 VALUES (?, ?, ?, ?, ?, ?, 'enable_banking', ?, ?)",
             )
-            .bind(latest.min(today).format("%Y-%m-%d").to_string())
-            .bind(&link_id)
-            .execute(&state.db)
+            .bind(Uuid::now_v7().to_string())
+            .bind(&account_id)
+            .bind(to_db(&b.kind))
+            .bind(day_text(b.day))
+            .bind(b.amount.abs().to_string())
+            .bind(&b.note)
+            .bind(&b.id)
+            .bind(&b.counterparty)
+            .execute(&mut *tx)
             .await?;
+            report.bookings += done.rows_affected() as u32;
         }
+        if let Some((day, amount)) = closing {
+            let read = daily_changes(bookings.iter().map(|b| (b.day, b.amount)));
+            let earlier = if complete {
+                earlier_balances(day, amount, &read, recent)
+            } else if !history_done {
+                let stored = stored_changes(&mut tx, &account_id).await?;
+                earlier_balances(day, amount, &stored, connected(recent))
+            } else {
+                // Days without a sync since the last recorded balance.
+                let last: Option<String> =
+                    sqlx::query_scalar("SELECT MAX(as_of) FROM balances WHERE account_id = ? AND as_of < ?")
+                        .bind(&account_id)
+                        .bind(day_text(day))
+                        .fetch_one(&mut *tx)
+                        .await?;
+                let last = parse_day(last.as_deref());
+                balances_before(day, amount, &read)
+                    .take_while(|(d, _)| *d >= from && last.is_none_or(|l| *d > l))
+                    .collect()
+            };
+            record_history(&mut tx, &account_id, &earlier).await?;
+        }
+        tx.commit().await?;
     }
     Ok(report)
 }
@@ -1516,33 +1628,59 @@ mod tests {
     }
 
     #[test]
+    fn a_transaction_sent_twice_is_booked_once() {
+        let day = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let without_id = tx("DBIT", &["Kaffee"], None);
+        let mut with_id = without_id.clone();
+        with_id.entry_reference = Some("ref-1".into());
+        let sent = [without_id.clone(), without_id, with_id.clone(), with_id];
+        let ids: Vec<String> = booked(&sent, "EUR", day).into_iter().map(|b| b.id).collect();
+        assert_eq!(ids.len(), 3, "equal ones without an id are two: {ids:?}");
+        assert_eq!(ids[2], "ref-1");
+    }
+
+    #[test]
     fn earlier_balances_undo_the_bookings_day_by_day() {
         let d = |day| NaiveDate::from_ymd_opt(2026, 3, day).unwrap();
-        let changes = [
+        let n = Decimal::from;
+        let changes = daily_changes([
             // Not part of yesterday's closing balance yet.
-            (d(11), Decimal::from(500)),
-            (d(10), Decimal::from(-20)),
-            (d(8), Decimal::from(300)),
-            (d(8), Decimal::from(-5)),
-            (d(6), Decimal::from(7)),
-        ];
-        let closing = Decimal::from(1000);
+            (d(11), n(500)),
+            (d(10), n(-20)),
+            (d(8), n(300)),
+            (d(8), n(-5)),
+        ]);
+        let before = |closing, recent| earlier_balances(d(10), n(closing), &changes, d(recent));
+        let since_the_8th = [(d(9), n(1020)), (d(8), n(1020))];
+        assert_eq!(before(1000, 8), since_the_8th);
+        assert_eq!(before(1000, 9), since_the_8th, "back to the first booking");
         assert_eq!(
-            earlier_balances(d(10), closing, &changes, d(6)),
-            [
-                (d(9), Decimal::from(1020)),
-                (d(8), Decimal::from(1020)),
-                (d(7), Decimal::from(725)),
-                (d(6), Decimal::from(725)),
-            ]
+            before(1000, 6),
+            [since_the_8th[0], since_the_8th[1], (d(7), n(725)), (d(6), n(725))],
+            "the balance before the first booking held for the recent days"
         );
         assert_eq!(
-            earlier_balances(d(10), closing, &[], d(8)),
-            [(d(9), closing), (d(8), closing)]
+            before(275, 6),
+            [(d(9), n(295)), (d(8), n(295))],
+            "opened with the first booking"
         );
-        assert!(earlier_balances(d(10), closing, &changes, d(10)).is_empty());
-        let huge = [(d(10), Decimal::MIN)];
+    }
+
+    #[test]
+    fn earlier_balances_without_bookings_or_beyond_limits() {
+        let d = |day| NaiveDate::from_ymd_opt(2026, 3, day).unwrap();
+        let none = BTreeMap::new();
+        let n = Decimal::from;
+        assert_eq!(
+            earlier_balances(d(10), n(7), &none, d(8)),
+            [(d(9), n(7)), (d(8), n(7))]
+        );
+        assert!(earlier_balances(d(10), n(7), &none, d(10)).is_empty());
+        let huge = daily_changes([(d(10), Decimal::MIN)]);
         assert!(earlier_balances(d(10), Decimal::MAX, &huge, d(6)).is_empty());
+        let nonsense = daily_changes([(NaiveDate::from_ymd_opt(1, 1, 1).unwrap(), n(5))]);
+        let long = earlier_balances(d(10), n(7), &nonsense, d(6));
+        assert_eq!(long.len(), MAX_HISTORY_DAYS);
     }
 
     #[test]

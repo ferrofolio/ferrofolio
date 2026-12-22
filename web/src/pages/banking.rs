@@ -487,6 +487,8 @@ fn ConnectionRow(
         .map(|a| a.name.clone())
         .collect::<Vec<_>>()
         .join(", ");
+    let older_missing =
+        connection.last_sync_at.is_some() && connection.accounts.iter().any(|a| !a.history_complete);
     let renew_needed = connection.status == ConnectionStatus::Expired || days_left.is_some_and(|d| d < 14);
     let bank = connection.bank_name.clone();
     let country = connection.bank_country.clone();
@@ -575,6 +577,11 @@ fn ConnectionRow(
             </div>
             <div class="text-muted-foreground text-xs">{details}</div>
             {(!accounts.is_empty()).then(|| view! { <div class="text-sm">{accounts}</div> })}
+            {older_missing.then(|| view! {
+                <p class="text-xs">
+                    "Ältere Umsätze können noch fehlen: Banken geben sie nur kurz nach der Anmeldung heraus. „Erneuern“ holt alles, was die Bank noch hat."
+                </p>
+            })}
             {connection.last_error.clone().map(|e| view! { <div class="text-destructive text-xs">{e}</div> })}
         </div>
     }

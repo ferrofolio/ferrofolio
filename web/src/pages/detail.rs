@@ -24,7 +24,7 @@ use crate::api;
 use crate::format::{amount, money, parse_amount, totals};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    CardTitle, ErrorAlert, Field, Input, LongList, Select,
 };
 
 fn quantity_text(q: Decimal) -> String {
@@ -937,7 +937,8 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
         load_account(pid, id)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
-    let all_balances = RwSignal::new(false);
+    let balances_shown = RwSignal::new(10);
+    let bookings_shown = RwSignal::new(20);
     provide_context(InlineForm::new());
     provide_context(AccountForms::new());
     provide_context(ImportState::new());
@@ -950,20 +951,18 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit all_balances reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> }.into_any(),
         }}
     }
 }
-
-/// Recorded balances listed before the older ones are asked for.
-const BALANCES_SHOWN: usize = 10;
 
 #[component]
 fn AccountView(
     pid: Uuid,
     data: AccountData,
     can_edit: bool,
-    all_balances: RwSignal<bool>,
+    balances_shown: RwSignal<usize>,
+    bookings_shown: RwSignal<usize>,
     reload: Callback<()>,
 ) -> impl IntoView {
     let nav = Nav::get();
@@ -1051,7 +1050,7 @@ fn AccountView(
     let aid = a.id;
     let no_balances = balances.is_empty();
     // Change against the previous (older) balance.
-    let mut rows: Vec<(Balance, Option<Decimal>)> = balances
+    let rows: Vec<(Balance, Option<Decimal>)> = balances
         .iter()
         .enumerate()
         .map(|(i, b)| {
@@ -1063,8 +1062,6 @@ fn AccountView(
             )
         })
         .collect();
-    let older = rows.split_off(rows.len().min(BALANCES_SHOWN));
-    let older_count = older.len();
     let balance_row = move |(b, change): (Balance, Option<Decimal>)| {
         let bid = b.id;
         let delete = move |_| {
@@ -1207,20 +1204,11 @@ fn AccountView(
                         })}
                         <ErrorAlert message=error.into() />
                         <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
-                        {rows.into_iter().map(balance_row).collect_view()}
-                        {move || if all_balances.get() {
-                            Some(older.iter().cloned().map(balance_row).collect_view().into_any())
-                        } else {
-                            (older_count > 0).then(|| view! {
-                                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| all_balances.set(true))>
-                                    {format!("{older_count} ältere anzeigen")}
-                                </Button>
-                            }.into_any())
-                        }}
+                        <LongList items=rows shown=balances_shown row=balance_row />
                     </CardContent>
                 </Card>
                 {cash.then(|| view! {
-                    <Bookings pid aid currency=a.currency bookings previous=suggest can_edit reload />
+                    <Bookings pid aid currency=a.currency bookings shown=bookings_shown previous=suggest can_edit reload />
                 })}
             </div>
             <div class="flex flex-col gap-6 [&>*]:flex-1 lg:col-span-2">
