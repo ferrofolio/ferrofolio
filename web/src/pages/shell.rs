@@ -19,7 +19,7 @@ pub enum Page {
     Holdings,
     Plans,
     Accounts,
-    Reserves,
+    SavingsGoals,
     Settings,
     /// Detail page of one position. The portfolio is part of the address,
     /// so a bookmark opens the right one whatever is selected.
@@ -49,7 +49,7 @@ impl Page {
         Page::Holdings,
         Page::Plans,
         Page::Accounts,
-        Page::Reserves,
+        Page::SavingsGoals,
         Page::Settings,
     ];
 
@@ -59,7 +59,7 @@ impl Page {
             Page::Holdings => "#/depot".into(),
             Page::Plans => "#/depot/sparplaene".into(),
             Page::Accounts => "#/konten".into(),
-            Page::Reserves => "#/konten/ruecklagen".into(),
+            Page::SavingsGoals => "#/konten/sparziele".into(),
             Page::Settings => "#/einstellungen".into(),
             Page::Holding { portfolio, id } => format!("#/portfolio/{portfolio}/depot/position/{id}"),
             Page::Account { portfolio, id } => format!("#/portfolio/{portfolio}/konten/konto/{id}"),
@@ -109,7 +109,7 @@ impl Page {
         match self {
             Page::Overview => Section::Overview,
             Page::Holdings | Page::Plans | Page::Holding { .. } => Section::Depot,
-            Page::Accounts | Page::Reserves | Page::Account { .. } => Section::Cash,
+            Page::Accounts | Page::SavingsGoals | Page::Account { .. } => Section::Cash,
             Page::Settings => Section::Settings,
         }
     }
@@ -120,7 +120,7 @@ impl Page {
             Page::Holdings => "Positionen",
             Page::Plans => "Sparpläne",
             Page::Accounts => "Konten",
-            Page::Reserves => "Rücklagen",
+            Page::SavingsGoals => "Sparziele",
             Page::Settings => "Einstellungen",
             Page::Holding { .. } => "Position",
             Page::Account { .. } => "Konto",
@@ -159,7 +159,7 @@ impl Section {
         match self {
             Section::Overview => &[Page::Overview],
             Section::Depot => &[Page::Holdings, Page::Plans],
-            Section::Cash => &[Page::Accounts, Page::Reserves],
+            Section::Cash => &[Page::Accounts, Page::SavingsGoals],
             Section::Settings => &[Page::Settings],
         }
     }
@@ -440,7 +440,7 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
                 <CardTitle>{if first { "Willkommen bei ferrofolio" } else { "Neues Portfolio" }}</CardTitle>
                 <CardDescription>
                     {if first {
-                        "Lege dein erstes Portfolio an. Konten, Rücklagen und Freigaben hängen daran."
+                        "Lege dein erstes Portfolio an. Konten, Sparziele und Freigaben hängen daran."
                     } else {
                         "Zum Beispiel für den Haushalt oder ein Kind. Du kannst es später freigeben."
                     }}

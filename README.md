@@ -35,8 +35,9 @@
   container; native iOS and Android apps will use the same API.
 - **Depot with automatic prices.** Stocks, ETFs and crypto with prices from
   Börse Frankfurt/Xetra and Yahoo Finance, value history, gains and savings plans.
-- **Accounts and reserves.** Keep balances by hand and group cash by purpose:
-  instant-access, fixed-term, cash flow on the current account, emergency fund.
+- **Accounts and savings goals.** Keep balances by hand and see what the money
+  is for: goals with a target and a priority draw on one or more accounts, and
+  goals that share an account split it by target or by your own weights.
 - **CSV import and export.** Broker exports (buys, sells, dividends) and bank
   statements, with a preview, column detection in German and English, and no
   duplicates when a file is imported twice. Every account, and the whole
@@ -51,7 +52,7 @@ components or sidecar processes, and optional per-portfolio encryption with
 keys bound to the members' logins.
 
 > Status: early development. Milestones M1 and M2 (logins, sharing, accounts,
-> reserves, investments, automatic prices) are done; expect breaking changes.
+> savings goals, investments, automatic prices) are done; expect breaking changes.
 
 ## Screenshots
 
@@ -61,7 +62,7 @@ keys bound to the members' logins.
     <td width="50%"><a href="docs/images/position.webp"><img src="docs/images/position.webp" alt="Position detail with value chart"></a><br><sub>Position with value history</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/images/reserves.webp"><img src="docs/images/reserves.webp" alt="Reserves with targets"></a><br><sub>Reserves: what your cash is for</sub></td>
+    <td width="50%"><a href="docs/images/savings-goals.webp"><img src="docs/images/savings-goals.webp" alt="Savings goals with their progress"></a><br><sub>Savings goals: what your money is for</sub></td>
     <td width="50%" align="center"><a href="docs/images/mobile.webp"><img src="docs/images/mobile.webp" alt="Overview on a phone" width="220"></a><br><sub>On a phone</sub></td>
   </tr>
 </table>
@@ -262,7 +263,7 @@ The screenshots in this README come from the demo data:
 
 | Path | What it is |
 | --- | --- |
-| `crates/ferrofolio-core` | Domain model: money, accounts, reserves, permissions. No I/O. |
+| `crates/ferrofolio-core` | Domain model: money, accounts, savings goals, permissions. No I/O. |
 | `crates/ferrofolio-types` | API request/response types shared by server and clients. |
 | `crates/ferrofolio-server` | The backend (`ferrofolio` binary): axum HTTP API, SQLite, config. |
 | `crates/ferrofolio-plugin-sdk` | Plugin manifest (`plugin.toml`) and data shapes. |

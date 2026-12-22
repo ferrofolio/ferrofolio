@@ -33,6 +33,14 @@
   --chart-3: oklch(0.398 0.07 227.392);
   --chart-4: oklch(0.828 0.189 84.429);
   --chart-5: oklch(0.769 0.188 70.08);
+  --goal-1: #257de0;
+  --goal-2: #f47230;
+  --goal-3: #00b894;
+  --goal-4: #f2a600;
+  --goal-5: #ee7fac;
+  --goal-6: #008a17;
+  --goal-7: #6a4ce2;
+  --goal-8: #ec4647;
 }
 
 .dark {
@@ -59,6 +67,14 @@
   --chart-3: oklch(0.769 0.188 70.08);
   --chart-4: oklch(0.627 0.265 303.9);
   --chart-5: oklch(0.645 0.246 16.439);
+  --goal-1: #338ced;
+  --goal-2: #e76624;
+  --goal-3: #00a888;
+  --goal-4: #d28e05;
+  --goal-5: #e24d8b;
+  --goal-6: #0aac23;
+  --goal-7: #9887ef;
+  --goal-8: #eb6263;
 }
 
 @theme inline {
@@ -105,5 +121,46 @@
      with min-w-*. */
   .grid > * {
     min-width: 0;
+  }
+}
+
+/* Range input whose track is filled up to --share in the colour of a goal. */
+@layer components {
+  .share-slider {
+    @apply h-11 cursor-pointer appearance-none rounded-md bg-transparent disabled:cursor-default;
+  }
+  .share-slider::-webkit-slider-runnable-track {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: linear-gradient(to right, var(--goal) var(--share), var(--input) var(--share));
+  }
+  .share-slider::-webkit-slider-thumb {
+    appearance: none;
+    box-sizing: border-box;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-top: -0.5rem;
+    border: 6px solid var(--goal);
+    border-radius: 9999px;
+    background: white;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  }
+  .share-slider::-moz-range-track {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: var(--input);
+  }
+  .share-slider::-moz-range-progress {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: var(--goal);
+  }
+  .share-slider::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 6px solid var(--goal);
+    border-radius: 9999px;
+    background: white;
   }
 }

@@ -12,16 +12,28 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 | Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…`, `auth/passkeys/login/…` (each `start` and `finish`) |
 | Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
-| Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
+| Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE`), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
 | CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=de\|en` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
-| Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
+| Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
 | Admin | `admin/invitations` |
 
 Portfolios that are not shared with a user answer 404, admins included.
+
+A savings goal has a `target`, a `priority` from 1 to 5 and the accounts it
+draws on (`account_ids`, in the target's currency, no credit cards). Nothing is
+booked: the `summary` works out from the current account values what each goal
+has (`saved`), what it lacks (`missing`) and which account holds it. Goals of
+priority 1 are filled up to their target first, across all accounts, then
+those of priority 2, and so on. A goal uses its first account first. Goals of
+the same priority share an account by target, or by the weights set with
+`goal-weighting` (`mode: custom`); a goal that has reached its target leaves
+its share to the others. When money would be left on one account while a goal
+that cannot use it is short, goals that can use it move there. Cash that no
+goal uses is `unallocated_cash`; an overdrawn account counts as zero.
 
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,

@@ -247,6 +247,10 @@ fn translate(message: &str) -> String {
             "Mit Leserechten kannst du nichts ändern.",
         ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
+        (
+            "the target must be positive",
+            "Der Zielbetrag muss über 0 liegen und darf nicht zu groß sein.",
+        ),
     ];
     if let Some((_, de)) = known.iter().find(|(en, _)| message.starts_with(en)) {
         return (*de).to_owned();

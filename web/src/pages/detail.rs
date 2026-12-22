@@ -3,7 +3,7 @@
 
 use ferrofolio_types::portfolio::{
     Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
-    Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
+    Portfolio, SavingsGoal, SavingsPlan, Transaction, TransactionKind, TransactionLedger,
 };
 use ferrofolio_types::portfolio::{ImportTarget, PriceMode};
 use ferrofolio_types::{AccountKind, Money, PortfolioRole};
@@ -19,9 +19,10 @@ use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
 use super::performance::EntityPerformance;
+use super::savings_goals::{AccountGoals, Savings};
 use super::shell::{Nav, Page};
 use crate::api;
-use crate::format::{amount, money, parse_amount, totals};
+use crate::format::{amount, money, parse_amount};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Select,
@@ -162,8 +163,18 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
     selected: RwSignal<T>,
     options: Vec<(T, &'static str)>,
 ) -> AnyView {
+    segmented_with(selected.into(), move |v| selected.set(v), options, "Ansicht")
+}
+
+/// Like [`segmented`], for a choice that is stored elsewhere.
+pub fn segmented_with<T: Copy + PartialEq + Send + Sync + 'static>(
+    selected: Signal<T>,
+    select: impl Fn(T) + Copy + Send + 'static,
+    options: Vec<(T, &'static str)>,
+    label: &'static str,
+) -> AnyView {
     view! {
-        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Ansicht">
+        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label=label>
             {options.into_iter().map(|(m, label)| view! {
                 <button
                     type="button"
@@ -172,7 +183,7 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
                         "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
                         if selected.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
                     )
-                    on:click=move |_| selected.set(m)
+                    on:click=move |_| select(m)
                 >{label}</button>
             }).collect_view()}
         </div>
@@ -901,7 +912,10 @@ struct AccountData {
     balances: Vec<Balance>,
     holdings: Vec<Holding>,
     plans: Vec<SavingsPlan>,
-    summary: Summary,
+    /// All accounts and goals: how much a goal takes from this account
+    /// depends on the others too.
+    accounts: Vec<Account>,
+    goals: Vec<SavingsGoal>,
     bookings: Vec<Booking>,
     /// None when the summary failed: the rest of the page still shows.
     interest: Option<InterestSummary>,
@@ -910,7 +924,7 @@ struct AccountData {
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
     let accounts: Vec<Account> = api::get(&format!("{base}/accounts")).await?;
-    let Some(account) = accounts.into_iter().find(|a| a.id == id) else {
+    let Some(account) = accounts.iter().find(|a| a.id == id).cloned() else {
         return Ok(None);
     };
     let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
@@ -920,10 +934,11 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         balances: api::get(&format!("{base}/accounts/{id}/balances")).await?,
         holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
-        summary: api::get(&format!("{base}/summary")).await?,
+        goals: api::get(&format!("{base}/savings-goals")).await?,
         bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
         interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
+        accounts,
     }))
 }
 
@@ -963,7 +978,8 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
         balances,
         holdings,
         plans,
-        summary,
+        accounts,
+        goals,
         bookings,
         interest,
     } = data;
@@ -996,19 +1012,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
-    let reserves: Vec<(String, Vec<Money>)> = summary
-        .reserves
-        .iter()
-        .filter_map(|r| {
-            let share: Vec<Money> = r
-                .accounts
-                .iter()
-                .filter(|s| s.account_id == a.id)
-                .map(|s| s.amount)
-                .collect();
-            (!share.is_empty()).then(|| (r.reserve.name.clone(), share))
-        })
-        .collect();
+    let savings = Savings::new(pid, accounts, goals);
     let meta = vec![
         ("Art", account_kind_label(a.kind).to_owned()),
         ("Bank", a.institution.clone().unwrap_or_default()),
@@ -1100,6 +1104,7 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
             }
         }
         {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
+        <AccountGoals savings account_id=a.id can_edit />
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
                 {brokerage.then(|| {
@@ -1211,17 +1216,6 @@ fn AccountView(pid: Uuid, data: AccountData, can_edit: bool, reload: Callback<()
                     can_edit
                     reload
                 />
-                {(!reserves.is_empty()).then(|| view! {
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>"Rücklagen"</CardTitle>
-                            <CardDescription>"Wofür das Geld auf diesem Konto gedacht ist"</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            {facts(reserves.iter().map(|(n, m)| (n.clone(), totals(m))).collect())}
-                        </CardContent>
-                    </Card>
-                })}
                 {(!plans.is_empty()).then(|| view! {
                     <Card>
                         <CardHeader><CardTitle>"Sparpläne"</CardTitle></CardHeader>

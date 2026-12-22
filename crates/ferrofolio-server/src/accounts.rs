@@ -718,13 +718,7 @@ pub fn summarize(
         }
         if is_cash {
             cash.add(amount)?;
-            let saved: Decimal = savings_goals
-                .iter()
-                .flat_map(|g| &g.accounts)
-                .filter(|share| share.account_id == account.id)
-                .map(|share| share.amount.amount)
-                .sum();
-            let free = amount.amount.max(Decimal::ZERO) - saved;
+            let free = savings::free(account, &savings_goals);
             unallocated.add(Money::new(free, amount.currency))?;
         }
     }
