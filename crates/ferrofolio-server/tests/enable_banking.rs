@@ -280,7 +280,7 @@ async fn connect_a_bank_and_sync() {
             Method::POST,
             "/api/v1/auth/signup",
             None,
-            Some(json!({"username": "alice", "password": "a long password"})),
+            Some(json!({"username": "alice", "password": "correct horse battery"})),
         )
         .await;
     let token = body["token"].as_str().unwrap().to_owned();

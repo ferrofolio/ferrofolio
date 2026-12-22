@@ -98,7 +98,7 @@ impl TestServer {
         self.post(
             "/api/v1/auth/signup",
             None,
-            json!({ "username": username, "password": "a long password", "invitation": invitation }),
+            json!({ "username": username, "password": "correct horse battery", "invitation": invitation }),
         )
         .await
     }
@@ -188,7 +188,7 @@ async fn login_logout_and_password_change() {
         .post(
             "/api/v1/auth/login",
             None,
-            json!({"username": "nobody", "password": "a long password"}),
+            json!({"username": "nobody", "password": "correct horse battery"}),
         )
         .await;
     assert_eq!(unknown.status, 401);
@@ -197,7 +197,7 @@ async fn login_logout_and_password_change() {
         .post(
             "/api/v1/auth/login",
             None,
-            json!({"username": "ALICE", "password": "a long password"}),
+            json!({"username": "ALICE", "password": "correct horse battery"}),
         )
         .await;
     assert_eq!(res.status, 200, "{}", res.body);
@@ -209,7 +209,7 @@ async fn login_logout_and_password_change() {
         .post(
             "/api/v1/auth/password",
             Some(&second),
-            json!({"current_password": "a long password", "new_password": "an even longer password"}),
+            json!({"current_password": "correct horse battery", "new_password": "an even longer password"}),
         )
         .await;
     assert_eq!(res.status, 204, "{}", res.body);
@@ -226,6 +226,31 @@ async fn login_logout_and_password_change() {
     assert_eq!(res.status, 204);
     assert!(res.set_cookie.unwrap().contains("Max-Age=0"));
     assert_eq!(s.get("/api/v1/auth/me", &second).await.status, 401);
+}
+
+#[tokio::test]
+async fn new_passwords_must_be_long_and_hard_to_guess() {
+    let s = TestServer::new(&[]).await;
+    let weak = [
+        ("vT7#kQ2m!xLp9", "invalid"),
+        ("Passwort123456", "weak_password"),
+        ("mustermann-2026", "weak_password"),
+    ];
+
+    for (password, code) in weak {
+        let body = json!({"username": "erika.mustermann", "password": password});
+        let res = s.post("/api/v1/auth/signup", None, body).await;
+        assert_eq!(res.status, 422, "{password}");
+        assert_eq!(res.body["code"], code, "{}", res.body);
+    }
+
+    let token = s.user("erika.mustermann", None).await;
+    for (password, code) in weak {
+        let body = json!({"current_password": "correct horse battery", "new_password": password});
+        let res = s.post("/api/v1/auth/password", Some(&token), body).await;
+        assert_eq!(res.status, 422, "{password}");
+        assert_eq!(res.body["code"], code, "{}", res.body);
+    }
 }
 
 #[tokio::test]
@@ -1070,7 +1095,7 @@ async fn openapi_lists_every_route_and_the_session_scheme() {
         .post(
             "/api/v1/auth/login",
             None,
-            json!({"username": "alice", "password": "a long password"}),
+            json!({"username": "alice", "password": "correct horse battery"}),
         )
         .await;
     let other_token = other.body["token"].as_str().unwrap().to_owned();

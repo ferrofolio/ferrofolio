@@ -2,9 +2,10 @@
 
 use ferrofolio_types::SignupMode;
 use ferrofolio_types::auth::{
-    LoginRequest, PASSWORD_MIN_LENGTH, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse,
-    PasskeySignupRequest, Session as ApiSession, SignupRequest,
+    LoginRequest, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse, PasskeySignupRequest,
+    Session as ApiSession, SignupRequest,
 };
+use ferrofolio_types::password::{MIN_LENGTH, is_long_enough};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
@@ -47,13 +48,17 @@ pub fn LoginPage() -> impl IntoView {
     let demo = info.demo.clone();
     let username = RwSignal::new(demo.as_ref().map(|d| d.username.clone()).unwrap_or_default());
     let password = RwSignal::new(demo.as_ref().map(|d| d.password.clone()).unwrap_or_default());
+    let display_name = RwSignal::new(String::new());
     let password_visible = RwSignal::new(false);
     let repeat = RwSignal::new(String::new());
     let repeat_visible = RwSignal::new(false);
     let submitted = RwSignal::new(false);
-    let too_short = Memo::new(move |_| submitted.get() && is_too_short(&password.read()));
+    let long_enough = Memo::new(move |_| is_long_enough(&password.read()));
+    let too_short = Signal::derive(move || submitted.get() && !long_enough.get());
+    // Only the server has the word lists; it answers for one exact password.
+    let rejected = RwSignal::new(None::<String>);
+    let guessable = Memo::new(move |_| rejected.read().as_deref() == Some(password.read().as_str()));
     let mismatch = Memo::new(move |_| repeat_mismatch(&password.read(), &repeat.read(), submitted.get()));
-    let display_name = RwSignal::new(String::new());
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
     let passkeys = info.auth.passkeys && passkey::supported();
@@ -73,17 +78,16 @@ pub fn LoginPage() -> impl IntoView {
         }
     };
 
-    let password_submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
+    let password_submit = move || {
         error.set(None);
         let signup = mode.get_untracked() == Mode::Signup;
         if signup {
             submitted.set(true);
             if too_short.get_untracked() {
-                return focus("password");
+                return focus("new-password");
             }
             if mismatch.get_untracked() {
-                return focus("password_repeat");
+                return focus("new-password-repeat");
             }
         }
         busy.set(true);
@@ -102,7 +106,7 @@ pub fn LoginPage() -> impl IntoView {
                     "/api/v1/auth/signup",
                     &SignupRequest {
                         username: u,
-                        password: p,
+                        password: p.clone(),
                         display_name: Some(d).filter(|d| !d.trim().is_empty()),
                         invitation: Some(i).filter(|i| !i.trim().is_empty()),
                     },
@@ -113,16 +117,23 @@ pub fn LoginPage() -> impl IntoView {
                     "/api/v1/auth/login",
                     &LoginRequest {
                         username: u,
-                        password: p,
+                        password: p.clone(),
                     },
                 )
                 .await
             };
-            finish(res.map_err(|e| e.message));
+            match res {
+                Err(e) if e.code == "weak_password" => {
+                    rejected.set(Some(p));
+                    busy.set(false);
+                    focus("new-password");
+                }
+                res => finish(res.map_err(|e| e.message)),
+            }
         });
     };
 
-    let passkey_login = move |_| {
+    let passkey_login = move || {
         busy.set(true);
         error.set(None);
         let u = username.get_untracked();
@@ -131,7 +142,7 @@ pub fn LoginPage() -> impl IntoView {
         });
     };
 
-    let passkey_signup = move |_| {
+    let passkey_signup = move || {
         busy.set(true);
         error.set(None);
         let (u, d, i) = (
@@ -144,7 +155,7 @@ pub fn LoginPage() -> impl IntoView {
         });
     };
 
-    let oidc = info.auth.oidc.clone();
+    let oidc = StoredValue::new(info.auth.oidc.clone());
     // Follows the invitation field, so a typed or corrected token is used.
     let oidc_href = Signal::derive(move || {
         let origin = window().location().origin().unwrap_or_default();
@@ -164,6 +175,134 @@ pub fn LoginPage() -> impl IntoView {
         }
         href
     });
+
+    let needs_invitation = info.signup == SignupMode::Invite;
+    let form = move |mode: Mode| {
+        let signup = mode == Mode::Signup;
+        let use_passkey = move || if signup { passkey_signup() } else { passkey_login() };
+        view! {
+            <form
+                class="grid gap-4"
+                id=if signup { "signup" } else { "login" }
+                method="post"
+                on:submit=move |ev| {
+                    ev.prevent_default();
+                    if password_enabled {
+                        password_submit();
+                    } else if passkeys {
+                        use_passkey();
+                    }
+                }
+            >
+                <Field label="Benutzername" r#for="username">
+                    <Input
+                        id="username"
+                        value=username
+                        autocomplete=if signup { "username" } else { "username webauthn" }
+                        placeholder="z. B. max"
+                        required=signup || password_enabled
+                        verbatim=true
+                        attr:name="username"
+                    />
+                </Field>
+                {signup.then(|| view! {
+                    <Field label="Anzeigename (optional)" r#for="display_name">
+                        <Input id="display_name" value=display_name autocomplete="name" attr:name="name" />
+                    </Field>
+                    {needs_invitation.then(|| view! {
+                        <Field label="Einladung" r#for="invitation">
+                            <Input
+                                id="invitation"
+                                value=invite
+                                placeholder="Code aus der Einladung"
+                                autocomplete="off"
+                                verbatim=true
+                            />
+                        </Field>
+                    })}
+                })}
+
+                {passkeys.then(|| view! {
+                    <Button disabled=busy on_click=Callback::new(move |_| use_passkey())>
+                        {if signup { "Mit Passkey registrieren" } else { "Mit Passkey anmelden" }}
+                    </Button>
+                })}
+
+                {oidc.get_value().map(|o| view! {
+                    <a
+                        href=oidc_href
+                        class="border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium"
+                    >
+                        {format!("Mit {} anmelden", o.display_name)}
+                    </a>
+                })}
+
+                {password_enabled.then(|| view! {
+                    <div class="flex items-center gap-3">
+                        <div class="bg-border h-px flex-1"></div>
+                        <span class="text-muted-foreground shrink-0 text-xs">"oder mit Passwort"</span>
+                        <div class="bg-border h-px flex-1"></div>
+                    </div>
+                    {if signup {
+                        view! {
+                            <Field label="Passwort" r#for="new-password">
+                                <PasswordInput
+                                    id="new-password"
+                                    value=password
+                                    visible=password_visible
+                                    autocomplete="new-password"
+                                    invalid=Signal::derive(move || too_short.get() || guessable.get())
+                                    described_by="new-password-rules"
+                                />
+                                <ul id="new-password-rules" class="grid gap-1 text-xs">
+                                    <Rule met=long_enough failed=too_short text=format!("Mindestens {MIN_LENGTH} Zeichen") />
+                                    <Rule
+                                        failed=guessable
+                                        text="Schwer zu erraten: ohne deinen Namen, gängige Passwörter oder Folgen wie 1234"
+                                    />
+                                </ul>
+                                <p class="text-muted-foreground text-xs">
+                                    "Tipp: Lass dir eines vom Passwortmanager erzeugen oder nimm vier zufällige Wörter."
+                                </p>
+                            </Field>
+                            <Field label="Passwort wiederholen" r#for="new-password-repeat">
+                                <PasswordInput
+                                    id="new-password-repeat"
+                                    label="Wiederholtes Passwort"
+                                    value=repeat
+                                    visible=repeat_visible
+                                    autocomplete="new-password"
+                                    invalid=mismatch
+                                    described_by=Signal::derive(move || {
+                                        mismatch.get().then_some("new-password-repeat-error")
+                                    })
+                                />
+                                <Show when=move || mismatch.get()>
+                                    <p id="new-password-repeat-error" role="alert" class="text-destructive text-xs">
+                                        "Die Passwörter stimmen nicht überein."
+                                    </p>
+                                </Show>
+                            </Field>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <Field label="Passwort" r#for="password">
+                                <PasswordInput
+                                    id="password"
+                                    value=password
+                                    visible=password_visible
+                                    autocomplete="current-password"
+                                />
+                            </Field>
+                        }.into_any()
+                    }}
+                    <Button submit=true variant=ButtonVariant::Outline disabled=busy>
+                        {if signup { "Mit Passwort registrieren" } else { "Anmelden" }}
+                    </Button>
+                })}
+            </form>
+        }
+    };
 
     view! {
         <div class="flex min-h-screen flex-col items-center justify-center gap-6 p-4">
@@ -207,106 +346,13 @@ pub fn LoginPage() -> impl IntoView {
                             </p>
                         </div>
                     })}
-                    <Field label="Benutzername" r#for="username">
-                        <Input
-                            id="username"
-                            value=username
-                            autocomplete="username webauthn"
-                            placeholder="z. B. max"
-                        />
-                    </Field>
-                    <Show when=move || mode.get() == Mode::Signup>
-                        <Field label="Anzeigename (optional)" r#for="display_name">
-                            <Input id="display_name" value=display_name autocomplete="name" />
-                        </Field>
-                        <Show when=move || info.signup == SignupMode::Invite>
-                            <Field label="Einladung" r#for="invitation">
-                                <Input id="invitation" value=invite placeholder="Code aus der Einladung" />
-                            </Field>
-                        </Show>
-                    </Show>
-
-                    <Show when=move || passkeys>
-                        <Show
-                            when=move || mode.get() == Mode::Login
-                            fallback=move || view! {
-                                <Button disabled=busy on_click=Callback::new(passkey_signup)>
-                                    "Mit Passkey registrieren"
-                                </Button>
-                            }
-                        >
-                            <Button disabled=busy on_click=Callback::new(passkey_login)>
-                                "Mit Passkey anmelden"
-                            </Button>
-                        </Show>
-                    </Show>
-
-                    {oidc.clone().map(|o| view! {
-                        <a
-                            href=oidc_href
-                            class="border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium"
-                        >
-                            {format!("Mit {} anmelden", o.display_name)}
-                        </a>
-                    })}
-
-                    <Show when=move || password_enabled>
-                        <div class="flex items-center gap-3">
-                            <div class="bg-border h-px flex-1"></div>
-                            <span class="text-muted-foreground shrink-0 text-xs">"oder mit Passwort"</span>
-                            <div class="bg-border h-px flex-1"></div>
-                        </div>
-                        <form class="grid gap-4" on:submit=password_submit>
-                            <Field label="Passwort" r#for="password">
-                                <PasswordInput
-                                    id="password"
-                                    value=password
-                                    visible=password_visible
-                                    autocomplete=Signal::derive(move || {
-                                        if mode.get() == Mode::Login { "current-password" } else { "new-password" }
-                                    })
-                                    invalid=too_short
-                                    described_by=Signal::derive(move || {
-                                        (mode.get() == Mode::Signup).then_some("password_hint")
-                                    })
-                                />
-                                <Show when=move || mode.get() == Mode::Signup>
-                                    <p
-                                        id="password_hint"
-                                        class=move || if too_short.get() {
-                                            "text-destructive text-xs"
-                                        } else {
-                                            "text-muted-foreground text-xs"
-                                        }
-                                    >
-                                        {format!("Mindestens {PASSWORD_MIN_LENGTH} Zeichen")}
-                                    </p>
-                                </Show>
-                            </Field>
-                            <Show when=move || mode.get() == Mode::Signup>
-                                <Field label="Passwort wiederholen" r#for="password_repeat">
-                                    <PasswordInput
-                                        id="password_repeat"
-                                        name="Wiederholtes Passwort"
-                                        value=repeat
-                                        visible=repeat_visible
-                                        autocomplete="new-password"
-                                        invalid=mismatch
-                                        described_by=Signal::derive(move || {
-                                            mismatch.get().then_some("password_repeat_error")
-                                        })
-                                    />
-                                    <Show when=move || mismatch.get()>
-                                        <p id="password_repeat_error" role="alert" class="text-destructive text-xs">
-                                            "Die Passwörter stimmen nicht überein."
-                                        </p>
-                                    </Show>
-                                </Field>
-                            </Show>
-                            <Button submit=true variant=ButtonVariant::Outline disabled=busy>
-                                {move || if mode.get() == Mode::Login { "Anmelden" } else { "Mit Passwort registrieren" }}
-                            </Button>
-                        </form>
+                    // Two separate forms: password managers read a form once and
+                    // miss it when the same fields change their meaning.
+                    <Show
+                        when=move || mode.get() == Mode::Login
+                        fallback=move || form(Mode::Signup)
+                    >
+                        {form(Mode::Login)}
                     </Show>
 
                     // In sign-up mode the way back to login is always there.
@@ -338,9 +384,48 @@ fn focus(id: &str) {
     }
 }
 
-/// Counts characters like the server does, not bytes.
-fn is_too_short(password: &str) -> bool {
-    password.chars().count() < PASSWORD_MIN_LENGTH
+/// One requirement for the password: neutral at first, ticked once known to be
+/// met, red when the form was submitted without it.
+#[component]
+fn Rule(
+    #[prop(optional, into)] met: Signal<bool>,
+    #[prop(into)] failed: Signal<bool>,
+    #[prop(into)] text: String,
+) -> impl IntoView {
+    view! {
+        <li class=move || match (met.get(), failed.get()) {
+            (true, _) => "flex gap-1.5 text-emerald-600 dark:text-emerald-400",
+            (false, true) => "text-destructive flex gap-1.5",
+            (false, false) => "text-muted-foreground flex gap-1.5",
+        }>
+            <svg
+                class="mt-0.5 size-3 shrink-0"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="3"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+            >
+                <path d=move || match (met.get(), failed.get()) {
+                    (true, _) => "M20 6 9 17l-5-5",
+                    (false, true) => "M18 6 6 18M6 6l12 12",
+                    (false, false) => "M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16",
+                } />
+            </svg>
+            <span>
+                <span class="sr-only">
+                    {move || match (met.get(), failed.get()) {
+                        (true, _) => "Erfüllt: ",
+                        (false, true) => "Nicht erfüllt: ",
+                        (false, false) => "",
+                    }}
+                </span>
+                {text}
+            </span>
+        </li>
+    }
 }
 
 /// Until the form is submitted, a repeat that is right so far is no mismatch,
@@ -423,12 +508,6 @@ pub fn device_label() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_minimum_length_counts_characters() {
-        assert!(is_too_short(&"ä".repeat(PASSWORD_MIN_LENGTH - 1)));
-        assert!(!is_too_short(&"ä".repeat(PASSWORD_MIN_LENGTH)));
-    }
 
     #[test]
     fn typing_the_same_password_again_is_no_mismatch() {

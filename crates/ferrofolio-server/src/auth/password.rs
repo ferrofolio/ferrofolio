@@ -7,17 +7,20 @@ use anyhow::Context;
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use ferrofolio_types::auth::PASSWORD_MIN_LENGTH;
+use ferrofolio_types::password::{MIN_LENGTH, is_long_enough};
 
 use crate::error::{ApiResult, AppError};
 
 pub const MAX_LENGTH: usize = 1024;
 
+/// Guesses every attacker tries, on top of the word lists of zxcvbn, which
+/// are mostly English.
+const COMMON: [&str; 2] = ["ferrofolio", "passwort"];
+
 pub fn validate(password: &str) -> ApiResult<()> {
-    let len = password.chars().count();
-    if len < PASSWORD_MIN_LENGTH {
+    if !is_long_enough(password) {
         return Err(AppError::invalid(format!(
-            "password must have at least {PASSWORD_MIN_LENGTH} characters"
+            "password must have at least {MIN_LENGTH} characters"
         )));
     }
     if password.len() > MAX_LENGTH {
@@ -26,6 +29,31 @@ pub fn validate(password: &str) -> ApiResult<()> {
         )));
     }
     Ok(())
+}
+
+/// Rejects passwords an attacker would try early. `personal` holds the
+/// user's names.
+pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> {
+    let password = password.to_owned();
+    let personal: Vec<String> = personal.iter().map(|&p| p.to_owned()).collect();
+    let hard = tokio::task::spawn_blocking(move || {
+        let personal: Vec<&str> = personal.iter().map(String::as_str).collect();
+        is_hard_to_guess(&password, &personal)
+    })
+    .await
+    .context("password strength task failed")?;
+    if hard { Ok(()) } else { Err(AppError::WeakPassword) }
+}
+
+/// Whether guessing takes more than 10^10 attempts.
+fn is_hard_to_guess(password: &str, personal: &[&str]) -> bool {
+    let words = personal
+        .iter()
+        .flat_map(|p| std::iter::once(*p).chain(p.split(|c: char| !c.is_alphanumeric())))
+        .filter(|w| w.chars().count() > 2)
+        .chain(COMMON)
+        .collect::<Vec<_>>();
+    zxcvbn::zxcvbn(password, &words).score() == zxcvbn::Score::Four
 }
 
 pub async fn hash(password: String) -> anyhow::Result<String> {
@@ -90,7 +118,44 @@ mod tests {
     #[test]
     fn enforces_length() {
         assert!(validate("short").is_err());
-        assert!(validate("long enough pw").is_ok());
+        assert!(validate("long enough password").is_ok());
         assert!(validate(&"x".repeat(MAX_LENGTH + 1)).is_err());
+    }
+
+    #[test]
+    fn long_but_common_patterns_are_easy_to_guess() {
+        for password in [
+            "",
+            "aaaaaaaaaaaaaa",
+            "12345678901234",
+            "qwertzuiopasdf",
+            "passwortpasswort",
+            "Passwort1234!!",
+            "Sommer2026!!!!",
+            "Ferrofolio2026!",
+        ] {
+            assert!(!is_hard_to_guess(password, &[]), "{password}");
+        }
+    }
+
+    #[test]
+    fn personal_details_are_easy_to_guess() {
+        let personal = ["erika.mustermann", "Erika Mustermann"];
+        for password in ["Erika.Mustermann1", "MustermannErika99", "mustermann-2026"] {
+            assert!(is_hard_to_guess(password, &[]), "{password}");
+            assert!(!is_hard_to_guess(password, &personal), "{password}");
+        }
+    }
+
+    #[test]
+    fn generated_passwords_and_passphrases_are_hard_to_guess() {
+        for password in [
+            "vT7#kQ2m!xLp9Z",
+            "hukwoq-9fuxpy-Vyrcyg",
+            "Kaffee Fenster Wolke",
+            "correct horse battery",
+        ] {
+            assert!(is_hard_to_guess(password, &["max"]), "{password}");
+        }
     }
 }

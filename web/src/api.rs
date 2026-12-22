@@ -8,7 +8,7 @@
 use std::cell::RefCell;
 
 use ferrofolio_types::ApiError;
-use ferrofolio_types::auth::PASSWORD_MIN_LENGTH;
+use ferrofolio_types::password;
 use gloo_net::http::{Method, Request, RequestBuilder};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -253,7 +253,13 @@ fn translate(message: &str) -> String {
         return (*de).to_owned();
     }
     if message.starts_with("password must have at least") {
-        return format!("Das Passwort braucht mindestens {PASSWORD_MIN_LENGTH} Zeichen.");
+        return format!(
+            "Das Passwort braucht mindestens {} Zeichen.",
+            password::MIN_LENGTH
+        );
+    }
+    if message.starts_with("password is too easy to guess") {
+        return "Das Passwort ist zu leicht zu erraten.".into();
     }
     if message.starts_with("username must be") {
         return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."

@@ -15,6 +15,10 @@ pub fn Input(
     #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
     #[prop(optional, into)] class: String,
     #[prop(optional)] required: bool,
+    /// For input that is not prose, such as usernames: no spell check, no
+    /// autocorrect, no automatic capitals.
+    #[prop(optional)]
+    verbatim: bool,
     #[prop(optional, into)] step: Option<&'static str>,
     #[prop(optional, into)] invalid: Signal<bool>,
     /// Id of the element with the hint or error for this input.
@@ -30,6 +34,9 @@ pub fn Input(
             autocomplete=move || autocomplete.get()
             required=required
             step=step
+            spellcheck=verbatim.then_some("false")
+            autocapitalize=verbatim.then_some("none")
+            {..custom_attribute("autocorrect", verbatim.then_some("off"))}
             aria-invalid=move || invalid.get().then_some("true")
             aria-describedby=move || described_by.get()
             prop:value=move || value.get()
@@ -46,16 +53,16 @@ pub fn PasswordInput(
     #[prop(into)] id: String,
     /// What the show button calls this field.
     #[prop(default = "Passwort")]
-    name: &'static str,
+    label: &'static str,
     #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
     #[prop(optional, into)] invalid: Signal<bool>,
     #[prop(optional, into)] described_by: MaybeProp<&'static str>,
 ) -> impl IntoView {
-    let label = move || {
+    let action = move || {
         if visible.get() {
-            format!("{name} verbergen")
+            format!("{label} verbergen")
         } else {
-            format!("{name} anzeigen")
+            format!("{label} anzeigen")
         }
     };
     view! {
@@ -69,17 +76,17 @@ pub fn PasswordInput(
                 invalid=invalid
                 described_by=described_by
                 class="pr-9 [&::-ms-reveal]:hidden"
+                required=true
                 // A visible password is a text field to the browser: cloud spell
                 // checkers would receive it and phones would autocorrect it.
-                attr:spellcheck="false"
-                attr:autocapitalize="none"
-                {..custom_attribute("autocorrect", "off")}
+                verbatim=true
+                attr:name=id.clone()
             />
             <button
                 type="button"
                 class="text-muted-foreground hover:text-foreground focus-visible:ring-ring/50 absolute inset-y-0 right-0 inline-flex w-9 items-center justify-center rounded-md outline-none focus-visible:ring-[3px]"
-                title=label
-                aria-label=label
+                title=action
+                aria-label=action
                 aria-controls=id
                 on:click=move |_| visible.update(|v| *v = !*v)
             >

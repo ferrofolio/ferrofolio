@@ -465,6 +465,10 @@ pub async fn signup(
     password::validate(&req.password)?;
     let display_name =
         clean_optional("display name", req.display_name.as_deref(), 64)?.unwrap_or_else(|| username.clone());
+    // The demo's password is public and only its seeder can sign up there.
+    if !state.config.demo {
+        password::check_strength(&req.password, &[&username, &display_name]).await?;
+    }
     let hash = password::hash(req.password).await?;
 
     let mut tx = begin_immediate(&state).await?;
@@ -612,6 +616,7 @@ pub async fn change_password(
 ) -> ApiResult<StatusCode> {
     deny_in_demo(&state, "the demo password cannot be changed")?;
     password::validate(&req.new_password)?;
+    password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let stored: Option<(String,)> =
         sqlx::query_as("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
             .bind(user.id.to_string())

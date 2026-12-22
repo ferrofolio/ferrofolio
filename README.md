@@ -168,8 +168,10 @@ be able to reach `api.enablebanking.com`.
   login creates the account if sign-up allows it (`oidc_only` allows it only
   this way); signed-in users can link an identity with `?link=true`. Members of
   `FERROFOLIO_OIDC_ADMIN_GROUP` become admins.
-- **Username and password**, with Argon2id. After 10 failed attempts a
-  username is locked for 15 minutes.
+- **Username and password**, with Argon2id. A new password needs at least 14
+  characters and must be hard to guess, which rules out common passwords and
+  the user's own name. After 10 failed attempts a username is locked for
+  15 minutes.
 
 The last login method of an account cannot be removed.
 

@@ -11,6 +11,7 @@ use utoipa::ToSchema;
 pub mod auth;
 pub mod banking;
 pub mod market;
+pub mod password;
 pub mod portfolio;
 pub mod version;
 
