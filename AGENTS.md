@@ -35,3 +35,6 @@
 - README screenshots are generated with `node scripts/screenshots.mjs` from a
   running demo (setup in the script's header); never edit or replace them by
   hand.
+- Put `[skip preview]` in the commit subject when a source change has no
+  visible effect, such as removed comments; Cloudflare then skips the preview
+  build. Leave it out if the push also contains changes worth previewing.

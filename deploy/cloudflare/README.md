@@ -28,6 +28,9 @@ existing Worker, Settings, Build, Connect):
 | Root directory | `deploy/cloudflare` |
 | Build command | `bash build.sh` |
 | Deploy command | `npx wrangler deploy` (the default) |
+| Preview command | `bash preview.sh` |
+| Build watch paths, include | `*` (the default) |
+| Build watch paths, exclude | `*.md`, `docs/*`, `.github/*`, `docker/*`, `scripts/*`, `LICENSE`, `.gitignore`, `.dockerignore`, `docker-compose.example.yml`, `rustfmt.toml`, `release-please-config.json`, `.release-please-manifest.json` |
 
 `build.sh` installs Rust and Trunk (the build image has neither), builds the
 web UI and records the snapshot; a fresh build takes roughly 5 to 10 minutes on the free
@@ -45,8 +48,22 @@ such as "ferrofolio · PR 26 · Fix the chart", so several open previews can
 be told apart. `preview-title.mjs` looks the pull request up by
 `WORKERS_CI_BRANCH` in GitHub's public API and falls back to the branch name.
 
+### Skipping previews
+
+Pushes that only touch the excluded watch paths start no build. For source
+changes with no visible effect, such as removed comments, the preview is
+skipped (`preview-skipped.sh`) when
+
+- the branch is `openhands/comment-cleanup/*`, or
+- the subject of the last pushed commit contains `[skip preview]`.
+
+The build then ends without compiling or uploading anything, and an earlier
+preview of the branch stays as it was. A later push without the marker builds
+again. `main` is never skipped this way.
+
 The GitHub workflow `.github/workflows/demo.yml` only checks that the demo
-still builds; it does not deploy.
+still builds; it does not deploy. It ignores the same paths as the watch
+paths above, except for changes to the workflow itself.
 
 ## By hand
 
