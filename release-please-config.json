@@ -1,12 +1,13 @@
 {
   "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
-  "bootstrap-sha": "49e511bdc59551a7efabbee88382f7284fa3eeb0746c8f413ba27f96be1036ec",
+  "bootstrap-sha": "3b28e69cd43c990ccbe5daeb5fd731edd54d9e58013850054edc4f3f74e6cace",
   "packages": {
     ".": {
       "release-type": "simple",
       "package-name": "ferrofolio",
       "include-component-in-tag": false,
       "bump-minor-pre-major": true,
+      "exclude-paths": ["deploy/cloudflare"],
       "changelog-sections": [
         { "type": "feat", "section": "Features" },
         { "type": "fix", "section": "Bug fixes" },
