@@ -906,9 +906,9 @@ async fn an_older_connection_gets_the_whole_history_when_it_is_renewed() {
         sqlx::query(sql).execute(&s.db).await.unwrap();
     }
     let list = s.ok(Method::GET, &bookings, t, None).await;
-    let salary = list.as_array().unwrap().iter().find(|b| b["note"] == "Gehalt");
-    let salary = format!("{bookings}/{}", salary.unwrap()["id"].as_str().unwrap());
-    s.ok(Method::DELETE, &salary, t, None).await;
+    let unwanted = list.as_array().unwrap().iter().find(|b| b["note"] == "Gehalt");
+    let unwanted = format!("{bookings}/{}", unwanted.unwrap()["id"].as_str().unwrap());
+    s.ok(Method::DELETE, &unwanted, t, None).await;
     let complete = async || {
         let list = s
             .ok(Method::GET, &format!("{}/connections", c.base), t, None)
