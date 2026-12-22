@@ -699,12 +699,13 @@ impl Server {
         panic!("the first sync did not finish");
     }
 
-    async fn account(&self, c: &Customer, name: &str) -> String {
+    /// The path of the account with this name, below the portfolio.
+    async fn path_to(&self, c: &Customer, name: &str) -> String {
         let accounts = self
             .ok(Method::GET, &format!("{}/accounts", c.base), Some(&c.token), None)
             .await;
         let found = accounts.as_array().unwrap().iter().find(|a| a["name"] == name);
-        found.unwrap()["id"].as_str().unwrap().to_owned()
+        format!("/accounts/{}", found.unwrap()["id"].as_str().unwrap())
     }
 
     /// Day and value of each point of a history.
@@ -739,8 +740,8 @@ async fn the_first_sync_loads_the_whole_history() {
     let c = s.customer().await;
     let connection = s.connect_bank(&m, &c).await;
 
-    let id = s.account(&c, "Girokonto").await;
-    let giro = s.history(&c, &format!("/accounts/{id}")).await;
+    let path = s.path_to(&c, "Girokonto").await;
+    let giro = s.history(&c, &path).await;
     assert_eq!(giro.len(), 401, "one closing balance a day: {giro:?}");
     assert_eq!(giro[0], (days_ago(400), "-650.15".to_owned()));
     assert_eq!(value_on(&giro, days_ago(16)), Some("-650.15"));
@@ -749,13 +750,13 @@ async fn the_first_sync_loads_the_whole_history() {
     assert_eq!(value_on(&giro, days_ago(3)), Some("2365.65"));
     assert_eq!(value_on(&giro, days_ago(2)), Some("2345.67"));
     assert_eq!(value_on(&giro, days_ago(0)), Some("2345.67"));
-    let uri = format!("{}/accounts/{id}/bookings", c.base);
+    let uri = format!("{}{path}/bookings", c.base);
     let bookings = s.ok(Method::GET, &uri, Some(&c.token), None).await;
     assert_eq!(bookings.as_array().unwrap().len(), 6);
 
     // Its bank sends less, so it starts later, at the balance it had.
-    let savings = s.account(&c, "Tagesgeld").await;
-    let savings = s.history(&c, &format!("/accounts/{savings}")).await;
+    let savings = s.path_to(&c, "Tagesgeld").await;
+    let savings = s.history(&c, &savings).await;
     assert_eq!(savings.len(), 91);
     assert_eq!(savings[0], (days_ago(90), "9978.5".to_owned()));
 
@@ -782,8 +783,8 @@ async fn a_bank_that_refuses_the_whole_history_still_syncs() {
     let c = s.customer().await;
     s.connect_bank(&m, &c).await;
 
-    let giro = s.account(&c, "Girokonto").await;
-    let giro = s.history(&c, &format!("/accounts/{giro}")).await;
+    let giro = s.path_to(&c, "Girokonto").await;
+    let giro = s.history(&c, &giro).await;
     assert_eq!(giro.len(), 91);
     assert_eq!(giro[0], (days_ago(90), "-650.15".to_owned()));
     assert_eq!(giro_reads(&m), [None, Some(days_ago(90))]);
@@ -893,7 +894,7 @@ async fn an_older_connection_gets_the_whole_history_when_it_is_renewed() {
     let c = s.customer().await;
     let t = Some(c.token.as_str());
     let connection = s.connect_bank(&m, &c).await;
-    let giro = format!("/accounts/{}", s.account(&c, "Girokonto").await);
+    let giro = s.path_to(&c, "Girokonto").await;
     let bookings = format!("{}{giro}/bookings", c.base);
     // As an older version left it: 90 days of bookings, today's balance.
     for sql in [
@@ -944,7 +945,7 @@ async fn a_calculated_balance_can_be_deleted_and_replaced_by_a_statement() {
     let c = s.customer().await;
     let t = Some(c.token.as_str());
     let connection = s.connect_bank(&m, &c).await;
-    let savings = format!("/accounts/{}", s.account(&c, "Tagesgeld").await);
+    let savings = s.path_to(&c, "Tagesgeld").await;
     let balances = format!("{}{savings}/balances", c.base);
     let list = s.ok(Method::GET, &balances, t, None).await;
     let oldest = list.as_array().unwrap().last().unwrap();
