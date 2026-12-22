@@ -58,8 +58,10 @@ skipped (`preview-skipped.sh`) when
 - the subject of the last pushed commit contains `[skip preview]`.
 
 The build then ends without compiling or uploading anything, and an earlier
-preview of the branch stays as it was. A later push without the marker builds
-again. `main` is never skipped this way.
+preview of the branch stays as it was. After a marked commit, a later push
+without the marker builds again; on `openhands/comment-cleanup/*` every push is
+skipped, so use another branch name to get a preview. `main` is never skipped
+this way.
 
 The GitHub workflow `.github/workflows/demo.yml` only checks that the demo
 still builds; it does not deploy. It ignores the same paths as the watch
