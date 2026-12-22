@@ -60,7 +60,7 @@ async fn token(State(p): State<Provider>) -> axum::Json<Value> {
         json!({
             "iss": p.issuer, "sub": next.subject, "aud": "ferrofolio",
             "iat": now, "exp": now + 300, "nonce": next.nonce,
-            "preferred_username": next.username, "name": "Sven F.", "groups": next.groups
+            "preferred_username": next.username, "name": "Max F.", "groups": next.groups
         })
         .to_string(),
     );
@@ -241,7 +241,7 @@ async fn oidc_login_creates_the_account_and_signs_in() {
         .sso(
             &p,
             "sub-1",
-            "sven@example.org",
+            "max@example.org",
             "?return_to=https://app.example.org/dashboard",
         )
         .await;
@@ -253,8 +253,8 @@ async fn oidc_login_creates_the_account_and_signs_in() {
             None,
         )
         .await;
-    assert_eq!(me.body["username"], "sven");
-    assert_eq!(me.body["display_name"], "Sven F.");
+    assert_eq!(me.body["username"], "max");
+    assert_eq!(me.body["display_name"], "Max F.");
     assert_eq!(me.body["is_admin"], true);
 
     // Second login finds the same account.
@@ -269,14 +269,14 @@ async fn oidc_login_creates_the_account_and_signs_in() {
 
     // Another identity with a clashing username gets a suffix; oidc_only
     // allows sign-up through single sign-on.
-    let (_, other) = s.sso(&p, "sub-2", "sven", "").await;
+    let (_, other) = s.sso(&p, "sub-2", "max", "").await;
     let me3 = s
         .send(
             Request::get("/api/v1/auth/me").header(header::COOKIE, other.unwrap()),
             None,
         )
         .await;
-    assert_eq!(me3.body["username"], "sven-2");
+    assert_eq!(me3.body["username"], "max-2");
     assert_eq!(me3.body["is_admin"], true);
 
     // Leaving the admin group takes back the rights it gave, but not the
@@ -290,9 +290,9 @@ async fn oidc_login_creates_the_account_and_signs_in() {
         .body["is_admin"]
             .clone()
     };
-    let (_, other) = s.sso_in(&p, "sub-2", "sven", "", &[]).await;
+    let (_, other) = s.sso_in(&p, "sub-2", "max", "", &[]).await;
     assert_eq!(is_admin(other).await, false);
-    let (_, first) = s.sso_in(&p, "sub-1", "sven", "", &[]).await;
+    let (_, first) = s.sso_in(&p, "sub-1", "max", "", &[]).await;
     assert_eq!(is_admin(first).await, true);
 
     // Password sign-up stays closed in oidc_only mode.
