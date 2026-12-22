@@ -386,7 +386,7 @@ fn AppForm(
     let key = RwSignal::new(String::new());
     let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
-    let uploaded = RwSignal::new(None::<String>);
+    let uploaded = RwSignal::new(None::<&'static str>);
     let file_error = RwSignal::new(None::<String>);
     let file_input = NodeRef::<leptos::html::Input>::new();
     let choose_file = move |_| {
@@ -409,14 +409,10 @@ fn AppForm(
                     return;
                 }
             };
-            let name = file.name();
-            let status = match &found.app_id {
-                Some(_) => format!(
-                    "Application-ID und Schlüssel aus „{name}“ übernommen. Jetzt noch prüfen und speichern."
-                ),
-                None => format!(
-                    "Schlüssel aus „{name}“ übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein oder prüfe, ob sie passt."
-                ),
+            let status = if found.app_id.is_some() {
+                "Application-ID und Schlüssel übernommen."
+            } else {
+                "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein oder prüfe, ob sie passt."
             };
             if let Some(id) = found.app_id {
                 let _ = app_id.try_set(id);
@@ -469,21 +465,21 @@ fn AppForm(
                     </li>
                     <li>"Nach „Register“ lädt der Browser eine .pem-Datei herunter. Sie ist der private Schlüssel, ihr Name ist die Application-ID."</li>
                     <li>"Aktiviere die Anwendung mit „Activate by linking accounts“ und verknüpfe alle Konten, die du abrufen willst."</li>
-                    <li>"Lade hier die .pem-Datei hoch und speichere. Danach verbindest du deine Bank noch einmal über ferrofolio."</li>
+                    <li>"Lade die .pem-Datei hier über „Zertifikat hochladen“ hoch und speichere. Danach verbindest du deine Bank noch einmal über ferrofolio."</li>
                 </ol>
             </div>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(choose_file)>".pem-Datei hochladen"</Button>
+                <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(choose_file)>"Zertifikat hochladen"</Button>
                 <input
                     node_ref=file_input
                     type="file"
                     accept=".pem,application/x-pem-file,text/plain"
                     class="hidden"
-                    aria-label=".pem-Datei"
+                    aria-label="Zertifikat (.pem)"
                     on:change=read_file
                 />
                 <p role="status" class="text-muted-foreground min-w-0 flex-1 basis-56 text-sm break-words">
-                    {move || uploaded.get().unwrap_or_else(|| "Application-ID und Schlüssel werden aus der Datei übernommen.".into())}
+                    {move || uploaded.get().unwrap_or("Application-ID und Schlüssel werden aus der Datei übernommen.")}
                 </p>
             </div>
             <ErrorAlert message=file_error.into() />
@@ -795,9 +791,15 @@ mod tests {
 
     #[test]
     fn files_without_a_private_key_are_refused() {
-        let certificate = "-----BEGIN CERTIFICATE-----\nMIIE\n-----END CERTIFICATE-----\n";
-        for text in [certificate, "", "Datum;Betrag"] {
-            assert!(parse_key_file(&format!("{ID}.pem"), text).is_none(), "{text}");
+        for (case, text) in [
+            (
+                "certificate",
+                "-----BEGIN CERTIFICATE-----\nMIIE\n-----END CERTIFICATE-----\n",
+            ),
+            ("empty file", ""),
+            ("other text", "Datum;Betrag"),
+        ] {
+            assert!(parse_key_file(&format!("{ID}.pem"), text).is_none(), "{case}");
         }
     }
 }
