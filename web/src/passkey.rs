@@ -62,15 +62,36 @@ pub fn supported() -> bool {
     passkeys_supported()
 }
 
+const CANCELLED: &str = "Die Passkey-Abfrage wurde abgebrochen oder ist abgelaufen.";
+
+fn describe(name: &str, message: &str) -> &'static str {
+    match name {
+        "NotAllowedError" | "AbortError" => CANCELLED,
+        // Password manager extensions rethrow the browser's NotAllowedError
+        // as a plain Error, which leaves only the message to go by.
+        _ if message.contains("timed out or was not allowed") => CANCELLED,
+        "InvalidStateError" => "Auf diesem Gerät ist für dieses Konto schon ein Passkey eingerichtet.",
+        "SecurityError" => "Unter dieser Adresse funktionieren Passkeys nicht.",
+        _ => "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal.",
+    }
+}
+
+fn failure(error: &JsValue) -> String {
+    let field = |key: &str| {
+        js_sys::Reflect::get(error, &key.into())
+            .ok()
+            .and_then(|v| v.as_string())
+            .unwrap_or_default()
+    };
+    let text = describe(&field("name"), &field("message"));
+    if text != CANCELLED {
+        leptos::logging::error!("passkey request failed: {error:?}");
+    }
+    text.to_owned()
+}
+
 async fn run(promise: js_sys_promise::Promise) -> Result<serde_json::Value, String> {
-    let value = JsFuture::from(promise).await.map_err(|e| {
-        let text = e.as_string().unwrap_or_else(|| format!("{e:?}"));
-        if text.contains("NotAllowedError") {
-            "Abgebrochen oder nicht erlaubt.".to_owned()
-        } else {
-            format!("Passkey fehlgeschlagen: {text}")
-        }
-    })?;
+    let value = JsFuture::from(promise).await.map_err(|e| failure(&e))?;
     let text = value.as_string().ok_or("Passkey lieferte keine Antwort")?;
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
@@ -83,4 +104,61 @@ pub async fn create(options: &serde_json::Value) -> Result<serde_json::Value, St
 /// Runs `navigator.credentials.get()` with the backend's options.
 pub async fn get(options: &serde_json::Value) -> Result<serde_json::Value, String> {
     run(passkey_get(&options.to_string())).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_dismissed_browser_prompt_reads_as_cancelled() {
+        assert_eq!(
+            describe(
+                "NotAllowedError",
+                "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client."
+            ),
+            CANCELLED
+        );
+        assert_eq!(
+            describe("AbortError", "signal is aborted without reason"),
+            CANCELLED
+        );
+    }
+
+    #[test]
+    fn a_dismissed_password_manager_prompt_reads_as_cancelled() {
+        assert_eq!(
+            describe("Error", "The operation either timed out or was not allowed."),
+            CANCELLED
+        );
+    }
+
+    #[test]
+    fn known_failures_name_the_cause() {
+        assert_eq!(
+            describe(
+                "InvalidStateError",
+                "The user attempted to register an authenticator"
+            ),
+            "Auf diesem Gerät ist für dieses Konto schon ein Passkey eingerichtet."
+        );
+        assert_eq!(
+            describe(
+                "SecurityError",
+                "The relying party ID is not a registrable domain suffix"
+            ),
+            "Unter dieser Adresse funktionieren Passkeys nicht."
+        );
+    }
+
+    #[test]
+    fn unknown_failures_show_no_technical_details() {
+        assert_eq!(
+            describe(
+                "TypeError",
+                "x is not a function at chrome-extension://abc/page.js:1:2"
+            ),
+            "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal."
+        );
+    }
 }
