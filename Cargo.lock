@@ -1330,6 +1330,8 @@ dependencies = [
  "gloo-net",
  "js-sys",
  "leptos",
+ "pkcs1 0.7.5",
+ "pkcs8 0.10.2",
  "rust_decimal",
  "serde",
  "serde_json",
