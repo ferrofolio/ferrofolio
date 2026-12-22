@@ -401,8 +401,11 @@ fn AppForm(
         };
         // Choosing the same file again must fire another change event.
         input.set_value("");
+        pending.set(true);
         spawn_local(async move {
-            let found = match read_key_file(&file).await {
+            let read = read_key_file(&file).await;
+            let _ = pending.try_set(false);
+            let found = match read {
                 Ok(found) => found,
                 Err(e) => {
                     let _ = file_error.try_set(Some(e));
