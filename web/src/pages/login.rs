@@ -193,7 +193,7 @@ pub fn LoginPage() -> impl IntoView {
                             id="username"
                             value=username
                             autocomplete="username webauthn"
-                            placeholder="z. B. sven"
+                            placeholder="z. B. max"
                         />
                     </Field>
                     <Show when=move || mode.get() == Mode::Signup>
