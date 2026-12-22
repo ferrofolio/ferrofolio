@@ -54,8 +54,6 @@ fn date(s: &str) -> ApiResult<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|e| bad_db("date", e))
 }
 
-// ---------------------------------------------------------------- accounts
-
 type AccountRow = (
     String,
     String,
@@ -497,8 +495,6 @@ pub async fn delete_account(
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ---------------------------------------------------------------- balances
-
 /// Balance history of an account, newest first.
 #[utoipa::path(
     get,
@@ -630,8 +626,6 @@ async fn unapply_bookings(db: &mut sqlx::SqliteConnection, account_id: Uuid, day
     Ok(())
 }
 
-// ------------------------------------------------------------- allocations
-
 /// Set how the account's balance is split across reserves, replacing the
 /// previous split. Fixed amounts are in the account's currency; percent is
 /// 0 to 100. An empty list returns the account to its default reserve.
@@ -706,8 +700,6 @@ pub async fn set_allocations(
     tx.commit().await?;
     Ok(Json(load_account(&state.db, id, account_id).await?))
 }
-
-// ---------------------------------------------------------------- reserves
 
 async fn load_reserves(db: impl SqliteExecutor<'_>, portfolio_id: Uuid) -> ApiResult<Vec<Reserve>> {
     type Row = (String, String, String, Option<String>, Option<String>);
@@ -889,8 +881,6 @@ pub async fn delete_reserve(
     }
     Ok(StatusCode::NO_CONTENT)
 }
-
-// ----------------------------------------------------------------- summary
 
 /// Net worth, cash and reserves of a portfolio, per currency.
 #[utoipa::path(

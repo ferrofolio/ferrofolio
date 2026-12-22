@@ -498,7 +498,6 @@ async fn sign_in_or_up(
         return Ok((parse_uuid(&user_id)?, cred_id));
     }
 
-    // First login with this identity: create an account.
     let username = free_username(&mut tx, id.username.as_deref().unwrap_or("user")).await?;
     let admission = admission(&mut tx, state, &username, invitation, true).await?;
     let display_name: String = id
@@ -551,7 +550,6 @@ async fn free_username(conn: &mut sqlx::SqliteConnection, wanted: &str) -> ApiRe
 }
 
 fn sanitize_username(wanted: &str) -> String {
-    // Use the local part of e-mail style names.
     let wanted = wanted.split('@').next().unwrap_or(wanted);
     let mut name: String = wanted
         .chars()

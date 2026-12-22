@@ -83,8 +83,6 @@ fn non_negative(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     }
 }
 
-// ---------------------------------------------------------------- holdings
-
 type HoldingRow = (
     String,
     String,
@@ -485,8 +483,6 @@ pub async fn delete_holding(
     }
     Ok(StatusCode::NO_CONTENT)
 }
-
-// ----------------------------------------------------------- savings plans
 
 /// The next day on or after `from` that the plan runs.
 pub fn next_execution(start: NaiveDate, interval: SavingsInterval, day: u8, from: NaiveDate) -> NaiveDate {

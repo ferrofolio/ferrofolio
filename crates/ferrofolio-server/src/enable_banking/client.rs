@@ -492,7 +492,6 @@ mod tests {
             claims["exp"].as_i64().unwrap() - claims["iat"].as_i64().unwrap(),
             3600
         );
-        // The signature verifies with the public key.
         use rsa::signature::Verifier;
         let verifying = rsa::pkcs1v15::VerifyingKey::<Sha256>::new(key.to_public_key());
         let signature =
