@@ -572,13 +572,13 @@ mod tests {
 
     #[test]
     fn usernames_from_the_provider_are_made_valid() {
-        assert_eq!(sanitize_username("Sven.F"), "Sven.F");
-        assert_eq!(sanitize_username("sven@example.org"), "sven");
+        assert_eq!(sanitize_username("Max.F"), "Max.F");
+        assert_eq!(sanitize_username("max@example.org"), "max");
         assert_eq!(sanitize_username("__jürgen"), "jrgen");
         assert_eq!(sanitize_username("ä"), "user");
         assert_eq!(sanitize_username("ab"), "ab0");
         assert_eq!(sanitize_username(&"x".repeat(50)).len(), 32);
-        for name in ["Sven.F", "sven", "jrgen", "user", "ab0"] {
+        for name in ["Max.F", "max", "jrgen", "user", "ab0"] {
             assert!(crate::auth::validate_username(name).is_ok(), "{name}");
         }
     }
