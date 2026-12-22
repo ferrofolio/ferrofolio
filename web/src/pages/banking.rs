@@ -359,6 +359,21 @@ fn parse_key_file(name: &str, text: &str) -> Option<KeyFile> {
     })
 }
 
+async fn read_key_file(file: &web_sys::File) -> Result<KeyFile, String> {
+    let name = file.name();
+    if file.size() > 1024.0 * 1024.0 {
+        return Err(format!("„{name}“ ist zu groß für eine Schlüsseldatei."));
+    }
+    let text = wasm_bindgen_futures::JsFuture::from(file.text())
+        .await
+        .ok()
+        .and_then(|t| t.as_string())
+        .ok_or_else(|| format!("„{name}“ ließ sich nicht lesen."))?;
+    parse_key_file(&name, &text).ok_or_else(|| {
+        format!("„{name}“ enthält keinen privaten Schlüssel. Wähle die .pem-Datei, die der Browser nach „Register“ heruntergeladen hat.")
+    })
+}
+
 #[component]
 fn AppForm(
     redirect_url: String,
@@ -372,6 +387,7 @@ fn AppForm(
     let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<String>);
     let uploaded = RwSignal::new(None::<String>);
+    let file_error = RwSignal::new(None::<String>);
     let file_input = NodeRef::<leptos::html::Input>::new();
     let choose_file = move |_| {
         if let Some(el) = file_input.get() {
@@ -386,29 +402,28 @@ fn AppForm(
         // Choosing the same file again must fire another change event.
         input.set_value("");
         spawn_local(async move {
-            let text = wasm_bindgen_futures::JsFuture::from(file.text())
-                .await
-                .ok()
-                .and_then(|t| t.as_string());
-            let name = file.name();
-            let Some(found) = text.and_then(|t| parse_key_file(&name, &t)) else {
-                let _ = error.try_set(Some(format!(
-                    "„{name}“ enthält keinen privaten Schlüssel. Wähle die .pem-Datei, die der Browser nach „Register“ heruntergeladen hat."
-                )));
-                return;
+            let found = match read_key_file(&file).await {
+                Ok(found) => found,
+                Err(e) => {
+                    let _ = file_error.try_set(Some(e));
+                    return;
+                }
             };
-            let status = if found.app_id.is_some() {
-                format!("Application-ID und Schlüssel aus „{name}“ übernommen.")
-            } else {
-                format!(
-                    "Schlüssel aus „{name}“ übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein."
-                )
+            let name = file.name();
+            let status = match &found.app_id {
+                Some(_) => format!(
+                    "Application-ID und Schlüssel aus „{name}“ übernommen. Jetzt noch prüfen und speichern."
+                ),
+                None => format!(
+                    "Schlüssel aus „{name}“ übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein oder prüfe, ob sie passt."
+                ),
             };
             if let Some(id) = found.app_id {
                 let _ = app_id.try_set(id);
             }
             let _ = key.try_set(found.private_key);
             let _ = uploaded.try_set(Some(status));
+            let _ = file_error.try_set(None);
             let _ = error.try_set(None);
         });
     };
@@ -471,6 +486,7 @@ fn AppForm(
                     {move || uploaded.get().unwrap_or_else(|| "Application-ID und Schlüssel werden aus der Datei übernommen.".into())}
                 </p>
             </div>
+            <ErrorAlert message=file_error.into() />
             <Field label="Application-ID" r#for="eb_app_id">
                 <Input id="eb_app_id" value=app_id placeholder="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" autocomplete="off" required=true />
             </Field>
