@@ -486,7 +486,7 @@ fn AppForm(
             </div>
             <ErrorAlert message=file_error.into() />
             <Field label="Application-ID" r#for="eb_app_id">
-                <Input id="eb_app_id" value=app_id placeholder="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee" autocomplete="off" required=true />
+                <Input id="eb_app_id" value=app_id placeholder="z. B. 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" autocomplete="off" required=true />
             </Field>
             <Field label="Privater Schlüssel" r#for="eb_key">
                 <textarea
