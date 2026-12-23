@@ -60,6 +60,9 @@ const RECENT_DAYS: u64 = 90;
 const WHOLE_HISTORY_SECS: i64 = 3600;
 /// Oldest day a balance is worked out for, against nonsense dates.
 const MAX_HISTORY_DAYS: usize = 20 * 366;
+/// Reading a connection takes less; background syncs are this far apart at
+/// least.
+const LONGEST_READ_SECS: i64 = 3600;
 /// Overlap of later syncs, for bookings that arrive late.
 const OVERLAP_DAYS: u64 = 7;
 /// Longest consent asked for; most banks grant 180 days.
@@ -1547,28 +1550,30 @@ async fn read(
 /// not, from what is stored. The next read of the bank can be half a day
 /// away: after a rate limit a connection pauses.
 pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
+    type Row = (String, Option<String>, i64, String, String, String, bool);
     let mut tx = db.begin().await?;
-    // With the newest balance the bank reported.
-    let accounts: Vec<(String, Option<String>, i64, String, String, String)> = sqlx::query_as(
-        "SELECT ba.account_id, ba.not_before, bc.last_sync_at, b.id, b.as_of, b.amount
+    let balances: Vec<Row> = sqlx::query_as(
+        "SELECT ba.account_id, ba.not_before, bc.last_sync_at, b.id, b.as_of, b.amount,
+                b.as_of = (SELECT MAX(as_of) FROM balances WHERE account_id = ba.account_id)
          FROM bank_accounts ba
          JOIN bank_connections bc ON bc.id = ba.connection_id
-         JOIN balances b ON b.account_id = ba.account_id
-         WHERE ba.history_done = 0 AND ba.synced_until IS NOT NULL AND bc.last_sync_at IS NOT NULL
-           AND b.as_of = (SELECT MAX(as_of) FROM balances
-                          WHERE account_id = ba.account_id AND source = 'enable_banking')",
+         JOIN balances b ON b.account_id = ba.account_id AND b.source = 'enable_banking'
+         WHERE ba.history_done = 0 AND bc.last_sync_at IS NOT NULL
+         ORDER BY b.as_of DESC",
     )
     .fetch_all(&mut *tx)
     .await?;
     let today = Utc::now().date_naive();
     let recent = today - Days::new(RECENT_DAYS);
-    for (account_id, not_before, last_sync_at, balance_id, day, amount) in accounts {
-        // Each read replaces the id. A balance newer than the last complete
-        // read can contain bookings that are not stored.
+    let mut seen = HashSet::new();
+    for (account_id, not_before, last_sync_at, balance_id, day, amount, newest) in balances {
+        // Each read replaces the id. Only the balance of the last complete
+        // read is sure to match the stored bookings.
         let written_at = parse_uuid(&balance_id)?
             .get_timestamp()
-            .map_or(0, |t| t.to_unix().0);
-        if i64::try_from(written_at).is_ok_and(|w| w > last_sync_at) {
+            .and_then(|t| i64::try_from(t.to_unix().0).ok());
+        let last_read = last_sync_at - LONGEST_READ_SECS..=last_sync_at;
+        if !written_at.is_some_and(|w| last_read.contains(&w)) || !seen.insert(account_id.clone()) {
             continue;
         }
         let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(anyhow::Error::from)?;
@@ -1577,10 +1582,13 @@ pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
         let stored = stored_changes(&mut tx, &account_id).await?;
         let earlier = earlier_balances(day, amount, &stored, recent);
         record_history(&mut tx, &account_id, &earlier).await?;
-        sqlx::query("UPDATE bank_accounts SET history_done = 1 WHERE account_id = ?")
-            .bind(&account_id)
-            .execute(&mut *tx)
-            .await?;
+        // Otherwise the next read still has to fill the days in between.
+        if newest {
+            sqlx::query("UPDATE bank_accounts SET history_done = 1 WHERE account_id = ?")
+                .bind(&account_id)
+                .execute(&mut *tx)
+                .await?;
+        }
     }
     tx.commit().await?;
     Ok(())
