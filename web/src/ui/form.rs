@@ -57,6 +57,33 @@ pub fn Select(
     }
 }
 
+/// On/off switch; `label` says what it switches.
+#[component]
+pub fn Switch(
+    #[prop(into)] checked: Signal<bool>,
+    on_toggle: Callback<()>,
+    #[prop(into)] label: String,
+) -> impl IntoView {
+    view! {
+        <button
+            type="button"
+            role="switch"
+            aria-checked=move || checked.get().to_string()
+            aria-label=label
+            class=move || cn(&[
+                "focus-visible:border-ring focus-visible:ring-ring/50 inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-transparent shadow-xs transition-all outline-none focus-visible:ring-[3px]",
+                if checked.get() { "bg-primary" } else { "bg-input dark:bg-input/80" },
+            ])
+            on:click=move |_| on_toggle.run(())
+        >
+            <span class=move || cn(&[
+                "bg-background pointer-events-none block size-4 rounded-full transition-transform",
+                if checked.get() { "translate-x-4" } else { "translate-x-0.5 dark:bg-foreground" },
+            ])></span>
+        </button>
+    }
+}
+
 #[component]
 pub fn Label(#[prop(optional, into)] r#for: String, children: Children) -> impl IntoView {
     view! {

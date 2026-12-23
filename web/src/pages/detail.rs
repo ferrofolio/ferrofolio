@@ -55,12 +55,21 @@ fn DetailHeader(
     }
 }
 
+/// What the back link calls the list a detail page was opened from.
+fn list_label(list: Page) -> &'static str {
+    match list {
+        Page::Holdings => "Depot",
+        _ => "Konten",
+    }
+}
+
 /// A detail address whose portfolio the user cannot see (deleted, or no
 /// longer shared with them).
 #[component]
 pub fn UnknownPortfolio(page: Page) -> impl IntoView {
     let (back, back_label, title) = match page {
         Page::Account { .. } => (Page::Accounts, "Konten", "Konto nicht gefunden"),
+        Page::Depot { .. } => (Page::Holdings, "Depot", "Depot nicht gefunden"),
         _ => (Page::Holdings, "Depot", "Position nicht gefunden"),
     };
     view! {
@@ -573,7 +582,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             {account.as_ref().map(|a| {
                 let aid = a.id;
                 view! {
-                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account { portfolio: pid, id: aid })>
+                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Depot { portfolio: pid, id: aid })>
                         {a.name.clone()}
                     </button>
                 }
@@ -928,7 +937,12 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
 }
 
 #[component]
-pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
+pub fn AccountDetail(
+    portfolio: Portfolio,
+    id: Uuid,
+    /// The list it was opened from.
+    back: Page,
+) -> impl IntoView {
     let pid = portfolio.id;
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let version = RwSignal::new(0u32);
@@ -947,11 +961,11 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
-                <DetailHeader back=Page::Accounts back_label="Konten" title="Konto nicht gefunden">
+                <DetailHeader back back_label=list_label(back) title="Konto nicht gefunden">
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountView pid data=d back can_edit balances_shown bookings_shown reload /> }.into_any(),
         }}
     }
 }
@@ -960,6 +974,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
 fn AccountView(
     pid: Uuid,
     data: AccountData,
+    back: Page,
     can_edit: bool,
     balances_shown: RwSignal<usize>,
     bookings_shown: RwSignal<usize>,
@@ -1098,7 +1113,7 @@ fn AccountView(
     };
 
     view! {
-        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
+        <DetailHeader back back_label=list_label(back) title=a.name.clone()>
             <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
             {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
             {a.institution.clone().map(|i| view! { <span>{i}</span> })}

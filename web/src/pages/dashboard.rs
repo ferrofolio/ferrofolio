@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::chart::{Point, Range};
 use super::depot::error_view;
+use super::depots::{DepotView, Position, depots, positions};
 use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::shell::{Nav, Page, role_badge};
@@ -134,7 +135,7 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                         <ReservesGlance summary=d.summary.clone() />
                     </div>
                     <div class="flex flex-col gap-6 lg:col-span-3">
-                        <TopHoldings pid holdings=d.holdings.clone() />
+                        <TopHoldings pid positions=positions(&d.holdings, &depots(&d.accounts, &d.holdings)) />
                     </div>
                 </div>
             }.into_any(),
@@ -304,14 +305,15 @@ const TOP_HOLDINGS: usize = 5;
 
 /// The largest positions by value, read-only, with a link to all of them.
 #[component]
-fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
+fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
     let nav = Nav::get();
-    let count = holdings.len();
-    let mut top = holdings;
+    let choice = DepotView::get();
+    let count = positions.len();
+    let mut top = positions;
     // Rank in the base currency so USD and EUR positions compare fairly;
     // positions without a base value (unpriced, no FX rate) go last.
     top.sort_by(|a, b| {
-        let v = |h: &Holding| h.value_base.map(|m| m.amount);
+        let v = |p: &Position| p.value_base.map(|m| m.amount);
         v(b).cmp(&v(a))
     });
     top.truncate(TOP_HOLDINGS);
@@ -337,26 +339,42 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
                 <Show when=move || count == 0>
                     <p class="text-muted-foreground text-sm">"Noch keine Positionen."</p>
                 </Show>
-                {top.into_iter().map(|h| {
-                    let id = h.id;
-                    let value = h.value.as_ref().map(money).unwrap_or_else(|| "–".into());
-                    let gain = h.gain.map(|g| {
+                {top.into_iter().map(|p| {
+                    let first = &p.parts[0];
+                    let id = first.id;
+                    let name = first.name.clone();
+                    let class = asset_class_label(first.asset_class);
+                    let several = p.parts.len() > 1;
+                    let subtitle = if several {
+                        format!("{class} · {} Depots", p.parts.len())
+                    } else {
+                        class.to_owned()
+                    };
+                    let value = p.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+                    let gain = p.gain.map(|g| {
                         let (text, class) = signed(&g);
-                        let pct = h
-                            .cost_basis
-                            .and_then(|c| percent(g.amount, c.amount))
-                            .unwrap_or(text);
+                        let pct = percent(g.amount, p.gain_cost).unwrap_or(text);
                         view! { <span class=format!("text-xs font-medium {class}")>{pct}</span> }
                     });
+                    // One in several depots has no page of its own; the depot
+                    // page lists its parts.
+                    let open = move |_| {
+                        if several {
+                            choice.reveal(&p);
+                            nav.go(Page::Holdings);
+                        } else {
+                            nav.go(Page::Holding { portfolio: pid, id });
+                        }
+                    };
                     view! {
                         <button
                             type="button"
                             class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left"
-                            on:click=move |_| nav.go(Page::Holding { portfolio: pid, id })
+                            on:click=open
                         >
                             <div class="min-w-0">
-                                <div class="truncate font-medium">{h.name.clone()}</div>
-                                <div class="text-muted-foreground truncate text-xs">{asset_class_label(h.asset_class)}</div>
+                                <div class="truncate font-medium">{name}</div>
+                                <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
                             </div>
                             <div class="shrink-0 text-right">
                                 <div class="tabular-nums font-medium">{value}</div>
@@ -775,9 +793,19 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
 }
 
 #[component]
-pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
+pub fn AddAccount(
+    pid: Uuid,
+    reload: Callback<()>,
+    /// Only offer a securities account.
+    #[prop(optional)]
+    depot: bool,
+) -> impl IntoView {
     let name = RwSignal::new(String::new());
-    let kind = RwSignal::new("checking".to_owned());
+    let kind = RwSignal::new(key(&if depot {
+        AccountKind::Brokerage
+    } else {
+        AccountKind::Checking
+    }));
     let institution = RwSignal::new(String::new());
     let iban = RwSignal::new(String::new());
     let error = RwSignal::new(None::<String>);
@@ -814,16 +842,25 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>"Konto hinzufügen"</CardTitle>
+                <CardTitle>{if depot { "Depot hinzufügen" } else { "Konto hinzufügen" }}</CardTitle>
+                {depot.then(|| view! {
+                    <CardDescription>"Zum Beispiel eines je Anbieter. Dieselbe Aktie kann in mehreren Depots liegen."</CardDescription>
+                })}
             </CardHeader>
             <CardContent>
                 <form class="grid gap-4 sm:grid-cols-2" on:submit=submit>
-                    <Field label="Name" r#for="acc_name"><Input id="acc_name" value=name required=true placeholder="z. B. Girokonto DKB" /></Field>
-                    <Field label="Art" r#for="acc_kind"><Select id="acc_kind" value=kind options=options /></Field>
-                    <Field label="Bank (optional)" r#for="acc_bank"><Input id="acc_bank" value=institution /></Field>
-                    <Field label="IBAN (optional)" r#for="acc_iban"><Input id="acc_iban" value=iban /></Field>
+                    <Field label="Name" r#for="acc_name">
+                        <Input id="acc_name" value=name required=true placeholder=if depot { "z. B. Depot Hausbank" } else { "z. B. Girokonto DKB" } />
+                    </Field>
+                    {(!depot).then(|| view! {
+                        <Field label="Art" r#for="acc_kind"><Select id="acc_kind" value=kind options=options /></Field>
+                    })}
+                    <Field label=if depot { "Anbieter (optional)" } else { "Bank (optional)" } r#for="acc_bank"><Input id="acc_bank" value=institution /></Field>
+                    {(!depot).then(|| view! {
+                        <Field label="IBAN (optional)" r#for="acc_iban"><Input id="acc_iban" value=iban /></Field>
+                    })}
                     <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
-                    <div class="sm:col-span-2"><Button submit=true>"Konto anlegen"</Button></div>
+                    <div class="sm:col-span-2"><Button submit=true>{if depot { "Depot anlegen" } else { "Konto anlegen" }}</Button></div>
                 </form>
             </CardContent>
         </Card>

@@ -32,6 +32,11 @@ pub enum Page {
         portfolio: Uuid,
         id: Uuid,
     },
+    /// The same for an account opened as a depot.
+    Depot {
+        portfolio: Uuid,
+        id: Uuid,
+    },
 }
 
 /// A top-level section and the sub-pages in it.
@@ -63,6 +68,7 @@ impl Page {
             Page::Settings => "#/einstellungen".into(),
             Page::Holding { portfolio, id } => format!("#/portfolio/{portfolio}/depot/position/{id}"),
             Page::Account { portfolio, id } => format!("#/portfolio/{portfolio}/konten/konto/{id}"),
+            Page::Depot { portfolio, id } => format!("#/portfolio/{portfolio}/depot/{id}"),
         }
     }
 
@@ -78,14 +84,20 @@ impl Page {
             .unwrap_or(Page::Overview)
     }
 
-    /// `#/portfolio/{portfolio}/depot/position/{id}` or
-    /// `#/portfolio/{portfolio}/konten/konto/{id}`.
+    /// `#/portfolio/{portfolio}/` and then `depot/position/{id}`,
+    /// `depot/{id}` or `konten/konto/{id}`.
     fn detail_from_hash(hash: &str) -> Option<Page> {
         let rest = hash.strip_prefix("#/portfolio/")?;
         let (portfolio, rest) = rest.split_once('/')?;
         let portfolio = Uuid::parse_str(portfolio).ok()?;
         if let Some(id) = rest.strip_prefix("depot/position/") {
             return Some(Page::Holding {
+                portfolio,
+                id: Uuid::parse_str(id).ok()?,
+            });
+        }
+        if let Some(id) = rest.strip_prefix("depot/") {
+            return Some(Page::Depot {
                 portfolio,
                 id: Uuid::parse_str(id).ok()?,
             });
@@ -100,7 +112,9 @@ impl Page {
     /// The portfolio named in the address, on detail pages.
     pub fn portfolio(self) -> Option<Uuid> {
         match self {
-            Page::Holding { portfolio, .. } | Page::Account { portfolio, .. } => Some(portfolio),
+            Page::Holding { portfolio, .. }
+            | Page::Account { portfolio, .. }
+            | Page::Depot { portfolio, .. } => Some(portfolio),
             _ => None,
         }
     }
@@ -108,7 +122,7 @@ impl Page {
     pub fn section(self) -> Section {
         match self {
             Page::Overview => Section::Overview,
-            Page::Holdings | Page::Plans | Page::Holding { .. } => Section::Depot,
+            Page::Holdings | Page::Plans | Page::Holding { .. } | Page::Depot { .. } => Section::Depot,
             Page::Accounts | Page::Reserves | Page::Account { .. } => Section::Cash,
             Page::Settings => Section::Settings,
         }
@@ -124,6 +138,7 @@ impl Page {
             Page::Settings => "Einstellungen",
             Page::Holding { .. } => "Position",
             Page::Account { .. } => "Konto",
+            Page::Depot { .. } => "Depot",
         }
     }
 }
@@ -232,6 +247,7 @@ pub fn Shell() -> impl IntoView {
         selected: RwSignal::new(None),
     };
     provide_context(portfolios);
+    super::depots::DepotView::provide();
     // Typed addresses, bookmarks and the back button: a detail page brings
     // its portfolio along.
     let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
@@ -359,7 +375,10 @@ pub fn Shell() -> impl IntoView {
                         let target = detail.get().unwrap_or(Page::Overview);
                         match (target, target.portfolio().and_then(|id| portfolios.find(id))) {
                             (Page::Holding { id, .. }, Some(p)) => view! { <super::detail::HoldingDetail portfolio=p id /> }.into_any(),
-                            (Page::Account { id, .. }, Some(p)) => view! { <super::detail::AccountDetail portfolio=p id /> }.into_any(),
+                            (Page::Account { id, .. } | Page::Depot { id, .. }, Some(p)) => {
+                                let back = target.section().home();
+                                view! { <super::detail::AccountDetail portfolio=p id back /> }.into_any()
+                            }
                             _ => view! { <super::detail::UnknownPortfolio page=target /> }.into_any(),
                         }
                     }
@@ -523,7 +542,11 @@ mod tests {
     fn detail_addresses_carry_the_portfolio() {
         let portfolio = Uuid::from_u128(1);
         let id = Uuid::from_u128(2);
-        for page in [Page::Holding { portfolio, id }, Page::Account { portfolio, id }] {
+        for page in [
+            Page::Holding { portfolio, id },
+            Page::Account { portfolio, id },
+            Page::Depot { portfolio, id },
+        ] {
             assert_eq!(Page::from_hash(&page.hash()), page);
             assert_eq!(page.portfolio(), Some(portfolio));
         }

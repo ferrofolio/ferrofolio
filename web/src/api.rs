@@ -246,6 +246,10 @@ fn translate(message: &str) -> String {
             "viewers can only read this portfolio",
             "Mit Leserechten kannst du nichts ändern.",
         ),
+        (
+            "this ISIN is already in the account",
+            "Diese ISIN gibt es in diesem Depot schon. Stückzahl und Käufe änderst du an der vorhandenen Position.",
+        ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
     ];
     if let Some((_, de)) = known.iter().find(|(en, _)| message.starts_with(en)) {

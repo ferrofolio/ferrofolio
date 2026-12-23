@@ -4,6 +4,7 @@ pub mod cash;
 pub mod chart;
 pub mod dashboard;
 pub mod depot;
+pub mod depots;
 pub mod detail;
 pub mod import;
 pub mod interest;

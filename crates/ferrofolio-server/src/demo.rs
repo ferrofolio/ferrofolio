@@ -159,6 +159,12 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             record(format!("{account}/history")).await?;
             record(format!("{account}/bookings")).await?;
             record(format!("{account}/interest")).await?;
+            if a["kind"] == "brokerage" {
+                let id = a["id"].as_str().unwrap_or_default();
+                for range in ["1m", "ytd", "1y", "3y", "max"] {
+                    record(format!("{base}/performance?range={range}&accounts={id}")).await?;
+                }
+            }
         }
     }
     responses.insert(
@@ -400,7 +406,13 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
     let depot = s
         .id(
             &accounts,
-            json!({ "name": "Depot", "kind": "brokerage", "institution": "Demo Broker" }),
+            json!({ "name": "Depot Broker", "kind": "brokerage", "institution": "Demo Broker" }),
+        )
+        .await?;
+    let second_depot = s
+        .id(
+            &accounts,
+            json!({ "name": "Depot Hausbank", "kind": "brokerage", "institution": "Demo Bank" }),
         )
         .await?;
 
@@ -436,36 +448,41 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         .checked_sub_days(chrono::Days::new(7))
         .unwrap_or(today)
         .to_string();
-    let holdings = format!("{base}/accounts/{depot}/holdings");
-    let holding = |body: Value| {
+    let holding = |depot: &str, body: Value| {
+        let uri = format!("{base}/accounts/{depot}/holdings");
         let mut body = body;
         body["price_as_of"] = json!(price_date);
-        s.id(&holdings, body)
+        let s = &s;
+        async move { s.id(&uri, body).await }
     };
     // Positions start empty; their transactions below build them up.
-    let world = holding(json!({ "name": "iShares Core MSCI World", "isin": "IE00B4L5Y983",
-        "asset_class": "etf", "quantity": "0", "price": "130" }))
-    .await?;
+    let msci_world = json!({ "name": "iShares Core MSCI World", "isin": "IE00B4L5Y983",
+        "asset_class": "etf", "quantity": "0", "price": "130" });
+    let apple_share = json!({ "name": "Apple", "isin": "US0378331005", "asset_class": "stock",
+        "quantity": "0", "price": "315" });
+    let world = holding(&depot, msci_world.clone()).await?;
     let em = holding(
+        &depot,
         json!({ "name": "iShares Core MSCI EM IMI", "isin": "IE00BKM4GZ66",
         "asset_class": "etf", "quantity": "0", "price": "44.50" }),
     )
     .await?;
     let allianz = holding(
+        &depot,
         json!({ "name": "Allianz", "isin": "DE0008404005", "asset_class": "stock",
         "quantity": "0", "price": "460" }),
     )
     .await?;
-    let apple = holding(
-        json!({ "name": "Apple", "isin": "US0378331005", "asset_class": "stock",
-        "quantity": "0", "price": "315" }),
-    )
-    .await?;
+    let apple = holding(&depot, apple_share.clone()).await?;
     let btc = holding(
+        &depot,
         json!({ "name": "Bitcoin", "symbol": "BTC-EUR", "asset_class": "crypto",
         "quantity": "0", "price": "43000" }),
     )
     .await?;
+    // Two of them are in the second depot too.
+    let bank_world = holding(&second_depot, msci_world).await?;
+    let bank_apple = holding(&second_depot, apple_share).await?;
 
     // Buys and sells use the market close of their day when there are
     // quotes, so the charts tell the truth; the prices given are fallbacks.
@@ -579,6 +596,19 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
     )
     .await?;
 
+    trade(
+        &bank_world,
+        10,
+        json!({ "kind": "buy", "quantity": "40", "price": "109", "fees": "9.90" }),
+    )
+    .await?;
+    trade(
+        &bank_apple,
+        6,
+        json!({ "kind": "buy", "quantity": "8", "price": "240", "fees": "9.90" }),
+    )
+    .await?;
+
     let plans = format!("{base}/savings-plans");
     s.post(
         &plans,
@@ -596,6 +626,12 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         &plans,
         json!({ "account_id": depot, "holding_id": btc, "amount": "50",
                 "interval": "biweekly" }),
+    )
+    .await?;
+    s.post(
+        &plans,
+        json!({ "account_id": second_depot, "holding_id": bank_world, "amount": "50",
+                "interval": "monthly", "day_of_month": 5 }),
     )
     .await?;
 
@@ -672,9 +708,9 @@ mod tests {
         ensure_seeded(&state).await.unwrap();
         ensure_seeded(&state).await.unwrap();
         assert_eq!(count(&state, "users").await, 1);
-        assert_eq!(count(&state, "accounts").await, 6);
-        assert_eq!(count(&state, "holdings").await, 5);
-        assert_eq!(count(&state, "savings_plans").await, 3);
+        assert_eq!(count(&state, "accounts").await, 7);
+        assert_eq!(count(&state, "holdings").await, 7);
+        assert_eq!(count(&state, "savings_plans").await, 4);
 
         sqlx::query("DELETE FROM accounts")
             .execute(&state.db)
@@ -682,7 +718,7 @@ mod tests {
             .unwrap();
         reset(&state).await.unwrap();
         assert_eq!(count(&state, "users").await, 1);
-        assert_eq!(count(&state, "accounts").await, 6);
+        assert_eq!(count(&state, "accounts").await, 7);
         assert_eq!(count(&state, "reserves").await, 4);
     }
 
@@ -703,9 +739,9 @@ mod tests {
         let summary = &responses[&format!("GET /api/v1/portfolios/{pid}/summary")];
         assert_eq!(summary["status"], 200);
         let holdings = &responses[&format!("GET /api/v1/portfolios/{pid}/holdings")]["body"];
-        assert_eq!(holdings.as_array().unwrap().len(), 5);
+        assert_eq!(holdings.as_array().unwrap().len(), 7);
         let balances = responses.keys().filter(|k| k.ends_with("/balances")).count();
-        assert_eq!(balances, 6);
+        assert_eq!(balances, 7);
         let interest = responses
             .iter()
             .filter(|(k, _)| k.ends_with("/interest"))
@@ -713,7 +749,7 @@ mod tests {
             .expect("the Tagesgeld pays interest");
         assert_eq!(interest.1["body"]["terms"]["rate"], "2.75");
         assert!(interest.1["body"]["effective_rate"].is_string(), "{}", interest.1);
-        // And the charts: net worth, 6 account and 5 position histories.
+        // And the charts: net worth, 7 account and 7 position histories.
         let performance = &responses[&format!("GET /api/v1/portfolios/{pid}/performance?range=max")];
         assert_eq!(performance["status"], 200);
         assert!(
@@ -721,7 +757,24 @@ mod tests {
             "{performance}"
         );
         let histories = responses.keys().filter(|k| k.ends_with("/history")).count();
-        assert_eq!(histories, 12);
+        assert_eq!(histories, 15);
+        // The depot page can show each of the two depots alone.
+        let accounts = &responses[&format!("GET /api/v1/portfolios/{pid}/accounts")]["body"];
+        let depots: Vec<&str> = accounts
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|a| a["kind"] == "brokerage")
+            .map(|a| a["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(depots.len(), 2);
+        for depot in depots {
+            for range in ["1m", "ytd", "1y", "3y", "max"] {
+                let path = format!("GET /api/v1/portfolios/{pid}/performance?range={range}&accounts={depot}");
+                let body = &responses[&path]["body"];
+                assert_eq!(body["accounts"].as_array().unwrap().len(), 1, "{path}: {body}");
+            }
+        }
         let net_worth = &responses[&format!("GET /api/v1/portfolios/{pid}/history")]["body"];
         // Balances and trades over a year; quotes add days when there are any.
         let points = net_worth["points"].as_array().unwrap();

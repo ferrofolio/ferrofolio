@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use super::depots::Shown;
 use super::detail::segmented;
 use super::investments::signed;
 use crate::api;
@@ -24,12 +25,26 @@ fn range_key(r: PerformanceRange) -> &'static str {
     }
 }
 
-pub async fn load(pid: Uuid, range: PerformanceRange) -> Result<PortfolioPerformance, api::Error> {
-    api::get(&format!(
-        "/api/v1/portfolios/{pid}/performance?range={}",
-        range_key(range)
-    ))
-    .await
+/// Performance of the portfolio, or only of `accounts`.
+async fn load(
+    pid: Uuid,
+    range: PerformanceRange,
+    accounts: Option<&[Uuid]>,
+) -> Result<PortfolioPerformance, api::Error> {
+    let mut path = format!("/api/v1/portfolios/{pid}/performance?range={}", range_key(range));
+    if let Some(ids) = accounts {
+        if ids.is_empty() {
+            return Ok(PortfolioPerformance {
+                range,
+                total: None,
+                accounts: Vec::new(),
+                holdings: Vec::new(),
+            });
+        }
+        let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        path.push_str(&format!("&accounts={}", ids.join(",")));
+    }
+    api::get(&path).await
 }
 
 /// `5.3` → `+5,30 %`.
@@ -77,11 +92,19 @@ pub fn metric_tiles(m: &PerformanceMetrics) -> impl IntoView + use<> {
     }
 }
 
-/// Return of all securities over a chosen period.
+/// Return of the depots shown over a chosen period.
 #[component]
-pub fn PerformanceCard(pid: Uuid) -> impl IntoView {
+pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl IntoView {
     let range = RwSignal::new(PerformanceRange::Max);
-    let data = LocalResource::new(move || load(pid, range.get()));
+    // The label comes with the figures, so they never stand under the name
+    // of depots still being loaded.
+    let data = LocalResource::new(move || {
+        let (range, shown) = (range.get(), shown.get());
+        async move {
+            let result = load(pid, range, shown.filter.as_deref()).await;
+            (result, shown.label)
+        }
+    });
     let picker = segmented(
         range,
         vec![
@@ -100,12 +123,13 @@ pub fn PerformanceCard(pid: Uuid) -> impl IntoView {
                         <CardTitle>"Rendite"</CardTitle>
                         <CardDescription>
                             {move || match data.get() {
-                                Some(Ok(PortfolioPerformance { total: Some(m), .. })) => format!(
-                                    "Alle Depots, {} bis {}",
+                                Some((Ok(PortfolioPerformance { total: Some(m), .. }), label)) => format!(
+                                    "{label}, {} bis {}",
                                     m.from.format("%d.%m.%Y"),
                                     m.to.format("%d.%m.%Y")
                                 ),
-                                _ => "Alle Depots".to_owned(),
+                                Some((_, label)) => label,
+                                None => shown.with(|s| s.label.clone()),
                             }}
                         </CardDescription>
                     </div>
@@ -113,7 +137,7 @@ pub fn PerformanceCard(pid: Uuid) -> impl IntoView {
                 </div>
             </CardHeader>
             <CardContent class="grid gap-2">
-                {move || match data.get() {
+                {move || match data.get().map(|(result, _)| result) {
                     None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
                     Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
                     Some(Ok(PortfolioPerformance { total: None, .. })) => view! {
@@ -138,7 +162,7 @@ pub fn EntityPerformance(
     holding: Option<Uuid>,
     #[prop(optional)] account: Option<Uuid>,
 ) -> impl IntoView {
-    let data = LocalResource::new(move || load(pid, PerformanceRange::Max));
+    let data = LocalResource::new(move || load(pid, PerformanceRange::Max, None));
     move || {
         let p = data.get()?.ok()?;
         let m = match holding {

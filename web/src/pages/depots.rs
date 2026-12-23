@@ -1,0 +1,558 @@
+//! Which depots the depot page shows, and what they add up to.
+
+use std::collections::{BTreeMap, HashSet};
+
+use ferrofolio_types::portfolio::{Account, Holding};
+use ferrofolio_types::{AccountKind, Currency, Money};
+use leptos::prelude::*;
+use rust_decimal::Decimal;
+use uuid::Uuid;
+
+use super::investments::{percent, signed};
+use super::shell::{Nav, Page};
+use crate::format::money;
+use crate::ui::{
+    Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, Switch,
+};
+
+/// The depots of a portfolio, as the server counts them: securities
+/// accounts and any other account with positions, unless archived.
+pub fn depots(accounts: &[Account], holdings: &[Holding]) -> Vec<Account> {
+    accounts
+        .iter()
+        .filter(|a| !a.archived)
+        .filter(|a| a.kind == AccountKind::Brokerage || holdings.iter().any(|h| h.account_id == a.id))
+        .cloned()
+        .collect()
+}
+
+/// The depots that are not hidden. A single depot cannot be hidden: there
+/// is no switch to bring it back.
+fn visible(depots: &[Account], hidden: &HashSet<Uuid>) -> Vec<Account> {
+    depots
+        .iter()
+        .filter(|a| depots.len() == 1 || !hidden.contains(&a.id))
+        .cloned()
+        .collect()
+}
+
+/// What depots are worth and gained, one amount per currency.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DepotTotals {
+    pub value: Vec<Money>,
+    pub invested: Vec<Money>,
+    pub gain: Vec<Money>,
+}
+
+impl DepotTotals {
+    pub fn of(depots: &[Account], holdings: &[Holding]) -> Self {
+        let held = || {
+            holdings
+                .iter()
+                .filter(|h| depots.iter().any(|a| a.id == h.account_id))
+        };
+        Self {
+            value: per_currency(depots.iter().filter_map(|a| a.value)),
+            invested: per_currency(held().filter_map(|h| h.cost_basis)),
+            gain: per_currency(held().filter_map(|h| h.gain)),
+        }
+    }
+
+    /// The gain with its percentage, one line per currency.
+    pub fn gain_lines(&self) -> impl IntoView + use<> {
+        self.gain
+            .iter()
+            .map(|g| {
+                let (text, class) = signed(g);
+                let invested = self
+                    .invested
+                    .iter()
+                    .find(|m| m.currency == g.currency)
+                    .map_or(Decimal::ZERO, |m| m.amount);
+                let pct = percent(g.amount, invested)
+                    .map(|p| format!(" ({p})"))
+                    .unwrap_or_default();
+                view! { <div class=format!("text-sm font-medium tabular-nums {class}")>{format!("{text}{pct}")}</div> }
+            })
+            .collect_view()
+    }
+}
+
+fn per_currency(amounts: impl Iterator<Item = Money>) -> Vec<Money> {
+    let mut sums: BTreeMap<Currency, Decimal> = BTreeMap::new();
+    for m in amounts {
+        *sums.entry(m.currency).or_default() += m.amount;
+    }
+    sums.into_iter().map(|(c, a)| Money::new(a, c)).collect()
+}
+
+/// One security with its positions in the depots shown, at least one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Position {
+    pub parts: Vec<Holding>,
+    pub quantity: Decimal,
+    /// Positions without a price count with their purchase cost.
+    pub value: Option<Money>,
+    pub value_base: Option<Money>,
+    pub gain: Option<Money>,
+    /// Purchase cost of the positions whose gain is known.
+    pub gain_cost: Decimal,
+}
+
+impl Position {
+    /// `parts` hold the same security in accounts of the same currency.
+    pub fn of(parts: Vec<Holding>) -> Self {
+        let sum = |amount: fn(&Holding) -> Option<Money>| {
+            parts
+                .iter()
+                .filter_map(amount)
+                .reduce(|a, b| Money::new(a.amount + b.amount, a.currency))
+        };
+        Self {
+            quantity: parts.iter().map(|h| h.quantity).sum(),
+            value: sum(|h| h.value.or(h.cost_basis)),
+            value_base: sum(|h| h.value_base),
+            gain: sum(|h| h.gain),
+            gain_cost: sum(|h| h.cost_basis.filter(|_| h.gain.is_some())).map_or(Decimal::ZERO, |m| m.amount),
+            parts,
+        }
+    }
+
+    pub fn ids(&self) -> Vec<Uuid> {
+        self.parts.iter().map(|h| h.id).collect()
+    }
+}
+
+/// What positions must share to be added up: the security and the currency.
+type SumKey = (String, Currency);
+
+/// The positions in `depots`, by name. The same security in several of them
+/// is one position, unless their currencies differ: amounts cannot be added
+/// up then.
+pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
+    let mut groups: Vec<(Option<SumKey>, Vec<Holding>)> = Vec::new();
+    for h in holdings {
+        let Some(depot) = depots.iter().find(|a| a.id == h.account_id) else {
+            continue;
+        };
+        let key = h.instrument.clone().map(|i| (i, depot.currency));
+        let same = groups.iter_mut().find(|(k, parts)| {
+            key.is_some() && *k == key && parts.iter().all(|p| p.account_id != h.account_id)
+        });
+        match same {
+            Some((_, parts)) => parts.push(h.clone()),
+            None => groups.push((key, vec![h.clone()])),
+        }
+    }
+    groups.sort_by_cached_key(|(_, parts)| parts[0].name.to_lowercase());
+    groups.into_iter().map(|(_, parts)| Position::of(parts)).collect()
+}
+
+/// The depots shown, to ask the server for and to name in the page.
+#[derive(Clone, PartialEq)]
+pub struct Shown {
+    pub depots: Vec<Account>,
+    /// How many there are, hidden ones included.
+    pub total: usize,
+    /// `None` when no depot is hidden.
+    pub filter: Option<Vec<Uuid>>,
+    pub label: String,
+}
+
+impl Shown {
+    fn of(depots: &[Account], hidden: &HashSet<Uuid>) -> Self {
+        let shown = visible(depots, hidden);
+        let all = shown.len() == depots.len();
+        let label = match shown.as_slice() {
+            _ if all => "Alle Depots".to_owned(),
+            [one] => format!("Nur {}", one.name),
+            some => format!("{} von {} Depots", some.len(), depots.len()),
+        };
+        Self {
+            filter: (!all).then(|| shown.iter().map(|a| a.id).collect()),
+            total: depots.len(),
+            depots: shown,
+            label,
+        }
+    }
+
+    /// Whether to list what belongs to `account`. Savings plans can be on
+    /// accounts that are no depots; they show as long as nothing is hidden.
+    pub fn covers(&self, account: Uuid) -> bool {
+        self.filter.as_ref().is_none_or(|ids| ids.contains(&account))
+    }
+
+    /// Why a list is empty although there are depots.
+    pub fn notice(&self) -> Option<&'static str> {
+        (self.total > 0 && self.depots.is_empty())
+            .then_some("Alle Depots sind ausgeblendet. Blende oben mindestens eines ein.")
+    }
+}
+
+const STORAGE_KEY: &str = "hiddenDepots";
+
+/// What the user folded away on the depot page. Kept above the pages, so it
+/// outlives a reload of their data.
+#[derive(Clone, Copy)]
+pub struct DepotView {
+    /// Hidden rather than shown ones, so that a new depot shows up. Saved
+    /// in the browser.
+    hidden: RwSignal<HashSet<Uuid>>,
+    /// Securities whose single positions are unfolded.
+    pub unfolded: RwSignal<HashSet<String>>,
+}
+
+impl DepotView {
+    pub fn provide() {
+        let storage = || window().local_storage().ok().flatten();
+        let stored = storage()
+            .and_then(|s| s.get_item(STORAGE_KEY).ok().flatten())
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default();
+        let hidden = RwSignal::new(stored);
+        Effect::new(move |_| {
+            let json = hidden.with(serde_json::to_string);
+            if let (Some(storage), Ok(json)) = (storage(), json) {
+                let _ = storage.set_item(STORAGE_KEY, &json);
+            }
+        });
+        provide_context(Self {
+            hidden,
+            unfolded: RwSignal::new(HashSet::new()),
+        });
+    }
+
+    pub fn get() -> Self {
+        expect_context::<Self>()
+    }
+
+    pub fn shown(self, depots: &[Account]) -> Shown {
+        self.hidden.with(|hidden| Shown::of(depots, hidden))
+    }
+
+    /// Shows a depot, e.g. because something was added to it.
+    pub fn show(self, id: Uuid) {
+        if self.hidden.with_untracked(|h| h.contains(&id)) {
+            self.hidden.update(|h| {
+                h.remove(&id);
+            });
+        }
+    }
+
+    fn toggle(self, id: Uuid) {
+        self.hidden.update(|h| {
+            if !h.remove(&id) {
+                h.insert(id);
+            }
+        });
+    }
+
+    fn show_all(self, depots: &[Account]) {
+        self.hidden
+            .update(|h| h.retain(|id| depots.iter().all(|a| a.id != *id)));
+    }
+
+    fn show_only(self, id: Uuid, depots: &[Account]) {
+        self.hidden.update(|h| {
+            h.extend(depots.iter().map(|a| a.id));
+            h.remove(&id);
+        });
+    }
+
+    /// Makes sure the depot page shows a position in all its depots.
+    pub fn reveal(self, position: &Position) {
+        self.hidden
+            .update(|h| h.retain(|id| position.parts.iter().all(|p| p.account_id != *id)));
+        self.unfolded
+            .update(|u| u.extend(position.parts.iter().filter_map(|p| p.instrument.clone())));
+    }
+}
+
+/// The depots with a switch each, to choose which ones the page covers.
+#[component]
+pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) -> impl IntoView {
+    let nav = Nav::get();
+    let choice = DepotView::get();
+    let all = StoredValue::new(depots.clone());
+    let shown = Memo::new(move |_| all.with_value(|all| choice.shown(all)));
+    let row = move |depot: Account| {
+        let id = depot.id;
+        let on = Signal::derive(move || shown.with(|s| s.depots.iter().any(|a| a.id == id)));
+        let alone = Signal::derive(move || on.get() && shown.with(|s| s.depots.len() == 1));
+        let count = holdings.iter().filter(|h| h.account_id == id).count();
+        let subtitle = [
+            depot.institution.clone(),
+            Some(match count {
+                0 => "noch keine Positionen".to_owned(),
+                1 => "1 Position".to_owned(),
+                n => format!("{n} Positionen"),
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+        let value = depot.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+        let gain = DepotTotals::of(std::slice::from_ref(&depot), &holdings).gain_lines();
+        view! {
+            <li class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b py-3 first:pt-0 last:border-b-0 last:pb-0">
+                <Switch checked=on label=format!("{} einblenden", depot.name) on_toggle=Callback::new(move |_| choice.toggle(id)) />
+                <div class="min-w-0 flex-1">
+                    <button
+                        type="button"
+                        class="block max-w-full truncate text-left font-medium underline-offset-4 hover:underline"
+                        title="Details öffnen"
+                        on:click=move |_| nav.go(Page::Depot { portfolio: pid, id })
+                    >
+                        {depot.name.clone()}
+                    </button>
+                    <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
+                </div>
+                // A line of its own on a phone, so names stay readable.
+                <div class="flex w-full items-center justify-between gap-3 pl-12 sm:w-auto sm:pl-0">
+                    <div class=move || format!("sm:text-right {}", if on.get() { "" } else { "opacity-50" })>
+                        <div class="font-medium tabular-nums">{value}</div>
+                        {gain}
+                    </div>
+                    <Button
+                        variant=ButtonVariant::Outline
+                        size=ButtonSize::Sm
+                        disabled=alone
+                        on_click=Callback::new(move |_| all.with_value(|all| choice.show_only(id, all)))
+                    >
+                        "Nur dieses"
+                    </Button>
+                </div>
+            </li>
+        }
+    };
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="flex flex-wrap items-start justify-between gap-3">
+                    <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
+                        <CardTitle>"Depots"</CardTitle>
+                        <CardDescription>"Was eingeblendet ist, zählt auf dieser Seite mit. Ein Klick auf den Namen öffnet das Depot."</CardDescription>
+                    </div>
+                    <Show when=move || shown.with(|s| s.filter.is_some())>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| all.with_value(|all| choice.show_all(all)))>
+                            "Alle einblenden"
+                        </Button>
+                    </Show>
+                </div>
+            </CardHeader>
+            <CardContent>
+                <ul>{depots.into_iter().map(row).collect_view()}</ul>
+            </CardContent>
+        </Card>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ferrofolio_types::portfolio::PriceMode;
+    use ferrofolio_types::{AccountKind, AssetClass, Currency};
+
+    use super::*;
+
+    fn dec(s: &str) -> Decimal {
+        s.parse().unwrap()
+    }
+
+    fn eur(s: &str) -> Money {
+        Money::new(dec(s), Currency::EUR)
+    }
+
+    fn usd(s: &str) -> Money {
+        Money::new(dec(s), Currency::USD)
+    }
+
+    fn account(id: u128, kind: AccountKind, value: Money) -> Account {
+        Account {
+            id: Uuid::from_u128(id),
+            name: format!("Konto {id}"),
+            kind,
+            currency: value.currency,
+            institution: None,
+            iban: None,
+            archived: false,
+            balance: None,
+            value: Some(value),
+            allocations: Vec::new(),
+            interest: None,
+        }
+    }
+
+    fn depot(id: u128, value: Money) -> Account {
+        account(id, AccountKind::Brokerage, value)
+    }
+
+    /// `quantity` units of `instrument` at 10 each, bought for `cost`.
+    fn holding(depot: &Account, name: &str, instrument: Option<u128>, quantity: &str, cost: &str) -> Holding {
+        let money = |amount| Money::new(amount, depot.currency);
+        let value = dec(quantity) * dec("10");
+        Holding {
+            id: Uuid::from_u128(depot.id.as_u128() * 1000 + instrument.unwrap_or(999)),
+            account_id: depot.id,
+            instrument: instrument.map(|i| format!("SYMBOL:{i}")),
+            name: name.into(),
+            isin: None,
+            symbol: None,
+            asset_class: AssetClass::Stock,
+            quantity: dec(quantity),
+            cost_basis: Some(money(dec(cost))),
+            price: Some(money(dec("10"))),
+            price_as_of: None,
+            price_mode: PriceMode::Auto,
+            price_source: None,
+            price_time: None,
+            quoted_price: None,
+            price_stale: false,
+            value: Some(money(value)),
+            value_base: Some(eur(&value.to_string())),
+            gain: Some(money(value - dec(cost))),
+            source: "manual".into(),
+        }
+    }
+
+    #[test]
+    fn the_filter_and_label_name_what_is_shown() {
+        let all = [depot(1, eur("1")), depot(2, eur("2")), depot(3, eur("3"))];
+        let shown = |hidden: &[u128]| {
+            let s = Shown::of(&all, &hidden.iter().copied().map(Uuid::from_u128).collect());
+            (s.filter.map(|f| f.len()), s.label)
+        };
+        assert_eq!(shown(&[]), (None, "Alle Depots".into()));
+        // An id of another portfolio changes nothing here.
+        assert_eq!(shown(&[9]), (None, "Alle Depots".into()));
+        assert_eq!(shown(&[2]), (Some(2), "2 von 3 Depots".into()));
+        assert_eq!(shown(&[2, 3]), (Some(1), "Nur Konto 1".into()));
+        assert_eq!(shown(&[1, 2, 3]), (Some(0), "0 von 3 Depots".into()));
+    }
+
+    #[test]
+    fn a_savings_plan_on_another_account_shows_unless_depots_are_chosen() {
+        let all = [depot(1, eur("1")), depot(2, eur("2"))];
+        let covers = |hidden: &[u128], account| {
+            Shown::of(&all, &hidden.iter().copied().map(Uuid::from_u128).collect())
+                .covers(Uuid::from_u128(account))
+        };
+        assert!(covers(&[], 1));
+        assert!(covers(&[], 9));
+        assert!(!covers(&[1], 1));
+        assert!(covers(&[1], 2));
+        assert!(!covers(&[1], 9));
+    }
+
+    fn ids(accounts: &[Account]) -> Vec<u128> {
+        accounts.iter().map(|a| a.id.as_u128()).collect()
+    }
+
+    #[test]
+    fn depots_are_securities_accounts_and_accounts_with_positions() {
+        let mut archived = depot(3, eur("10"));
+        archived.archived = true;
+        let other = account(4, AccountKind::Other, eur("10"));
+        let holdings = [
+            holding(&other, "Gold", Some(1), "1", "5"),
+            holding(&archived, "Gold", Some(1), "1", "5"),
+        ];
+        let accounts = [
+            depot(1, eur("0")),
+            account(2, AccountKind::Checking, eur("50")),
+            archived,
+            other,
+        ];
+        assert_eq!(ids(&depots(&accounts, &holdings)), [1, 4]);
+    }
+
+    #[test]
+    fn hidden_depots_are_left_out_but_never_the_only_one() {
+        let hidden = HashSet::from([Uuid::from_u128(1)]);
+        let two = [depot(1, eur("1")), depot(2, eur("2"))];
+        assert_eq!(ids(&visible(&two, &hidden)), [2]);
+        assert_eq!(ids(&visible(&two, &HashSet::new())), [1, 2]);
+        assert_eq!(ids(&visible(&two[..1], &hidden)), [1]);
+    }
+
+    #[test]
+    fn totals_cover_only_the_given_depots_and_keep_currencies_apart() {
+        let (a, b, c) = (depot(1, eur("100")), depot(2, usd("50")), depot(3, eur("30")));
+        let holdings = [
+            holding(&a, "Apple", Some(1), "10", "80"),
+            holding(&b, "Apple", Some(1), "5", "60"),
+            holding(&c, "Apple", Some(1), "3", "10"),
+        ];
+        assert_eq!(
+            DepotTotals::of(&[a.clone(), b], &holdings),
+            DepotTotals {
+                value: vec![eur("100"), usd("50")],
+                invested: vec![eur("80"), usd("60")],
+                gain: vec![eur("20"), usd("-10")],
+            }
+        );
+        assert_eq!(DepotTotals::of(&[a, c], &holdings).value, [eur("130")]);
+    }
+
+    #[test]
+    fn a_security_in_several_depots_is_one_position() {
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let holdings = [
+            holding(&a, "Bayer", Some(2), "1", "5"),
+            holding(&a, "Zalando", Some(3), "1", "5"),
+            holding(&b, "adidas", Some(4), "1", "5"),
+            holding(&b, "Bayer AG", Some(2), "2.5", "30"),
+        ];
+        let all = positions(&holdings, &[a.clone(), b]);
+        let names: Vec<&str> = all.iter().map(|p| p.parts[0].name.as_str()).collect();
+        assert_eq!(names, ["adidas", "Bayer", "Zalando"]);
+        let bayer = &all[1];
+        assert_eq!(bayer.parts.len(), 2);
+        assert_eq!(bayer.quantity, dec("3.5"));
+        assert_eq!(bayer.value, Some(eur("35")));
+        assert_eq!(bayer.value_base, Some(eur("35")));
+        assert_eq!(bayer.gain, Some(eur("0")));
+        assert_eq!(bayer.gain_cost, dec("35"));
+
+        let one = positions(&holdings, &[a]);
+        assert_eq!(one.len(), 2);
+        assert_eq!(one[0].quantity, dec("1"));
+    }
+
+    #[test]
+    fn positions_that_cannot_be_added_up_stay_apart() {
+        let (a, b) = (depot(1, eur("0")), depot(2, usd("0")));
+        let holdings = [
+            holding(&a, "Apple", Some(1), "1", "5"),
+            holding(&b, "Apple", Some(1), "1", "5"),
+            // Twice in one depot: a symbol does not have to be unique.
+            holding(&a, "Bitcoin", Some(2), "1", "5"),
+            holding(&a, "Bitcoin", Some(2), "1", "5"),
+            // Nothing says these two are the same.
+            holding(&a, "Fonds", None, "1", "5"),
+            holding(&b, "Fonds", None, "1", "5"),
+        ];
+        let all = positions(&holdings, &[a, b]);
+        assert_eq!(all.len(), 6);
+        assert!(all.iter().all(|p| p.parts.len() == 1));
+    }
+
+    #[test]
+    fn a_part_without_a_price_counts_at_cost_and_not_in_the_gain() {
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let mut unpriced = holding(&b, "Apple", Some(1), "4", "50");
+        (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
+        let priced = holding(&a, "Apple", Some(1), "10", "80");
+        let all = positions(&[priced, unpriced.clone()], &[a, b.clone()]);
+        assert_eq!(all[0].quantity, dec("14"));
+        assert_eq!(all[0].value, Some(eur("150")));
+        assert_eq!(all[0].value_base, Some(eur("100")));
+        assert_eq!(all[0].gain, Some(eur("20")));
+        assert_eq!(all[0].gain_cost, dec("80"));
+
+        unpriced.cost_basis = None;
+        let alone = positions(&[unpriced], &[b]);
+        assert_eq!(alone[0].value, None);
+        assert_eq!(alone[0].gain, None);
+    }
+}

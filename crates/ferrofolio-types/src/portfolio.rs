@@ -230,6 +230,11 @@ pub struct UpdateReserve {
 pub struct Holding {
     pub id: Uuid,
     pub account_id: Uuid,
+    /// What the position holds: its ISIN, or `CRYPTO:<symbol>` or
+    /// `SYMBOL:<symbol>` without one. The same in every account that holds
+    /// it; none when neither is known.
+    #[serde(default)]
+    pub instrument: Option<String>,
     pub name: String,
     pub isin: Option<String>,
     pub symbol: Option<String>,
