@@ -51,7 +51,7 @@ pub struct Goal {
 /// links in order, and goals that meet on a source share it by weight. A goal
 /// that is full leaves its share to the others. In the end no goal is short
 /// of money that is left on some source only because of who was served where,
-/// and each goal is on the sources it prefers as far as the others allow.
+/// and full goals are on the sources they prefer as far as the others allow.
 pub fn distribute(sources: &[Source], goals: &[Goal]) -> Vec<Vec<Decimal>> {
     let mut plan = Plan::new(sources, goals);
     let priorities: BTreeSet<u8> = goals.iter().map(|g| g.priority).collect();
@@ -224,8 +224,11 @@ impl<'a> Plan<'a> {
             let source = waiting.remove(ready.unwrap_or(0));
             self.give(source, &level);
         }
-        while let Some(source) = self.make_room(&level) {
-            self.give(source, &level);
+        // Goals of a higher priority only move if that is not enough.
+        for movable in (1..=priority).rev() {
+            while let Some(source) = self.make_room(&level, movable) {
+                self.give(source, &level);
+            }
         }
         while self.move_up() || self.trade() {}
     }
@@ -281,14 +284,15 @@ impl<'a> Plan<'a> {
     }
 
     /// Lets goals that are on each other's preferred sources change places.
-    /// Every goal keeps its amount.
+    /// Every goal keeps its amount. A goal that is short stays: it needs all
+    /// it can get anyway, and trading would override the weights.
     fn trade(&mut self) -> bool {
         for start in 0..self.sources.len() {
             let mut reached: Vec<Option<Move>> = vec![None; self.sources.len()];
             let mut queue = VecDeque::from([start]);
             while let Some(from) = queue.pop_front() {
                 for (goal, links) in self.goals.iter().map(|g| &g.links).enumerate() {
-                    if self.given[goal][from] == 0 {
+                    if self.need[goal] > 0 || self.given[goal][from] == 0 {
                         continue;
                     }
                     for to in links.iter().map(|l| l.source).take_while(|&s| s != from) {
@@ -312,10 +316,10 @@ impl<'a> Plan<'a> {
     }
 
     /// Frees money on a source that a goal of `level` is short on, by moving
-    /// goals to other sources they are linked to, and returns that source.
-    /// Nobody loses anything. This follows the shortest chain of moves, like
+    /// goals from priority `movable` on to other sources they are linked to,
+    /// and returns that source. Nobody loses anything. This follows the shortest chain of moves, like
     /// an augmenting path of a maximum flow.
-    fn make_room(&mut self, level: &[usize]) -> Option<usize> {
+    fn make_room(&mut self, level: &[usize], movable: u8) -> Option<usize> {
         // For each source reached: which goal can leave it, and where to.
         let mut moves: Vec<Option<(usize, usize)>> = vec![None; self.sources.len()];
         let mut queue: VecDeque<usize> = (0..self.sources.len()).filter(|&s| self.free[s] > 0).collect();
@@ -339,7 +343,7 @@ impl<'a> Plan<'a> {
                 return Some(source);
             }
             for goal in 0..self.goals.len() {
-                if self.link(goal, source).is_none() {
+                if self.goals[goal].priority < movable || self.link(goal, source).is_none() {
                     continue;
                 }
                 for from in self.goals[goal].links.iter().map(|l| l.source) {
@@ -498,9 +502,38 @@ mod tests {
         let goals = [goal(1, dec!(1000), &[0, 1]), goal(1, dec!(1000), &[1, 0])];
         let parts = distribute(&[source(dec!(1000)), source(dec!(1000))], &goals);
         assert_eq!(parts, [[dec!(1000), dec!(0)], [dec!(1000), dec!(0)]]);
-        // When the money is short, the order does not change who gets how much.
-        let parts = distribute(&[source(dec!(1000)), source(dec!(200))], &goals);
-        assert_eq!(parts, [[dec!(600), dec!(0)], [dec!(200), dec!(400)]]);
+    }
+
+    #[test]
+    fn goals_that_stay_short_keep_their_weights_on_every_account() {
+        let goals = [
+            weigh(goal(1, dec!(5000), &[0, 1]), 0, 80),
+            weigh(goal(1, dec!(5000), &[1, 0]), 0, 20),
+        ];
+        let parts = distribute(&[custom(dec!(1000)), custom(dec!(1000))], &goals);
+        assert_eq!(parts, [[dec!(800), dec!(500)], [dec!(500), dec!(200)]]);
+    }
+
+    #[test]
+    fn the_goal_with_the_lowest_priority_makes_room() {
+        for (first, second) in [(1, 2), (2, 1)] {
+            let parts = distribute(
+                &[source(dec!(1000)), source(dec!(1000)), source(dec!(1000))],
+                &[
+                    goal(1, dec!(400), &[0, first]),
+                    goal(2, dec!(400), &[0, second]),
+                    goal(3, dec!(600), &[0]),
+                ],
+            );
+            assert_eq!(
+                parts,
+                [
+                    vec![dec!(400), dec!(0)],
+                    vec![dec!(0), dec!(400)],
+                    vec![dec!(600)]
+                ]
+            );
+        }
     }
 
     #[test]
@@ -717,7 +750,7 @@ mod tests {
                     free[link.source] -= amount;
                 }
             }
-            // Pairs of a source some goal's money is on and one it prefers.
+            // Pairs of a source a full goal's money is on and one it prefers.
             let mut wishes = Vec::new();
             for (goal, part) in goals.iter().zip(&parts) {
                 for (at, _) in part.iter().enumerate().filter(|(_, p)| !p.is_zero()) {
@@ -726,7 +759,9 @@ mod tests {
                             free[better.source].is_zero(),
                             "case {case}: a preferred account has money left"
                         );
-                        wishes.push((goal.links[at].source, better.source));
+                        if part.iter().sum::<Decimal>() == goal.target {
+                            wishes.push((goal.links[at].source, better.source));
+                        }
                     }
                 }
             }

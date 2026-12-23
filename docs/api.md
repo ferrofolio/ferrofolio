@@ -28,12 +28,14 @@ draws on (`account_ids`, in the target's currency, no credit cards). Nothing is
 booked: the `summary` works out from the current account values what each goal
 has (`saved`), what it lacks (`missing`) and which account holds it. Goals of
 priority 1 are filled up to their target first, across all accounts, then
-those of priority 2, and so on. A goal uses its first account first. Goals of
-the same priority share an account by target, or by the weights set with
-`goal-weighting` (`mode: custom`); a goal that has reached its target leaves
-its share to the others. When money would be left on one account while a goal
-that cannot use it is short, goals that can use it move there. Cash that no
-goal uses is `unallocated_cash`; an overdrawn account counts as zero.
+those of priority 2, and so on. A goal uses its first account first. When the
+money on an account is not enough for all goals of the same priority, they
+share it by target, or by the weights set with `goal-weighting`
+(`mode: custom`); a goal that has reached its target leaves its share to the
+others.
+When money would be left on one account while a goal that cannot use it is
+short, goals that can use it move there. Cash that no goal uses is
+`unallocated_cash`; an overdrawn account counts as zero.
 
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,
