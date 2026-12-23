@@ -979,7 +979,16 @@ async fn an_update_shows_the_history_while_the_bank_refuses_to_answer() {
     s.ok(Method::DELETE, &format!("{balances}/{oldest}"), t, None)
         .await;
     enable_banking::backfill_history(&s.db).await.unwrap();
+    m.lock().unwrap().rate_limited = false;
+    s.ok(Method::POST, &sync, t, None).await;
     assert_eq!(s.history(&c, &giro).await.len(), 90, "deleted by the user");
+
+    sqlx::query("DELETE FROM balances WHERE source = 'calculated'")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    enable_banking::backfill_history(&s.db).await.unwrap();
+    assert_eq!(s.history(&c, &giro).await.len(), 1, "all deleted by the user");
 }
 
 #[tokio::test]

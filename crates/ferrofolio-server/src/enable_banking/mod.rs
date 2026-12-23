@@ -1556,9 +1556,7 @@ pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
          JOIN balances b ON b.account_id = ba.account_id
          WHERE ba.history_done = 0 AND ba.synced_until IS NOT NULL AND bc.last_sync_at IS NOT NULL
            AND b.as_of = (SELECT MAX(as_of) FROM balances
-                          WHERE account_id = ba.account_id AND source = 'enable_banking')
-           AND NOT EXISTS (SELECT 1 FROM balances
-                           WHERE account_id = ba.account_id AND source = 'calculated')",
+                          WHERE account_id = ba.account_id AND source = 'enable_banking')",
     )
     .fetch_all(&mut *tx)
     .await?;
@@ -1579,6 +1577,10 @@ pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
         let stored = stored_changes(&mut tx, &account_id).await?;
         let earlier = earlier_balances(day, amount, &stored, recent);
         record_history(&mut tx, &account_id, &earlier).await?;
+        sqlx::query("UPDATE bank_accounts SET history_done = 1 WHERE account_id = ?")
+            .bind(&account_id)
+            .execute(&mut *tx)
+            .await?;
     }
     tx.commit().await?;
     Ok(())
