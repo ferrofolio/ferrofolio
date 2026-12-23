@@ -50,16 +50,6 @@ fn unexpected(e: &serde_json::Error) -> String {
     format!("unexpected answer (line {}, column {})", e.line(), e.column())
 }
 
-/// JSON in a shape unknown here may hold account data, and pages are not
-/// made to be read as text.
-fn without_message(status: StatusCode, body: &str) -> String {
-    let body = body.trim();
-    if body.is_empty() || body.starts_with(['{', '[', '"', '<']) {
-        return status.canonical_reason().unwrap_or("no reason given").to_owned();
-    }
-    body.chars().take(300).collect()
-}
-
 /// One path segment, percent-encoded.
 fn segment(s: &str) -> String {
     s.bytes()
@@ -68,6 +58,16 @@ fn segment(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// JSON in a shape unknown here may hold account data, and pages are not
+/// made to be read as text.
+fn without_message(status: StatusCode, body: &str) -> String {
+    let body = body.trim();
+    if body.is_empty() || body.starts_with(['{', '[', '"', '<']) {
+        return status.canonical_reason().unwrap_or("unknown error").to_owned();
+    }
+    body.chars().take(300).collect()
 }
 
 /// The connection to the Enable Banking API, shared by all users; each
@@ -526,24 +526,6 @@ mod tests {
     }
 
     #[test]
-    fn only_plain_text_stands_in_for_a_missing_message() {
-        let status = StatusCode::BAD_GATEWAY;
-        for body in [
-            "",
-            r#"{"iban":"DE89370400440532013000"}"#,
-            r#"[{"iban":"DE89370400440532013000"#,
-            r#""DE89370400440532013000""#,
-            "\n<html><title>502</title></html>",
-        ] {
-            assert_eq!(without_message(status, body), "Bad Gateway", "{body}");
-        }
-        assert_eq!(
-            without_message(status, " upstream connect error\n"),
-            "upstream connect error"
-        );
-    }
-
-    #[test]
     fn signs_a_jwt_with_the_app_id_as_kid() {
         let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
         let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
@@ -571,6 +553,24 @@ mod tests {
         verifying
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
+    }
+
+    #[test]
+    fn only_plain_text_stands_in_for_a_missing_message() {
+        let status = StatusCode::BAD_GATEWAY;
+        for body in [
+            "",
+            r#"{"iban":"DE89370400440532013000"}"#,
+            r#"[{"iban":"DE89370400440532013000"#,
+            r#""DE89370400440532013000""#,
+            "\n<html><title>502</title></html>",
+        ] {
+            assert_eq!(without_message(status, body), "Bad Gateway", "{body}");
+        }
+        assert_eq!(
+            without_message(status, " upstream connect error\n"),
+            "upstream connect error"
+        );
     }
 
     #[test]

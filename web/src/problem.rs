@@ -215,7 +215,7 @@ impl Sent {
     fn foreign(&self, answer: &Answer) -> Error {
         let backend = self.backend();
         let status = answer.status;
-        let title = (!answer.is_json()).then(|| page_title(&answer.body)).flatten();
+        let title = page_title(&answer.body).filter(|_| answer.is_page() && !answer.is_json());
         // Exactly: proxies put the host name in the titles of error pages.
         let own_ui = title.as_deref() == Some("ferrofolio");
         let message = match status {
@@ -521,8 +521,9 @@ fn split_bank_words(message: &str) -> (String, Option<String>) {
         .next()
         .unwrap_or_default();
     let copy = &message[..start + ANSWERED.len() + status.len()];
-    let words = answer[status.len()..].trim_start_matches(": ");
-    if words.starts_with("unexpected answer (line ") {
+    let words = answer[status.len()..].trim_start_matches(": ").trim_start();
+    // The backend's own words: it writes them about successful answers only.
+    if status.starts_with('2') && words.starts_with("unexpected answer (line ") {
         return (excerpt(message), None);
     }
     let (copy, words) = match words.split_once(": ") {
@@ -775,7 +776,12 @@ mod tests {
         );
         assert_eq!(p.details.unwrap(), "Enable Banking answered 400 (ASPSP_ERROR)");
 
-        for words in ["DE89370400440532013000: locked", "GEHEIM: locked", "Vera Geheim"] {
+        for words in [
+            "DE89370400440532013000: locked",
+            "GEHEIM: locked",
+            "Vera Geheim",
+            "unexpected answer (line 1 of Vera Geheim)",
+        ] {
             let p = backend_message(&format!("Enable Banking answered 400: {words}"));
             assert!(p.message.contains(words), "{}", p.message);
             assert_eq!(p.details.unwrap(), "Enable Banking answered 400");
@@ -793,9 +799,14 @@ mod tests {
 
     #[test]
     fn errors_stored_by_older_backends_are_not_copied_either() {
-        let p = backend_message(r#"Enable Banking answered 500: {"iban":"DE89370400440532013000"}"#);
-        assert_eq!(p.message, "Enable Banking hat mit einem Fehler geantwortet.");
-        assert_eq!(p.details.unwrap(), "Enable Banking answered 500");
+        for body in [
+            r#"{"iban":"DE89370400440532013000"}"#,
+            "\n<html><title>502</title></html>",
+        ] {
+            let p = backend_message(&format!("Enable Banking answered 500: {body}"));
+            assert_eq!(p.message, "Enable Banking hat mit einem Fehler geantwortet.");
+            assert_eq!(p.details.unwrap(), "Enable Banking answered 500");
+        }
 
         let p = backend_message(
             "Enable Banking answered 200: unexpected answer: invalid type: floating point `1234.56`",
@@ -845,10 +856,12 @@ mod tests {
     }
 
     #[test]
-    fn a_title_inside_json_is_not_the_title_of_a_page() {
+    fn only_pages_have_a_title() {
         for (content_type, body) in [
             ("application/json", r#"{"message":"<title>geheim</title>"}"#),
             ("text/html", r#" ["<title>geheim</title>"]"#),
+            ("application/json", ")]}',\n{\"a\":\"<title>geheim</title>\"}"),
+            ("text/csv", "a;<title>geheim</title>"),
         ] {
             let e = system().failure(&Answer {
                 status: 502,
