@@ -311,7 +311,7 @@ fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
 
 fn stat(label: &'static str, value: String, class: &'static str) -> impl IntoView {
     view! {
-        <div class="grid gap-1 rounded-lg border p-3">
+        <div class="grid content-start gap-1 rounded-lg border p-3">
             <div class="text-muted-foreground text-xs">{label}</div>
             <div class=format!("font-semibold tabular-nums {class}")>{value}</div>
         </div>
