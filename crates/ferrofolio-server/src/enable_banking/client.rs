@@ -112,12 +112,35 @@ pub enum EbError {
     /// The consent is no longer valid; the user has to authorize again.
     #[error("the bank connection has expired or was revoked")]
     Expired,
-    #[error("Enable Banking answered {status}: {message}")]
-    Api { status: u16, message: String },
+    #[error("Enable Banking answered {status}{}: {message}", .code.as_ref().map(|c| format!(" ({c})")).unwrap_or_default())]
+    Api {
+        status: u16,
+        /// Enable Banking's error code, if it sent one.
+        code: Option<String>,
+        message: String,
+    },
     #[error("cannot reach Enable Banking: {0}")]
     Network(String),
     #[error("the bank sent more than {MAX_PAGES} pages of bookings; nothing was saved")]
     TooManyPages,
+}
+
+fn refused(status: u16, code: &str, message: String) -> EbError {
+    let (code, message) = match code {
+        "" => (None, message),
+        code if is_error_code(code) => (Some(code.to_owned()), message),
+        text => (None, format!("{text}: {message}")),
+    };
+    EbError::Api {
+        status,
+        code,
+        message,
+    }
+}
+
+/// Whether this is a code like `ASPSP_ERROR` and not a text or an IBAN.
+fn is_error_code(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
 }
 
 /// Who is at the keyboard, for reads the user started themselves: banks
@@ -209,6 +232,7 @@ impl Client {
             let text = if text.trim().is_empty() { "null" } else { &text };
             return serde_json::from_str(text).map_err(|e| EbError::Api {
                 status: status.as_u16(),
+                code: None,
                 message: unexpected(&e),
             });
         }
@@ -231,14 +255,7 @@ impl Client {
         {
             return Err(EbError::Expired);
         }
-        Err(EbError::Api {
-            status: status.as_u16(),
-            message: if code.is_empty() {
-                message
-            } else {
-                format!("{code}: {message}")
-            },
-        })
+        Err(refused(status.as_u16(), code, message))
     }
 
     /// The application the id and key belong to.
@@ -523,6 +540,25 @@ mod tests {
     fn unexpected_answers_do_not_quote_the_value() {
         let e = serde_json::from_str::<Vec<String>>("[1234.56]").unwrap_err();
         assert_eq!(unexpected(&e), "unexpected answer (line 1, column 8)");
+    }
+
+    #[test]
+    fn only_a_code_from_enable_banking_is_set_apart() {
+        let text = |code: &str, message: &str| refused(400, code, message.to_owned()).to_string();
+        assert_eq!(
+            text("ASPSP_ERROR", "not today"),
+            "Enable Banking answered 400 (ASPSP_ERROR): not today"
+        );
+        assert_eq!(
+            text("", "VERA_GEHEIM: locked"),
+            "Enable Banking answered 400: VERA_GEHEIM: locked"
+        );
+        for code in ["Vera Geheim", "DE89370400440532013000"] {
+            assert_eq!(
+                text(code, "locked"),
+                format!("Enable Banking answered 400: {code}: locked")
+            );
+        }
     }
 
     #[test]

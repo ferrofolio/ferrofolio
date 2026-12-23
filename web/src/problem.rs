@@ -1,8 +1,8 @@
 //! What went wrong, in words for the user, plus the lines someone fixing it
 //! needs. Requests carry passwords, answers carry finances or session tokens
-//! and banks name people and accounts, so bodies of requests, JSON answers
-//! and the words of a bank never end up in `details`: people paste those
-//! lines into public bug reports.
+//! and banks name people and accounts, so `details` quote no body except for
+//! the title of a page and the cause the backend tells admins: people paste
+//! those lines into public bug reports.
 
 use ferrofolio_types::ApiError;
 use serde::de::DeserializeOwned;
@@ -91,12 +91,6 @@ impl Answer {
     /// JSON may hold balances or a session token, even if it is cut off.
     fn is_json(&self) -> bool {
         self.body.trim_start().starts_with(['{', '[', '"'])
-    }
-
-    /// Plain text only: pages can hold tokens in forms and scripts.
-    fn quotable(&self) -> bool {
-        let plain = self.content_type.is_empty() || self.content_type.starts_with("text/plain");
-        plain && !self.body.trim().is_empty() && !self.is_page() && !self.is_json()
     }
 }
 
@@ -270,8 +264,6 @@ impl Sent {
         let mut details = self.line(&outcome);
         if let Some(t) = &title {
             details.push_str(&format!("\nSeitentitel: {t}"));
-        } else if answer.quotable() {
-            details.push_str(&format!("\nAntwort: {}", excerpt(&answer.body)));
         }
         Error {
             status,
@@ -521,22 +513,20 @@ fn split_bank_words(message: &str) -> (String, Option<String>) {
         .next()
         .unwrap_or_default();
     let copy = &message[..start + ANSWERED.len() + status.len()];
-    let words = answer[status.len()..].trim_start_matches(": ").trim_start();
+    let rest = &answer[status.len()..];
+    // Only the backend puts a code right after the status. One further on may
+    // as well be a name.
+    let (code, words) = match rest.strip_prefix(" (").and_then(|r| r.split_once("): ")) {
+        Some((code, words)) => (format!(" ({code})"), words),
+        None => (String::new(), rest.trim_start_matches(": ")),
+    };
+    let words = words.trim_start();
     // The backend's own words: it writes them about successful answers only.
     if status.starts_with('2') && words.starts_with("unexpected answer (line ") {
         return (excerpt(message), None);
     }
-    let (copy, words) = match words.split_once(": ") {
-        Some((code, rest)) if is_bank_code(code) => (format!("{copy} ({code})"), rest),
-        _ => (copy.to_owned(), words),
-    };
     let readable = !words.is_empty() && !words.starts_with(['{', '[', '<']);
-    (copy, readable.then(|| excerpt(words)))
-}
-
-/// Like `ASPSP_ERROR`, not a name or an IBAN.
-fn is_bank_code(text: &str) -> bool {
-    text.contains('_') && text.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
+    (format!("{copy}{code}"), readable.then(|| excerpt(words)))
 }
 
 #[cfg(test)]
@@ -628,18 +618,32 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_text_answer_is_quoted_in_one_short_line() {
-        let e = system().foreign(&Answer {
-            status: 200,
-            content_type: "text/plain".into(),
-            body: format!("not\r\n  here\u{1b}[31m {}", "x".repeat(900)),
-            ..Answer::default()
-        });
+    fn a_page_title_becomes_one_short_line() {
+        let e = system().foreign(&html(
+            200,
+            &format!("<title>not\r\n  here\u{1b}[31m {}</title>", "x".repeat(900)),
+        ));
         let details = e.details.unwrap();
         let line = details.lines().nth(1).unwrap();
-        assert!(line.starts_with("Antwort: not here [31m xxx"), "{line}");
+        assert!(line.starts_with("Seitentitel: not here [31m xxx"), "{line}");
         assert!(line.chars().count() < 320);
         assert_eq!(details.lines().count(), 2);
+    }
+
+    #[test]
+    fn other_text_is_not_quoted() {
+        for body in ["1234.56", "1234.", "Vera Geheim"] {
+            for content_type in ["", "text/plain", "application/json"] {
+                let e = system().failure(&Answer {
+                    status: 500,
+                    content_type: content_type.into(),
+                    body: body.into(),
+                    ..Answer::default()
+                });
+                assert!(!e.message.contains(body), "{}", e.message);
+                assert_eq!(e.details.unwrap().lines().count(), 1, "{content_type}: {body}");
+            }
+        }
     }
 
     #[test]
@@ -766,7 +770,7 @@ mod tests {
     #[test]
     fn the_words_of_a_bank_are_shown_but_not_copied() {
         let p = backend_message(
-            "Enable Banking answered 400: ASPSP_ERROR: account DE89370400440532013000 of Vera Geheim is locked",
+            "Enable Banking answered 400 (ASPSP_ERROR): account DE89370400440532013000 of Vera Geheim is locked",
         );
         assert!(
             p.message
@@ -778,7 +782,8 @@ mod tests {
 
         for words in [
             "DE89370400440532013000: locked",
-            "GEHEIM: locked",
+            "VERA_GEHEIM: locked",
+            "(VERA_GEHEIM): locked",
             "Vera Geheim",
             "unexpected answer (line 1 of Vera Geheim)",
         ] {
@@ -788,7 +793,7 @@ mod tests {
         }
 
         let p = backend_message(
-            "the bank consent could not be ended, try again later: Enable Banking answered 500: A_B: Vera Geheim",
+            "the bank consent could not be ended, try again later: Enable Banking answered 500 (A_B): Vera Geheim",
         );
         assert!(p.message.contains("„Vera Geheim“"), "{}", p.message);
         assert_eq!(
