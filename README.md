@@ -196,11 +196,10 @@ Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
   released or not, and `sha-<commit>` for every commit on main.
 
 Backend and web are released together under one version, and the floating tags
-move only when both images are published. Run both on the same tag: the example
-Compose file takes it from `FERROFOLIO_VERSION`, and "Über ferrofolio" in the
-settings warns when the two do not match. An `edge` build may contain database
-migrations that the latest release does not know, so going back from `edge` to
-`latest` can fail until the next release; keep a backup.
+move only when both images are published. Run both on the same tag; "Über
+ferrofolio" in the settings warns when the two do not match. An `edge` build may
+contain database migrations that the latest release does not know, so going back
+from `edge` to `latest` can fail until the next release; keep a backup.
 
 Pull requests are not published as images; they can be tried out in the
 Cloudflare demo preview.
