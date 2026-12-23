@@ -157,6 +157,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    concurrency:
+      group: docker-release-tags
+      queue: max
     steps:
       # Rebuilding an older release must not move :latest, :<major> or
       # :<major>.<minor> back to it.
@@ -200,6 +203,8 @@ jobs:
 
   # Builds for consecutive commits on main run in parallel and can finish in
   # any order, so :edge moves only while the commit is still main's head.
+  # queue: max keeps every waiting run; by default a run for an older commit
+  # could replace the one for the newest.
   edge:
     name: Move edge tag
     needs: image
@@ -209,6 +214,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    concurrency:
+      group: docker-edge
+      queue: max
     steps:
       - id: head
         name: Still the head of main?
