@@ -1543,36 +1543,42 @@ async fn read(
     Ok(report)
 }
 
-/// Works out the balances before the first sync of accounts connected by a
-/// version that did not, from what is stored. The next read of the bank can
-/// be half a day away: after a rate limit a connection pauses. That read
-/// replaces them.
+/// Works out earlier balances of accounts connected by a version that did
+/// not, from what is stored. The next read of the bank can be half a day
+/// away: after a rate limit a connection pauses.
 pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
     let mut tx = db.begin().await?;
-    // The first balance the bank reported: its bookings were read with it.
-    let accounts: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
-        "SELECT ba.account_id, ba.not_before, b.as_of, b.amount
-         FROM bank_accounts ba JOIN balances b ON b.account_id = ba.account_id
-         WHERE ba.history_done = 0 AND ba.synced_until IS NOT NULL
-           AND b.as_of = (SELECT MIN(as_of) FROM balances
+    // With the newest balance the bank reported.
+    let accounts: Vec<(String, Option<String>, i64, String, String, String)> = sqlx::query_as(
+        "SELECT ba.account_id, ba.not_before, bc.last_sync_at, b.id, b.as_of, b.amount
+         FROM bank_accounts ba
+         JOIN bank_connections bc ON bc.id = ba.connection_id
+         JOIN balances b ON b.account_id = ba.account_id
+         WHERE ba.history_done = 0 AND ba.synced_until IS NOT NULL AND bc.last_sync_at IS NOT NULL
+           AND b.as_of = (SELECT MAX(as_of) FROM balances
                           WHERE account_id = ba.account_id AND source = 'enable_banking')
            AND NOT EXISTS (SELECT 1 FROM balances
                            WHERE account_id = ba.account_id AND source = 'calculated')",
     )
     .fetch_all(&mut *tx)
     .await?;
-    for (account_id, not_before, day, amount) in accounts {
+    let today = Utc::now().date_naive();
+    let recent = today - Days::new(RECENT_DAYS);
+    for (account_id, not_before, last_sync_at, balance_id, day, amount) in accounts {
+        // Each read replaces the id. A balance newer than the last complete
+        // read can contain bookings that are not stored.
+        let written_at = parse_uuid(&balance_id)?
+            .get_timestamp()
+            .map_or(0, |t| t.to_unix().0);
+        if i64::try_from(written_at).is_ok_and(|w| w > last_sync_at) {
+            continue;
+        }
         let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(anyhow::Error::from)?;
         let amount = Decimal::from_str(&amount).map_err(anyhow::Error::from)?;
-        let recent = day - Days::new(RECENT_DAYS);
-        let recent = parse_day(not_before.as_deref()).map_or(recent, |n| recent.max(n.min(day)));
+        let recent = parse_day(not_before.as_deref()).map_or(recent, |n| recent.max(n.min(today)));
         let stored = stored_changes(&mut tx, &account_id).await?;
-        record_history(
-            &mut tx,
-            &account_id,
-            &earlier_balances(day, amount, &stored, recent),
-        )
-        .await?;
+        let earlier = earlier_balances(day, amount, &stored, recent);
+        record_history(&mut tx, &account_id, &earlier).await?;
     }
     tx.commit().await?;
     Ok(())

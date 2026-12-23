@@ -30,6 +30,8 @@ struct Mock {
     /// Refuses to read everything.
     no_longest: bool,
     rate_limited: bool,
+    /// The rate limit is reached between the balance and the bookings.
+    bookings_limited: bool,
     /// Holds a login start back: notifies the first, then waits for the
     /// second, so a test can change things meanwhile.
     hold_auth: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
@@ -155,6 +157,13 @@ async fn transactions(
         let mut m = m.lock().unwrap();
         if first_page {
             m.reads.push((uid.clone(), q.get("date_from").cloned()));
+        }
+        if m.bookings_limited {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                Json(json!({"error": "ASPSP_RATE_LIMIT_EXCEEDED", "message": "limit"})),
+            )
+                .into_response();
         }
         if longest && m.no_longest {
             return (
@@ -990,6 +999,75 @@ async fn no_history_is_made_up_before_the_bookings_were_read() {
     enable_banking::backfill_history(&s.db).await.unwrap();
 
     assert_eq!(s.history(&c, "").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_update_counts_bookings_that_came_after_the_first_balance() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let connection = s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    let giro = s.path_to(&c, "Girokonto").await;
+    // The first sync ran before the salary of that day arrived.
+    sqlx::query(
+        "INSERT INTO balances (id, account_id, as_of, amount, source) VALUES (?, ?, ?, '-580.15', 'enable_banking')",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .bind(giro.trim_start_matches("/accounts/"))
+    .bind(days_ago(10))
+    .execute(&s.db)
+    .await
+    .unwrap();
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 91);
+    for (day, value) in [(90, "-650.15"), (11, "-580.15"), (10, "-580.15"), (9, "2419.85")] {
+        assert_eq!(value_on(&history, days_ago(day)), Some(value), "{day} days ago");
+    }
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, Some(&c.token), None).await;
+    assert_eq!(s.history(&c, &giro).await, history);
+}
+
+#[tokio::test]
+async fn an_update_adds_no_day_the_next_sync_would_not() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    sqlx::query("UPDATE balances SET as_of = ?")
+        .bind(days_ago(4))
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    let giro = s.path_to(&c, "Girokonto").await;
+    assert_eq!(s.history(&c, &giro).await[0].0, days_ago(90));
+}
+
+#[tokio::test]
+async fn an_update_ignores_a_balance_without_its_bookings() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let connection = s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    // Sync times are stored in seconds.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    m.lock().unwrap().bookings_limited = true;
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    assert_eq!(s.call(Method::POST, &sync, Some(&c.token), None).await.0, 502);
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    let giro = s.path_to(&c, "Girokonto").await;
+    assert_eq!(s.history(&c, &giro).await.len(), 1);
 }
 
 #[tokio::test]
