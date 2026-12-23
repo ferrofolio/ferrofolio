@@ -127,8 +127,6 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                 <Kpis summary=d.summary.clone() plans=d.plans.clone() />
                 <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
-                    // Both columns stretch to the taller one; the last card in
-                    // each takes the leftover height so no gap remains.
                     <div class="flex flex-col gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
                         <ReservesGlance summary=d.summary.clone() />
@@ -321,7 +319,7 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
         n => format!("Alle {n} Positionen"),
     };
     view! {
-        <Card class="flex-1">
+        <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
@@ -333,7 +331,7 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
                     </Button>
                 </div>
             </CardHeader>
-            <CardContent class="flex flex-1 flex-col justify-around gap-1">
+            <CardContent class="grid gap-1">
                 <Show when=move || count == 0>
                     <p class="text-muted-foreground text-sm">"Noch keine Positionen."</p>
                 </Show>
@@ -376,7 +374,7 @@ fn ReservesGlance(summary: Summary) -> impl IntoView {
     let nav = Nav::get();
     let empty = summary.reserves.is_empty();
     view! {
-        <Card class="flex-1">
+        <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
@@ -388,7 +386,7 @@ fn ReservesGlance(summary: Summary) -> impl IntoView {
                     </Button>
                 </div>
             </CardHeader>
-            <CardContent class="flex flex-1 flex-col justify-around gap-3">
+            <CardContent class="grid gap-3">
                 <Show when=move || empty>
                     <p class="text-muted-foreground text-sm">"Noch keine Rücklagen."</p>
                 </Show>

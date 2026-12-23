@@ -649,10 +649,10 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         </div>
         <EntityPerformance pid holding=hid />
         <div class="grid gap-6 lg:grid-cols-5">
-            <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
+            <div class="flex flex-col gap-6 lg:col-span-3">
                 <Transactions pid hid=h.id ledger=ledger.transactions currency can_edit reload />
             </div>
-            <div class="flex flex-col gap-6 [&>*:first-child]:flex-1 lg:col-span-2">
+            <div class="flex flex-col gap-6 lg:col-span-2">
                 <Card>
                     <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>
@@ -1147,7 +1147,7 @@ fn AccountView(
         }
         {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
         <div class="grid gap-6 lg:grid-cols-5">
-            <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
+            <div class="flex flex-col gap-6 lg:col-span-3">
                 {brokerage.then(|| {
                     let empty = holdings.is_empty();
                     view! {
@@ -1211,7 +1211,7 @@ fn AccountView(
                     <Bookings pid aid currency=a.currency bookings shown=bookings_shown previous=suggest can_edit reload />
                 })}
             </div>
-            <div class="flex flex-col gap-6 [&>*]:flex-1 lg:col-span-2">
+            <div class="flex flex-col gap-6 lg:col-span-2">
                 <Card>
                     <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>
