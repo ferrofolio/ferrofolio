@@ -46,7 +46,7 @@ use uuid::Uuid;
 use self::client::{Banking, Client, EbError, EbTransaction, Psu};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, new_token};
-use crate::error::{ApiResult, AppError, JsonBody};
+use crate::error::{ApiResult, AppError, JsonBody, Quoted};
 use crate::portfolios::{authorize, base_currency};
 use crate::util::{from_db, now, parse_uuid, to_db};
 
@@ -119,10 +119,19 @@ async fn connection_client(state: &AppState, connection_id: &str) -> ApiResult<C
     })
 }
 
+impl From<&EbError> for Quoted {
+    fn from(e: &EbError) -> Self {
+        Self {
+            message: e.to_string(),
+            log: e.for_log(),
+        }
+    }
+}
+
 fn upstream(e: EbError) -> AppError {
     match e {
-        EbError::Api { status, .. } if (400..500).contains(&status) => AppError::invalid(e.to_string()),
-        other => AppError::Upstream(other.to_string()),
+        EbError::Api { status, .. } if (400..500).contains(&status) => AppError::Refused((&e).into()),
+        other => AppError::Upstream((&other).into()),
     }
 }
 
@@ -683,13 +692,13 @@ pub async fn callback(
             let psu = psu(&headers);
             tokio::spawn(async move {
                 if let Err(e) = sync_connection(&state, &connection_id, Some(&psu)).await {
-                    tracing::warn!(connection = %connection_id, error = %e, "first bank sync failed");
+                    tracing::warn!(connection = %connection_id, error = %e.for_log(), "first bank sync failed");
                 }
             });
             Ok(redirect(&back))
         }
         Err(e) => {
-            tracing::warn!(error = %e, "connecting a bank failed");
+            tracing::warn!(error = %e.for_log(), "connecting a bank failed");
             sqlx::query("DELETE FROM bank_connections WHERE id = ?")
                 .bind(&connection_id)
                 .execute(&state.db)
@@ -717,14 +726,14 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
         Ok(superseded) => {
             for (id, session_id) in superseded {
                 if let Err(e) = eb.delete_session(&session_id).await {
-                    tracing::warn!(connection = %id, error = %e, "ending a renewed bank session failed");
+                    tracing::warn!(connection = %id, error = %e.for_log(), "ending a renewed bank session failed");
                 }
             }
             Ok(())
         }
         Err(e) => {
             if let Err(end) = eb.delete_session(&session.session_id).await {
-                tracing::warn!(error = %end, "ending an unlinked bank session failed");
+                tracing::warn!(error = %end.for_log(), "ending an unlinked bank session failed");
             }
             Err(e)
         }
@@ -981,13 +990,14 @@ async fn end_session(state: &AppState, connection_id: &str, session_id: &str) ->
     };
     match eb.delete_session(session_id).await {
         Ok(()) | Err(EbError::Expired) => Ok(()),
-        Err(EbError::Api { status, message }) if (400..500).contains(&status) && status != 429 => {
-            tracing::info!(error = %message, "Enable Banking refused to end the bank session");
+        Err(e @ EbError::Api { status, .. }) if (400..500).contains(&status) && status != 429 => {
+            tracing::info!(error = %e.for_log(), "Enable Banking refused to end the bank session");
             Ok(())
         }
-        Err(e) => Err(AppError::Upstream(format!(
-            "the bank consent could not be ended, try again later: {e}"
-        ))),
+        Err(e) => Err(AppError::Upstream(Quoted {
+            message: format!("the bank consent could not be ended, try again later: {e}"),
+            log: e.for_log(),
+        })),
     }
 }
 
@@ -1319,7 +1329,7 @@ pub async fn sync_connection(
             }
             Err(match e {
                 EbError::Expired => AppError::Conflict(message),
-                other => AppError::Upstream(other.to_string()),
+                other => AppError::Upstream((&other).into()),
             })
         }
         Err(SyncError::App(e)) => Err(e),
@@ -1449,7 +1459,7 @@ async fn read(
                 Ok(all) => Some(all),
                 Err(e @ (EbError::RateLimited | EbError::Expired)) => return Err(e.into()),
                 Err(e) => {
-                    tracing::warn!(error = %e, "reading a bank's whole history failed, reading recent bookings");
+                    tracing::warn!(error = %e.for_log(), "reading a bank's whole history failed, reading recent bookings");
                     None
                 }
             }
@@ -1558,7 +1568,7 @@ pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {
     for (id,) in ids {
         match sync_connection(state, &id, None).await {
             Ok(_) => ok += 1,
-            Err(e) => tracing::warn!(connection = %id, error = %e, "bank sync failed"),
+            Err(e) => tracing::warn!(connection = %id, error = %e.for_log(), "bank sync failed"),
         }
     }
     Ok(ok)

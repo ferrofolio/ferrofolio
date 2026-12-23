@@ -34,14 +34,39 @@ pub enum AppError {
     Conflict(String),
     #[error("{0}")]
     Invalid(String),
-    /// A service the server depends on (e.g. a bank) failed.
+    /// A service the server depends on (e.g. a bank) refused the request.
     #[error("{0}")]
-    Upstream(String),
+    Refused(Quoted),
+    /// A service the server depends on failed.
+    #[error("{0}")]
+    Upstream(Quoted),
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
 
+/// Quotes another service, whose words may name accounts and people: the
+/// caller gets the message, the log only what `log` says.
+#[derive(Debug)]
+pub struct Quoted {
+    pub message: String,
+    pub log: String,
+}
+
+impl std::fmt::Display for Quoted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
 impl AppError {
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::Refused(q) | Self::Upstream(q) => q.log.clone(),
+            Self::Internal(e) => format!("{e:#}"),
+            other => other.to_string(),
+        }
+    }
+
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::Invalid(message.into())
     }
@@ -58,7 +83,7 @@ impl AppError {
             Self::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden"),
             Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
-            Self::Invalid(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+            Self::Invalid(_) | Self::Refused(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
             Self::Upstream(_) => (StatusCode::BAD_GATEWAY, "upstream"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }

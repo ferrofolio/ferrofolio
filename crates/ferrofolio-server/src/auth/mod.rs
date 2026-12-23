@@ -359,7 +359,7 @@ pub async fn admission(
                 "on a new server the first account must be one of FERROFOLIO_ADMIN_USERS",
             ));
         }
-        tracing::info!(username, "first account on this server; it becomes admin");
+        tracing::info!("first account on this server; it becomes admin");
         return Ok(Admission {
             admin: true,
             invitation: None,
@@ -485,7 +485,7 @@ pub async fn signup(
     admission.consume(&mut tx, user_id).await?;
     tx.commit().await?;
 
-    tracing::info!(%user_id, username, admin = admission.admin, "account created");
+    tracing::info!(%user_id, admin = admission.admin, "account created");
     start_session(&state, user_id, &headers, StatusCode::CREATED).await
 }
 

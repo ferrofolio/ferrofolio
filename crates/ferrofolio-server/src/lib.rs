@@ -14,6 +14,7 @@ pub mod export;
 pub mod history;
 pub mod import;
 pub mod investments;
+pub mod logging;
 pub mod market;
 pub mod performance;
 pub mod portfolios;

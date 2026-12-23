@@ -135,7 +135,7 @@ fn challenge(id: Option<Uuid>, options: impl serde::Serialize) -> ApiResult<Json
 }
 
 fn verification_failed(e: impl std::fmt::Display) -> AppError {
-    tracing::debug!(error = %e, "passkey verification failed");
+    tracing::info!(error = %e, "passkey verification failed");
     AppError::forbidden("passkey verification failed")
 }
 
@@ -147,6 +147,17 @@ fn credential_key(passkey: &Passkey) -> String {
     URL_SAFE_NO_PAD.encode::<&[u8]>(passkey.cred_id().as_ref())
 }
 
+/// serde quotes the offending value, which may be the credential.
+fn stored_passkey(json: &str) -> anyhow::Result<Passkey> {
+    serde_json::from_str(json).map_err(|e| {
+        anyhow::anyhow!(
+            "stored passkey is invalid (line {}, column {})",
+            e.line(),
+            e.column()
+        )
+    })
+}
+
 /// A user's passkeys as `(credential id, passkey, stored JSON)`.
 async fn user_passkeys(db: &sqlx::SqlitePool, user_id: Uuid) -> ApiResult<Vec<(String, Passkey, String)>> {
     let rows: Vec<(String, String)> =
@@ -155,11 +166,7 @@ async fn user_passkeys(db: &sqlx::SqlitePool, user_id: Uuid) -> ApiResult<Vec<(S
             .fetch_all(db)
             .await?;
     rows.into_iter()
-        .map(|(id, json)| {
-            let pk =
-                serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("stored passkey is invalid: {e}"))?;
-            Ok((id, pk, json))
-        })
+        .map(|(id, json)| Ok((id, stored_passkey(&json)?, json)))
         .collect()
 }
 
@@ -276,7 +283,7 @@ pub async fn signup_finish(
     admission.consume(&mut tx, user_id).await?;
     tx.commit().await?;
 
-    tracing::info!(%user_id, username, admin = admission.admin, "account created with a passkey");
+    tracing::info!(%user_id, admin = admission.admin, "account created with a passkey");
     start_session(&state, user_id, &headers, StatusCode::CREATED).await
 }
 
@@ -466,8 +473,7 @@ pub async fn login_finish(
             .fetch_optional(&state.db)
             .await?;
             let (cred_id, json, user_id) = row.ok_or_else(|| verification_failed("unknown passkey"))?;
-            let passkey: Passkey =
-                serde_json::from_str(&json).map_err(|e| anyhow::anyhow!("stored passkey is invalid: {e}"))?;
+            let passkey = stored_passkey(&json)?;
             let result = webauthn
                 .finish_discoverable_authentication_v2(&credential, auth, &passkey)
                 .map_err(verification_failed)?;

@@ -45,11 +45,6 @@ fn network(e: reqwest::Error) -> EbError {
     EbError::Network(format!("{:#}", anyhow::Error::new(e.without_url())))
 }
 
-/// serde quotes the offending value, which may be an amount or a name.
-fn unexpected(e: &serde_json::Error) -> String {
-    format!("unexpected answer (line {}, column {})", e.line(), e.column())
-}
-
 /// One path segment, percent-encoded.
 fn segment(s: &str) -> String {
     s.bytes()
@@ -103,11 +98,38 @@ pub enum EbError {
     #[error("the bank connection has expired or was revoked")]
     Expired,
     #[error("Enable Banking answered {status}: {message}")]
-    Api { status: u16, message: String },
+    Api {
+        status: u16,
+        /// Enable Banking's error code, if it sent one.
+        code: Option<String>,
+        message: String,
+    },
+    /// Only the place: serde quotes the value there, which may be an amount
+    /// or a name.
+    #[error("Enable Banking answered {status}: unexpected answer (line {line}, column {column})")]
+    Unexpected { status: u16, line: usize, column: usize },
     #[error("cannot reach Enable Banking: {0}")]
     Network(String),
     #[error("the bank sent more than {MAX_PAGES} pages of bookings; nothing was saved")]
     TooManyPages,
+}
+
+impl EbError {
+    /// Without the message, in which banks name accounts and people.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::Api { status, code, .. } => {
+                let code = code.as_deref().filter(|c| is_error_code(c));
+                format!("Enable Banking answered {status} ({})", code.unwrap_or("no code"))
+            }
+            other => other.to_string(),
+        }
+    }
+}
+
+/// Whether this is a code like `ASPSP_ERROR` and not a text or an IBAN.
+fn is_error_code(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
 }
 
 /// Who is at the keyboard, for reads the user started themselves: banks
@@ -197,9 +219,10 @@ impl Client {
         let text = res.text().await.map_err(network)?;
         if status.is_success() {
             let text = if text.trim().is_empty() { "null" } else { &text };
-            return serde_json::from_str(text).map_err(|e| EbError::Api {
+            return serde_json::from_str(text).map_err(|e| EbError::Unexpected {
                 status: status.as_u16(),
-                message: unexpected(&e),
+                line: e.line(),
+                column: e.column(),
             });
         }
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -223,6 +246,7 @@ impl Client {
         }
         Err(EbError::Api {
             status: status.as_u16(),
+            code: (!code.is_empty()).then(|| code.to_owned()),
             message: if code.is_empty() {
                 message
             } else {
@@ -510,9 +534,24 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_answers_do_not_quote_the_value() {
-        let e = serde_json::from_str::<Vec<String>>("[1234.56]").unwrap_err();
-        assert_eq!(unexpected(&e), "unexpected answer (line 1, column 8)");
+    fn the_log_gets_the_banks_code_but_not_its_message() {
+        let error = |code: Option<&str>| EbError::Api {
+            status: 400,
+            code: code.map(str::to_owned),
+            message: "ASPSP_ERROR: DE89370400440532013000 is locked".into(),
+        };
+        assert!(error(None).to_string().contains("DE89370400440532013000"));
+        for (code, logged) in [
+            (Some("ASPSP_ERROR"), "Enable Banking answered 400 (ASPSP_ERROR)"),
+            (
+                Some("DE89370400440532013000"),
+                "Enable Banking answered 400 (no code)",
+            ),
+            (Some("Vera Geheim"), "Enable Banking answered 400 (no code)"),
+            (None, "Enable Banking answered 400 (no code)"),
+        ] {
+            assert_eq!(error(code).for_log(), logged);
+        }
     }
 
     #[test]
