@@ -23,14 +23,14 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
     let session = crate::Session::get();
     let bank_sync = move || session.system.get().is_some_and(|(_, s)| s.bank_sync);
     let version = RwSignal::new(0u32);
-    let data = LocalResource::new(move || {
-        version.track();
-        load(pid)
-    });
-    let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
     // Outlives a reload and is shared by both tabs, so each shows at once
     // what was changed in the other.
-    let savings = Savings::new(pid, Vec::new(), Vec::new());
+    let savings = Savings::new(pid);
+    let data = LocalResource::new(move || {
+        version.track();
+        savings.latest(async move || load(pid).await)
+    });
+    let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
     let loaded = RwSignal::new(false);
     Effect::new(move |_| {
         if let Some(Ok(d)) = data.get() {

@@ -28,6 +28,7 @@ use crate::ui::{
 
 const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
 
+#[derive(Clone)]
 enum Write {
     Goal(Uuid, UpdateSavingsGoal),
     Delete(Uuid),
@@ -50,18 +51,83 @@ impl Write {
     }
 }
 
-/// What a change replaced, to go back to when it cannot be saved.
-#[derive(Default)]
-struct Undo {
-    /// A goal and its place in the list.
-    goal: Option<(usize, SavingsGoal)>,
-    weightings: Vec<(Uuid, GoalWeighting)>,
+#[derive(Clone, Default)]
+struct State {
+    accounts: Vec<Account>,
+    goals: Vec<SavingsGoal>,
 }
 
+impl State {
+    /// Does what the server does with a write.
+    fn apply(&mut self, write: &Write) {
+        match write {
+            Write::Goal(id, change) => {
+                let Some(goal) = self.goals.iter_mut().find(|g| g.id == *id) else {
+                    return;
+                };
+                let change = change.clone();
+                goal.name = change.name.unwrap_or_else(|| goal.name.clone());
+                goal.priority = change.priority.unwrap_or(goal.priority);
+                goal.target = change.target.unwrap_or(goal.target);
+                if let Some(account_ids) = change.account_ids {
+                    goal.account_ids = account_ids;
+                    let linked = goal.account_ids.clone();
+                    self.forget_weights(*id, &linked);
+                }
+            }
+            Write::Delete(id) => {
+                self.goals.retain(|g| g.id != *id);
+                self.forget_weights(*id, &[]);
+            }
+            Write::Weighting(id, weighting) => {
+                if let Some(account) = self.accounts.iter_mut().find(|a| a.id == *id) {
+                    account.goal_weighting = weighting.clone();
+                }
+            }
+        }
+    }
+
+    /// A goal's weight goes with its link to an account.
+    fn forget_weights(&mut self, goal: Uuid, linked: &[Uuid]) {
+        for account in self.accounts.iter_mut().filter(|a| !linked.contains(&a.id)) {
+            account.goal_weighting.weights.retain(|w| w.goal_id != goal);
+        }
+    }
+}
+
+/// What the server has, and the changes it does not have yet, oldest first.
 #[derive(Default)]
-struct Writes {
-    queue: VecDeque<(Write, Undo)>,
-    running: bool,
+struct Sync {
+    stored: State,
+    waiting: VecDeque<Write>,
+    sending: bool,
+    /// How many changes the server has answered.
+    answered: u32,
+}
+
+impl Sync {
+    fn shown(&self) -> State {
+        let mut state = self.stored.clone();
+        self.waiting.iter().for_each(|w| state.apply(w));
+        state
+    }
+
+    /// Takes in the answer to the oldest change.
+    fn settle(&mut self, accepted: bool) {
+        self.answered += 1;
+        if !accepted {
+            // Later changes build on this one, so they go too.
+            self.waiting.clear();
+        } else if let Some(write) = self.waiting.pop_front() {
+            self.stored.apply(&write);
+        }
+    }
+
+    fn add(&mut self, goal: SavingsGoal) {
+        self.answered += 1;
+        self.stored.goals.retain(|g| g.id != goal.id);
+        self.stored.goals.push(goal);
+    }
 }
 
 /// The accounts and goals of a portfolio. A change shows at once, since the
@@ -72,27 +138,51 @@ pub struct Savings {
     accounts: RwSignal<Vec<Account>>,
     goals: RwSignal<Vec<SavingsGoal>>,
     progress: Memo<Vec<SavingsGoalSummary>>,
-    writes: StoredValue<Rc<RefCell<Writes>>, LocalStorage>,
+    sync: StoredValue<Rc<RefCell<Sync>>, LocalStorage>,
     error: RwSignal<Option<String>>,
 }
 
 impl Savings {
-    pub fn new(pid: Uuid, accounts: Vec<Account>, goals: Vec<SavingsGoal>) -> Self {
-        let accounts = RwSignal::new(accounts);
-        let goals = RwSignal::new(goals);
+    pub fn new(pid: Uuid) -> Self {
+        let accounts = RwSignal::new(Vec::new());
+        let goals = RwSignal::new(Vec::new());
         Self {
             pid,
             accounts,
             goals,
             progress: Memo::new(move |_| accounts.with(|a| goals.with(|g| progress(a, g)))),
-            writes: StoredValue::new_local(Rc::default()),
+            sync: StoredValue::new_local(Rc::default()),
             error: RwSignal::new(None),
         }
     }
 
-    pub fn replace(&self, accounts: Vec<Account>, goals: Vec<SavingsGoal>) {
-        self.accounts.set(accounts);
-        self.goals.set(goals);
+    /// Runs `load` again if a change was saved in the meantime, since what it
+    /// read may be older than the change.
+    pub async fn latest<T>(self, load: impl AsyncFn() -> T) -> T {
+        let Some(sync) = self.sync.try_get_value() else {
+            return load().await;
+        };
+        loop {
+            let before = sync.borrow().answered;
+            let data = load().await;
+            if sync.borrow().answered == before {
+                return data;
+            }
+        }
+    }
+
+    /// Takes over what the server has. Changes on their way stay visible.
+    pub fn replace(self, accounts: Vec<Account>, goals: Vec<SavingsGoal>) {
+        if let Some(sync) = self.sync.try_get_value() {
+            sync.borrow_mut().stored = State { accounts, goals };
+            self.show(&sync.borrow());
+        }
+    }
+
+    fn show(self, sync: &Sync) {
+        let State { accounts, goals } = sync.shown();
+        let _ = self.accounts.try_set(accounts);
+        let _ = self.goals.try_set(goals);
     }
 
     fn goal(&self, id: Uuid) -> Option<SavingsGoal> {
@@ -108,110 +198,72 @@ impl Savings {
             .with(|l| l.iter().find(|s| s.goal.id == id).cloned())
     }
 
-    /// Sends writes one after the other, so quick changes to the same goal
+    /// Sends changes one after the other, so quick changes to the same goal
     /// arrive in order.
-    fn save(self, write: Write, undo: Undo) {
+    fn save(self, write: Write) {
         self.error.set(None);
-        let writes = self.writes.get_value();
-        writes.borrow_mut().queue.push_back((write, undo));
-        if std::mem::replace(&mut writes.borrow_mut().running, true) {
+        let sync = self.sync.get_value();
+        sync.borrow_mut().waiting.push_back(write);
+        self.show(&sync.borrow());
+        if std::mem::replace(&mut sync.borrow_mut().sending, true) {
             return;
         }
-        let pid = self.pid;
         spawn_local(async move {
             loop {
-                let next = writes.borrow_mut().queue.pop_front();
-                let Some((write, undo)) = next else { break };
-                if let Err(e) = write.send(pid).await {
+                let next = sync.borrow().waiting.front().cloned();
+                let Some(write) = next else { break };
+                let result = write.send(self.pid).await;
+                sync.borrow_mut().settle(result.is_ok());
+                if let Err(e) = result {
+                    self.show(&sync.borrow());
                     let _ = self.error.try_set(Some(e.message));
-                    // Later changes build on this one, so they go too.
-                    let later = std::mem::take(&mut writes.borrow_mut().queue);
-                    for undo in later.into_iter().rev().map(|(_, undo)| undo).chain([undo]) {
-                        self.go_back(undo);
-                    }
+                    self.refresh().await;
                 }
             }
-            writes.borrow_mut().running = false;
+            sync.borrow_mut().sending = false;
         });
     }
 
-    fn go_back(self, undo: Undo) {
-        if let Some((at, goal)) = undo.goal {
-            let _ = self
-                .goals
-                .try_update(|l| match l.iter_mut().find(|g| g.id == goal.id) {
-                    Some(slot) => *slot = goal,
-                    None => l.insert(at.min(l.len()), goal),
-                });
+    /// A change may have been refused because someone else changed the same
+    /// goal. Without a connection, what was stored last stays.
+    async fn refresh(self) {
+        let base = format!("/api/v1/portfolios/{}", self.pid);
+        let load = async || {
+            let accounts = api::get(&format!("{base}/accounts")).await?;
+            let goals = api::get(&format!("{base}/savings-goals")).await?;
+            Ok::<_, api::Error>((accounts, goals))
+        };
+        if let Ok((accounts, goals)) = self.latest(load).await {
+            self.replace(accounts, goals);
         }
-        let _ = self.accounts.try_update(|l| {
-            for (id, weighting) in undo.weightings {
-                if let Some(account) = l.iter_mut().find(|a| a.id == id) {
-                    account.goal_weighting = weighting;
-                }
-            }
-        });
+    }
+
+    fn add_goal(self, goal: SavingsGoal) {
+        if let Some(sync) = self.sync.try_get_value() {
+            sync.borrow_mut().add(goal);
+            self.show(&sync.borrow());
+        }
     }
 
     fn change_goal(self, goal: SavingsGoal) {
-        let Some((at, old)) = self.place(goal.id).filter(|(_, old)| *old != goal) else {
-            return;
-        };
-        let id = goal.id;
-        let change = UpdateSavingsGoal {
-            name: (old.name != goal.name).then(|| goal.name.clone()),
-            priority: (old.priority != goal.priority).then_some(goal.priority),
-            target: (old.target != goal.target).then_some(goal.target),
-            account_ids: (old.account_ids != goal.account_ids).then(|| goal.account_ids.clone()),
-        };
-        let undo = Undo {
-            weightings: self.forget_weights(&old, &goal.account_ids),
-            goal: Some((at, old)),
-        };
-        self.goals.update(|l| l[at] = goal);
-        self.save(Write::Goal(id, change), undo);
+        let old = untrack(|| self.goal(goal.id));
+        if let Some(old) = old.filter(|old| *old != goal) {
+            let change = UpdateSavingsGoal {
+                name: (old.name != goal.name).then_some(goal.name),
+                priority: (old.priority != goal.priority).then_some(goal.priority),
+                target: (old.target != goal.target).then_some(goal.target),
+                account_ids: (old.account_ids != goal.account_ids).then_some(goal.account_ids),
+            };
+            self.save(Write::Goal(goal.id, change));
+        }
     }
 
     fn delete_goal(self, id: Uuid) {
-        let Some((at, old)) = self.place(id) else { return };
-        let undo = Undo {
-            weightings: self.forget_weights(&old, &[]),
-            goal: Some((at, old)),
-        };
-        self.goals.update(|l| {
-            l.remove(at);
-        });
-        self.save(Write::Delete(id), undo);
-    }
-
-    fn place(&self, id: Uuid) -> Option<(usize, SavingsGoal)> {
-        self.goals.with_untracked(|l| {
-            let at = l.iter().position(|g| g.id == id)?;
-            Some((at, l[at].clone()))
-        })
-    }
-
-    /// A goal's weight goes with its link to an account, as on the server.
-    /// Returns what the accounts it leaves had before.
-    fn forget_weights(self, goal: &SavingsGoal, keep: &[Uuid]) -> Vec<(Uuid, GoalWeighting)> {
-        let mut before = Vec::new();
-        self.accounts.update(|l| {
-            for account in l.iter_mut().filter(|a| !keep.contains(&a.id)) {
-                if account.goal_weighting.weight(goal.id).is_some() {
-                    before.push((account.id, account.goal_weighting.clone()));
-                    account.goal_weighting.weights.retain(|w| w.goal_id != goal.id);
-                }
-            }
-        });
-        before
+        self.save(Write::Delete(id));
     }
 
     fn weighting(&self, account_id: Uuid) -> Option<GoalWeighting> {
-        self.accounts.with_untracked(|l| {
-            l.iter()
-                .find(|a| a.id == account_id)
-                .map(|a| a.goal_weighting.clone())
-        })
+        untrack(|| self.account(account_id)).map(|a| a.goal_weighting)
     }
 
     /// Shows a weighting without saving it yet.
@@ -223,14 +275,11 @@ impl Savings {
         });
     }
 
-    /// Saves the weighting shown; `before` is the one saved last.
-    fn save_weighting(self, account_id: Uuid, before: GoalWeighting) {
-        if let Some(weighting) = self.weighting(account_id).filter(|w| *w != before) {
-            let undo = Undo {
-                goal: None,
-                weightings: vec![(account_id, before)],
-            };
-            self.save(Write::Weighting(account_id, weighting), undo);
+    fn save_weighting(self, account_id: Uuid, weighting: GoalWeighting) {
+        let saved = self.sync.get_value().borrow().shown();
+        let known = saved.accounts.iter().find(|a| a.id == account_id);
+        if known.is_some_and(|a| a.goal_weighting != weighting) {
+            self.save(Write::Weighting(account_id, weighting));
         }
     }
 
@@ -318,6 +367,7 @@ fn StackedBar(parts: Vec<Part>, #[prop(optional)] large: bool, label: String) ->
             }
         })
         .collect_view();
+    let reachable = parts.iter().any(|p| p.about.is_some()).then_some("0");
     let parts = StoredValue::new(parts);
     let tooltip = move || {
         let i = active.get()?;
@@ -339,6 +389,9 @@ fn StackedBar(parts: Vec<Part>, #[prop(optional)] large: bool, label: String) ->
         })
     };
     let on_key = move |ev: KeyboardEvent| {
+        if ev.alt_key() || ev.ctrl_key() || ev.meta_key() || ev.shift_key() {
+            return;
+        }
         let next = match ev.key().as_str() {
             "ArrowRight" => parts.with_value(|p| step(p, active.get_untracked(), true)),
             "ArrowLeft" => parts.with_value(|p| step(p, active.get_untracked(), false)),
@@ -351,7 +404,7 @@ fn StackedBar(parts: Vec<Part>, #[prop(optional)] large: bool, label: String) ->
     view! {
         <div
             class=format!("focus-visible:ring-ring/50 relative rounded-md outline-none focus-visible:ring-[3px] {area}")
-            tabindex="0"
+            tabindex=reachable
             role="img"
             aria-label=label
             // A tap keeps the part shown until something else gets the focus.
@@ -621,7 +674,7 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
             };
             match api::post::<_, SavingsGoal>(&uri, &new).await {
                 Ok(created) => {
-                    let _ = savings.goals.try_update(|l| l.push(created));
+                    savings.add_goal(created);
                     let _ = close.try_run(());
                 }
                 Err(e) => {
@@ -1103,8 +1156,7 @@ pub fn AccountGoals(savings: Savings, account_id: Uuid, can_edit: bool) -> impl 
         let Some(account) = untrack(|| savings.account(account_id)) else {
             return;
         };
-        let before = account.goal_weighting.clone();
-        let mut weighting = before.clone();
+        let mut weighting = account.goal_weighting.clone();
         // Own weights start from what the goals get now.
         if mode == WeightingMode::Custom && weighting.weights.is_empty() {
             weighting.weights = untrack(|| {
@@ -1120,8 +1172,7 @@ pub fn AccountGoals(savings: Savings, account_id: Uuid, can_edit: bool) -> impl 
             });
         }
         weighting.mode = mode;
-        savings.preview_weighting(account_id, weighting);
-        savings.save_weighting(account_id, before);
+        savings.save_weighting(account_id, weighting);
     };
     view! {
         <Show when=move || levels.with(|l| !l.is_empty())>
@@ -1186,18 +1237,16 @@ fn AccountLevel(
             .map(|a| ids.with_value(|ids| savings.shares(&a, mode.get(), ids)))
             .unwrap_or_default()
     });
-    // The shares and the saved weighting when a drag began: the other goals
-    // keep the ratio they had then, even after passing through zero.
-    let before = StoredValue::new(None::<(Vec<u8>, GoalWeighting)>);
+    // The shares when a drag began: the other goals keep the ratio they had
+    // then, even after passing through zero.
+    let before = StoredValue::new(None::<Vec<u8>>);
     let slide = move |position: usize, value: u8| {
         let Some(mut weighting) = savings.weighting(account_id) else {
             return;
         };
-        let (from, saved) = before
-            .get_value()
-            .unwrap_or_else(|| (shares.get_untracked(), weighting.clone()));
+        let from = before.get_value().unwrap_or_else(|| shares.get_untracked());
         let new = ids.with_value(|ids| weigh(ids, rebalance(&from, position, value)));
-        before.set_value(Some((from, saved)));
+        before.set_value(Some(from));
         weighting
             .weights
             .retain(|w| new.iter().all(|n| n.goal_id != w.goal_id));
@@ -1205,9 +1254,9 @@ fn AccountLevel(
         savings.preview_weighting(account_id, weighting);
     };
     let settle = move || {
-        if let Some((_, saved)) = before.get_value() {
-            before.set_value(None);
-            savings.save_weighting(account_id, saved);
+        before.set_value(None);
+        if let Some(weighting) = savings.weighting(account_id) {
+            savings.save_weighting(account_id, weighting);
         }
     };
     ids.get_value()
@@ -1278,6 +1327,82 @@ pub fn GoalsGlance(goals: Vec<SavingsGoalSummary>, accounts: Vec<Account>) -> im
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sync(linked: &[u128], weights: &[u8]) -> Sync {
+        let account = |id: u128| {
+            let weights: Vec<_> = weights
+                .iter()
+                .map(|w| serde_json::json!({"goal_id": Uuid::from_u128(9), "weight": w}))
+                .collect();
+            serde_json::from_value(serde_json::json!({
+                "id": Uuid::from_u128(id), "name": "", "kind": "savings", "currency": "EUR", "archived": false,
+                "goal_weighting": {"mode": "custom", "weights": weights}
+            }))
+            .unwrap()
+        };
+        let goal = SavingsGoal {
+            id: Uuid::from_u128(9),
+            name: "Urlaub".into(),
+            priority: 2,
+            target: Money::new(Decimal::ONE_HUNDRED, Currency::EUR),
+            account_ids: linked.iter().map(|&a| Uuid::from_u128(a)).collect(),
+        };
+        Sync {
+            stored: State {
+                accounts: vec![account(1), account(2)],
+                goals: vec![goal],
+            },
+            ..Sync::default()
+        }
+    }
+
+    fn link(accounts: &[u128]) -> Write {
+        let change = UpdateSavingsGoal {
+            account_ids: Some(accounts.iter().map(|&a| Uuid::from_u128(a)).collect()),
+            ..UpdateSavingsGoal::default()
+        };
+        Write::Goal(Uuid::from_u128(9), change)
+    }
+
+    fn linked(state: &State) -> Vec<u128> {
+        state.goals[0].account_ids.iter().map(Uuid::as_u128).collect()
+    }
+
+    fn weights(state: &State) -> [Option<u8>; 2] {
+        [0, 1].map(|i| state.accounts[i].goal_weighting.weight(Uuid::from_u128(9)))
+    }
+
+    #[test]
+    fn a_reload_keeps_changes_that_are_on_their_way() {
+        let mut open = sync(&[1], &[]);
+        open.waiting.push_back(link(&[1, 2]));
+        open.stored = sync(&[1], &[]).stored;
+        assert_eq!(linked(&open.shown()), [1, 2]);
+        open.settle(true);
+        assert_eq!(
+            (linked(&open.stored), linked(&open.shown())),
+            (vec![1, 2], vec![1, 2])
+        );
+    }
+
+    #[test]
+    fn a_refused_change_takes_the_later_ones_with_it() {
+        let mut open = sync(&[1, 2], &[60]);
+        open.waiting
+            .extend([link(&[1]), link(&[2]), Write::Delete(Uuid::from_u128(9))]);
+        open.settle(true);
+        assert!(open.shown().goals.is_empty());
+        open.settle(false);
+        let shown = open.shown();
+        assert_eq!((linked(&shown), weights(&shown)), (vec![1], [Some(60), None]));
+    }
+
+    #[test]
+    fn a_goal_loses_its_weight_on_accounts_it_leaves() {
+        let mut open = sync(&[1, 2], &[60]);
+        open.waiting.extend([link(&[2]), link(&[2, 1])]);
+        assert_eq!(weights(&open.shown()), [None, Some(60)]);
+    }
 
     #[test]
     fn arrow_keys_skip_parts_that_say_nothing() {

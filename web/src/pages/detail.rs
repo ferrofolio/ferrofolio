@@ -947,9 +947,10 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     let pid = portfolio.id;
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let version = RwSignal::new(0u32);
+    let savings = Savings::new(pid);
     let data = LocalResource::new(move || {
         version.track();
-        load_account(pid, id)
+        savings.latest(async move || load_account(pid, id).await)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
     let balances_shown = RwSignal::new(10);
@@ -966,7 +967,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountView pid data=d savings can_edit balances_shown bookings_shown reload /> }.into_any(),
         }}
     }
 }
@@ -975,6 +976,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
 fn AccountView(
     pid: Uuid,
     data: AccountData,
+    savings: Savings,
     can_edit: bool,
     balances_shown: RwSignal<usize>,
     bookings_shown: RwSignal<usize>,
@@ -1024,7 +1026,7 @@ fn AccountView(
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
-    let savings = Savings::new(pid, accounts, goals);
+    savings.replace(accounts, goals);
     let meta = vec![
         ("Art", account_kind_label(a.kind).to_owned()),
         ("Bank", a.institution.clone().unwrap_or_default()),
