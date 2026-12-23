@@ -5,28 +5,10 @@ use wasm_bindgen::prelude::*;
 use super::{Button, ButtonSize, ButtonVariant};
 use crate::problem::Problem;
 
-#[wasm_bindgen(inline_js = r#"
-export async function copy_text(text, shown) {
-  // The clipboard API is missing on plain http, which is common at home.
-  if (navigator.clipboard) {
-    try {
-      await navigator.clipboard.writeText(text);
-      return true;
-    } catch (e) {}
-  }
-  const selection = window.getSelection();
-  selection.selectAllChildren(shown);
-  try {
-    if (!document.execCommand("copy")) return false;
-  } catch (e) {
-    return false;
-  }
-  selection.removeAllRanges();
-  return true;
-}
-"#)]
+#[wasm_bindgen]
 extern "C" {
-    #[wasm_bindgen(js_name = copy_text)]
+    /// Defined in index.html.
+    #[wasm_bindgen(js_name = ferrofolioCopyText)]
     async fn copy_text(text: &str, shown: &web_sys::Element) -> JsValue;
 }
 

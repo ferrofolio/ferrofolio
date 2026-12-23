@@ -237,7 +237,8 @@ impl Sent {
                  Prüfe Reverse-Proxy, Firewall und eine vorgeschaltete Anmeldung."
             ),
             404 | 405 => format!(
-                "Unter {backend} gibt es diese Schnittstelle nicht (HTTP {status}). Prüfe zuerst, ob der \
+                "Unter {backend} gibt es diese Schnittstelle nicht (HTTP {status}). Nach einem Neustart \
+                 dauert es ein paar Sekunden, versuche es dann noch einmal. Bleibt es dabei, prüfe, ob der \
                  Backend-Container läuft und dieselbe Version hat wie die Web-Oberfläche, dann FERROFOLIO_API_URL \
                  und die Weiterleitung von /api/ im Reverse-Proxy."
             ),

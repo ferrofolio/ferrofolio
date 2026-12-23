@@ -4,6 +4,9 @@
 //! The session lives in an HttpOnly cookie set by the backend; requests send
 //! it with `credentials: include` and add the CSRF header the backend wants
 //! for writes.
+//!
+//! No request uses the browser's cache: a page that a proxy sent in place of
+//! an answer while the backend was starting would otherwise stay there.
 
 use std::cell::{Cell, RefCell};
 
@@ -11,7 +14,7 @@ use ferrofolio_types::version::BuildInfo;
 use gloo_net::http::{Method, Request, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use web_sys::RequestCredentials;
+use web_sys::{RequestCache, RequestCredentials};
 
 use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
 
@@ -35,7 +38,10 @@ pub async fn base() -> Result<String, Error> {
     }
     let sent = sent("GET", "/config.json");
     let read = async {
-        let res = Request::get("/config.json").send().await?;
+        let res = Request::get("/config.json")
+            .cache(RequestCache::NoStore)
+            .send()
+            .await?;
         Ok::<_, gloo_net::Error>((res.ok(), res.status(), res.text().await?))
     };
     let (ok, status, text) = read
@@ -112,6 +118,7 @@ async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent,
     let sent = sent(method.as_ref(), &url);
     let builder = RequestBuilder::new(&url)
         .method(method)
+        .cache(RequestCache::NoStore)
         .credentials(RequestCredentials::Include)
         .header("X-Ferrofolio-Csrf", "1");
     let request = match body {
@@ -179,6 +186,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
     let sent = sent("GET", &url);
     let res = RequestBuilder::new(&url)
         .method(Method::GET)
+        .cache(RequestCache::NoStore)
         .credentials(RequestCredentials::Include)
         .build()
         .map_err(|e| sent.unanswered(&e.to_string(), false))?
