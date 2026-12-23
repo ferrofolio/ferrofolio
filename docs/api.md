@@ -25,8 +25,9 @@ Portfolios that are not shared with a user answer 404, admins included.
 
 Errors have a JSON body with a stable `code` and a `message`. Internal
 errors (500) also carry an `error_id`, under which the backend's log names the
-cause. Signed-in admins get that cause in the answer as `cause`; nobody else
-does, and a demo server never sends it.
+cause. The answer itself has it as `cause` only if the request needed a login
+and an admin made it. It is missing for everyone else, on routes that need no
+login (even with an admin's token) and on a demo server.
 
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,

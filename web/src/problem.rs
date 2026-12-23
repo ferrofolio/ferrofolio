@@ -1,7 +1,8 @@
 //! What went wrong, in words for the user, plus the lines someone fixing it
-//! needs. Requests carry passwords and answers carry finances or session
-//! tokens, so neither bodies of requests nor JSON answers ever end up in
-//! `details`: people paste those lines into public bug reports.
+//! needs. Requests carry passwords, answers carry finances or session tokens
+//! and banks name people and accounts, so bodies of requests, JSON answers
+//! and the words of a bank never end up in `details`: people paste those
+//! lines into public bug reports.
 
 use ferrofolio_types::ApiError;
 use serde::de::DeserializeOwned;
@@ -87,12 +88,15 @@ impl Answer {
         self.content_type.starts_with("text/html") || self.body.trim_start().starts_with('<')
     }
 
-    /// Plain text only: JSON may hold balances or a session token, even if
-    /// it is cut off, and pages can hold tokens in forms and scripts.
+    /// JSON may hold balances or a session token, even if it is cut off.
+    fn is_json(&self) -> bool {
+        self.body.trim_start().starts_with(['{', '[', '"'])
+    }
+
+    /// Plain text only: pages can hold tokens in forms and scripts.
     fn quotable(&self) -> bool {
-        let body = self.body.trim_start();
         let plain = self.content_type.is_empty() || self.content_type.starts_with("text/plain");
-        plain && !body.is_empty() && !body.starts_with(['{', '[', '"', '<'])
+        plain && !self.body.trim().is_empty() && !self.is_page() && !self.is_json()
     }
 }
 
@@ -211,7 +215,7 @@ impl Sent {
     fn foreign(&self, answer: &Answer) -> Error {
         let backend = self.backend();
         let status = answer.status;
-        let title = page_title(&answer.body);
+        let title = (!answer.is_json()).then(|| page_title(&answer.body)).flatten();
         // Exactly: proxies put the host name in the titles of error pages.
         let own_ui = title.as_deref() == Some("ferrofolio");
         let message = match status {
@@ -336,10 +340,14 @@ fn is_error_id(id: &str) -> bool {
 /// Checks the configured address of the backend.
 pub fn api_base(api_url: &str) -> Result<String, Error> {
     let base = api_url.trim_end_matches('/');
-    let host = base.split_once("://").map_or("", |(_, rest)| rest);
-    if host.split('/').next().is_some_and(|h| h.contains('@')) {
-        return Err(bad_config("api_url: enthält Zugangsdaten".into()));
+    // Anywhere: browsers also read `//me:pw@host` and `https:///me:pw@host`
+    // as credentials.
+    if base.contains('@') {
+        return Err(bad_config(
+            "api_url: enthält ein @, Zugangsdaten sind nicht erlaubt".into(),
+        ));
     }
+    let host = base.split_once("://").map_or("", |(_, rest)| rest);
     if base.is_empty() || base.starts_with('/') || !host.is_empty() {
         return Ok(base.to_owned());
     }
@@ -363,8 +371,12 @@ pub fn bad_config(details: String) -> Error {
 /// serde quotes the offending value, which may be an amount or a name.
 pub fn position(e: &serde_json::Error) -> String {
     let text = e.to_string();
-    let kind = if text.starts_with("missing field") || text.starts_with("unknown variant") {
-        text.split(" at line ").next().unwrap_or_default().to_owned()
+    let text = text.rsplit_once(" at line ").map_or(&*text, |(t, _)| t);
+    let kind = if text.starts_with("missing field") {
+        text.to_owned()
+    } else if text.starts_with("unknown variant") {
+        let known = text.rsplit_once(", expected ").map_or("", |(_, known)| known);
+        format!("unknown variant, expected {known}")
     } else {
         "unerwarteter Wert".to_owned()
     };
@@ -474,7 +486,7 @@ pub fn backend_message(message: &str) -> Problem {
         ),
         (
             "Enable Banking answered",
-            "Enable Banking hat mit einem Fehler geantwortet. Den Grund nennen die technischen Details.",
+            "Enable Banking hat mit einem Fehler geantwortet.",
         ),
         (
             "the bank consent could not be ended",
@@ -482,12 +494,48 @@ pub fn backend_message(message: &str) -> Problem {
         ),
     ];
     if let Some((_, de)) = with_details.iter().find(|(en, _)| message.starts_with(en)) {
+        let (details, words) = split_bank_words(message);
         return Problem {
-            message: (*de).to_owned(),
-            details: Some(excerpt(message)),
+            message: match words {
+                Some(words) => format!("{de} Die Meldung lautet: „{words}“"),
+                None => (*de).to_owned(),
+            },
+            details: Some(details),
         };
     }
     message.into()
+}
+
+/// Splits an error about Enable Banking into what may be copied and what the
+/// bank says, which can name people and accounts.
+fn split_bank_words(message: &str) -> (String, Option<String>) {
+    const ANSWERED: &str = "Enable Banking answered ";
+    let Some(start) = message.find(ANSWERED) else {
+        // Up to 0.2.0 the backend added the address, which names the account.
+        let copy = message.split(" for url (").next().unwrap_or_default();
+        return (excerpt(copy), None);
+    };
+    let answer = &message[start + ANSWERED.len()..];
+    let status = answer
+        .split(|c: char| !c.is_ascii_digit())
+        .next()
+        .unwrap_or_default();
+    let copy = &message[..start + ANSWERED.len() + status.len()];
+    let words = answer[status.len()..].trim_start_matches(": ");
+    if words.starts_with("unexpected answer (line ") {
+        return (excerpt(message), None);
+    }
+    let (copy, words) = match words.split_once(": ") {
+        Some((code, rest)) if is_bank_code(code) => (format!("{copy} ({code})"), rest),
+        _ => (copy.to_owned(), words),
+    };
+    let readable = !words.is_empty() && !words.starts_with(['{', '[', '<']);
+    (copy, readable.then(|| excerpt(words)))
+}
+
+/// Like `ASPSP_ERROR`, not a name or an IBAN.
+fn is_bank_code(text: &str) -> bool {
+    text.contains('_') && text.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
 }
 
 #[cfg(test)]
@@ -662,6 +710,19 @@ mod tests {
     }
 
     #[test]
+    fn an_unknown_variant_names_the_known_ones_but_not_the_value() {
+        for value in ["geheim", "geheim, expected geheim", "geheim at line 7"] {
+            let e =
+                serde_json::from_str::<ferrofolio_types::banking::ConnectionStatus>(&format!("\"{value}\""))
+                    .unwrap_err();
+            let text = position(&e);
+            assert!(!text.contains("geheim"), "{text}");
+            assert!(text.starts_with("unknown variant, expected one of `"), "{text}");
+            assert!(text.contains("(Zeile 1, Spalte"), "{text}");
+        }
+    }
+
+    #[test]
     fn internal_errors_show_the_cause_or_how_to_find_it() {
         let error = ApiError {
             error_id: Some("1a2b3c4d".into()),
@@ -702,6 +763,63 @@ mod tests {
     }
 
     #[test]
+    fn the_words_of_a_bank_are_shown_but_not_copied() {
+        let p = backend_message(
+            "Enable Banking answered 400: ASPSP_ERROR: account DE89370400440532013000 of Vera Geheim is locked",
+        );
+        assert!(
+            p.message
+                .ends_with("„account DE89370400440532013000 of Vera Geheim is locked“"),
+            "{}",
+            p.message
+        );
+        assert_eq!(p.details.unwrap(), "Enable Banking answered 400 (ASPSP_ERROR)");
+
+        for words in ["DE89370400440532013000: locked", "GEHEIM: locked", "Vera Geheim"] {
+            let p = backend_message(&format!("Enable Banking answered 400: {words}"));
+            assert!(p.message.contains(words), "{}", p.message);
+            assert_eq!(p.details.unwrap(), "Enable Banking answered 400");
+        }
+
+        let p = backend_message(
+            "the bank consent could not be ended, try again later: Enable Banking answered 500: A_B: Vera Geheim",
+        );
+        assert!(p.message.contains("„Vera Geheim“"), "{}", p.message);
+        assert_eq!(
+            p.details.unwrap(),
+            "the bank consent could not be ended, try again later: Enable Banking answered 500 (A_B)"
+        );
+    }
+
+    #[test]
+    fn errors_stored_by_older_backends_are_not_copied_either() {
+        let p = backend_message(r#"Enable Banking answered 500: {"iban":"DE89370400440532013000"}"#);
+        assert_eq!(p.message, "Enable Banking hat mit einem Fehler geantwortet.");
+        assert_eq!(p.details.unwrap(), "Enable Banking answered 500");
+
+        let p = backend_message(
+            "Enable Banking answered 200: unexpected answer: invalid type: floating point `1234.56`",
+        );
+        assert_eq!(p.details.unwrap(), "Enable Banking answered 200");
+
+        let p = backend_message(
+            "cannot reach Enable Banking: error sending request for url (https://x.example.org/accounts/uid-1)",
+        );
+        assert_eq!(
+            p.details.unwrap(),
+            "cannot reach Enable Banking: error sending request"
+        );
+    }
+
+    #[test]
+    fn where_a_banks_answer_was_unexpected_is_copied() {
+        let text = "Enable Banking answered 200: unexpected answer (line 1, column 8)";
+        let p = backend_message(text);
+        assert_eq!(p.message, "Enable Banking hat mit einem Fehler geantwortet.");
+        assert_eq!(p.details.unwrap(), text);
+    }
+
+    #[test]
     fn queries_stay_out_of_the_details() {
         let e = sent(&format!("{HOME}/api/v1/x?q=secret"), HOME).unanswered("Failed to fetch", false);
         assert!(!e.details.unwrap().contains("secret"));
@@ -723,6 +841,23 @@ mod tests {
             assert!(!e.details.unwrap().contains("secret"), "{content_type}");
             let e = system().failure(&answer(500, content_type));
             assert!(!e.details.unwrap().contains("secret"), "{content_type}");
+        }
+    }
+
+    #[test]
+    fn a_title_inside_json_is_not_the_title_of_a_page() {
+        for (content_type, body) in [
+            ("application/json", r#"{"message":"<title>geheim</title>"}"#),
+            ("text/html", r#" ["<title>geheim</title>"]"#),
+        ] {
+            let e = system().failure(&Answer {
+                status: 502,
+                content_type: content_type.into(),
+                body: body.into(),
+                ..Answer::default()
+            });
+            assert!(!e.message.contains("geheim"), "{}", e.message);
+            assert!(!e.details.unwrap().contains("geheim"), "{content_type}");
         }
     }
 
@@ -788,7 +923,15 @@ mod tests {
         );
         assert_eq!(api_base("").unwrap(), "");
         assert_eq!(api_base("/backend").unwrap(), "/backend");
-        for wrong in ["x.example.org", "https://", "https://me:secret@x.example.org/a"] {
+        assert_eq!(api_base("//x.example.org").unwrap(), "//x.example.org");
+        for wrong in [
+            "x.example.org",
+            "https://",
+            "https://me:secret@x.example.org/a",
+            "https:///me:secret@x.example.org",
+            "//me:secret@x.example.org",
+            "/\\me:secret@x.example.org",
+        ] {
             let e = api_base(wrong).unwrap_err();
             assert!(!e.details.unwrap().contains("secret"), "{wrong}");
         }

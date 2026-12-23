@@ -50,6 +50,16 @@ fn unexpected(e: &serde_json::Error) -> String {
     format!("unexpected answer (line {}, column {})", e.line(), e.column())
 }
 
+/// JSON in a shape unknown here may hold account data, and pages are not
+/// made to be read as text.
+fn without_message(status: StatusCode, body: &str) -> String {
+    let body = body.trim();
+    if body.is_empty() || body.starts_with(['{', '[', '"', '<']) {
+        return status.canonical_reason().unwrap_or("no reason given").to_owned();
+    }
+    body.chars().take(300).collect()
+}
+
 /// One path segment, percent-encoded.
 fn segment(s: &str) -> String {
     s.bytes()
@@ -210,7 +220,7 @@ impl Client {
         let message = body["message"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| text.chars().take(300).collect());
+            .unwrap_or_else(|| without_message(status, &text));
         if status == StatusCode::TOO_MANY_REQUESTS || code.contains("RATE_LIMIT") {
             return Err(EbError::RateLimited);
         }
@@ -513,6 +523,24 @@ mod tests {
     fn unexpected_answers_do_not_quote_the_value() {
         let e = serde_json::from_str::<Vec<String>>("[1234.56]").unwrap_err();
         assert_eq!(unexpected(&e), "unexpected answer (line 1, column 8)");
+    }
+
+    #[test]
+    fn only_plain_text_stands_in_for_a_missing_message() {
+        let status = StatusCode::BAD_GATEWAY;
+        for body in [
+            "",
+            r#"{"iban":"DE89370400440532013000"}"#,
+            r#"[{"iban":"DE89370400440532013000"#,
+            r#""DE89370400440532013000""#,
+            "\n<html><title>502</title></html>",
+        ] {
+            assert_eq!(without_message(status, body), "Bad Gateway", "{body}");
+        }
+        assert_eq!(
+            without_message(status, " upstream connect error\n"),
+            "upstream connect error"
+        );
     }
 
     #[test]
