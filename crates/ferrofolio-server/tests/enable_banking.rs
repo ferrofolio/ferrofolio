@@ -720,6 +720,24 @@ impl Server {
         }
     }
 
+    /// Dates the bank's balances back, but not the bookings.
+    async fn balances_were_read_earlier(&self, secs: u64) {
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM balances WHERE source = 'enable_banking'")
+            .fetch_all(&self.db)
+            .await
+            .unwrap();
+        for id in ids {
+            let read = uuid::Uuid::parse_str(&id).unwrap().get_timestamp().unwrap();
+            let earlier = uuid::Timestamp::from_unix(uuid::NoContext, read.to_unix().0 - secs, 0);
+            sqlx::query("UPDATE balances SET id = ? WHERE id = ?")
+                .bind(uuid::Uuid::new_v7(earlier).to_string())
+                .bind(id)
+                .execute(&self.db)
+                .await
+                .unwrap();
+        }
+    }
+
     /// The path of the account with this name, below the portfolio.
     async fn path_to(&self, c: &Customer, name: &str) -> String {
         let accounts = self
@@ -1109,21 +1127,82 @@ async fn an_update_ignores_a_balance_without_its_bookings() {
 }
 
 #[tokio::test]
-async fn an_update_ignores_a_balance_of_an_earlier_read() {
+async fn an_update_ignores_a_balance_that_misses_later_bookings() {
     let m: Shared = Arc::default();
     let s = Server::new(&mock(m.clone()).await).await;
     let c = s.customer().await;
     s.connect_bank(&m, &c).await;
     s.as_an_older_version_left_it().await;
-    // Later reads stored bookings, but their balances were replaced by hand.
-    sqlx::query("UPDATE bank_connections SET last_sync_at = last_sync_at + 7200")
+    // The read that stored the bookings got no balance from the bank.
+    s.balances_were_read_earlier(600).await;
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    assert_eq!(s.history(&c, "").await.len(), 1);
+}
+
+#[tokio::test]
+async fn an_update_uses_an_earlier_balance_that_misses_nothing() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    s.balances_were_read_earlier(7200).await;
+    // Only what was booked after the day of the balance came later.
+    for sql in [
+        "UPDATE balances SET as_of = ?",
+        "DELETE FROM bookings WHERE day <= ?",
+    ] {
+        sqlx::query(sql).bind(days_ago(4)).execute(&s.db).await.unwrap();
+    }
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    let giro = s.path_to(&c, "Girokonto").await;
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 87);
+    assert!(history.iter().all(|p| p.1 == "2345.67"), "{history:?}");
+}
+
+#[tokio::test]
+async fn an_update_counts_accounts_read_before_the_bank_refused_another() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    sqlx::query("UPDATE bank_connections SET last_sync_at = NULL")
         .execute(&s.db)
         .await
         .unwrap();
 
     enable_banking::backfill_history(&s.db).await.unwrap();
 
-    assert_eq!(s.history(&c, "").await.len(), 1);
+    let giro = s.path_to(&c, "Girokonto").await;
+    assert_eq!(s.history(&c, &giro).await.len(), 91);
+}
+
+#[tokio::test]
+async fn an_update_leaves_no_gap_after_an_old_balance() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let connection = s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    sqlx::query("UPDATE balances SET as_of = ?")
+        .bind(days_ago(30))
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+    let giro = s.path_to(&c, "Girokonto").await;
+    assert_eq!(s.history(&c, &giro).await.len(), 61);
+
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, Some(&c.token), None).await;
+    assert_eq!(s.history(&c, &giro).await.len(), 91);
 }
 
 #[tokio::test]
@@ -1153,6 +1232,15 @@ async fn an_update_starts_from_the_last_complete_read() {
     assert_eq!(value_on(&history, days_ago(3)), Some("2365.65"));
     assert_eq!(value_on(&history, days_ago(2)), Some("2345.67"));
     assert_eq!(value_on(&history, days_ago(1)), None);
+
+    sqlx::query("DELETE FROM balances WHERE as_of = ?")
+        .bind(days_ago(90))
+        .execute(&s.db)
+        .await
+        .unwrap();
+    enable_banking::backfill_history(&s.db).await.unwrap();
+    let history = s.history(&c, &giro).await;
+    assert_eq!(value_on(&history, days_ago(90)), None, "deleted by the user");
 
     m.lock().unwrap().bookings_limited = false;
     s.ok(Method::POST, &sync, Some(&c.token), None).await;
