@@ -1543,6 +1543,41 @@ async fn read(
     Ok(report)
 }
 
+/// Works out the balances before the first sync of accounts connected by a
+/// version that did not, from what is stored. The next read of the bank can
+/// be half a day away: after a rate limit a connection pauses. That read
+/// replaces them.
+pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
+    let mut tx = db.begin().await?;
+    // The first balance the bank reported: its bookings were read with it.
+    let accounts: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
+        "SELECT ba.account_id, ba.not_before, b.as_of, b.amount
+         FROM bank_accounts ba JOIN balances b ON b.account_id = ba.account_id
+         WHERE ba.history_done = 0 AND ba.synced_until IS NOT NULL
+           AND b.as_of = (SELECT MIN(as_of) FROM balances
+                          WHERE account_id = ba.account_id AND source = 'enable_banking')
+           AND NOT EXISTS (SELECT 1 FROM balances
+                           WHERE account_id = ba.account_id AND source = 'calculated')",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for (account_id, not_before, day, amount) in accounts {
+        let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(anyhow::Error::from)?;
+        let amount = Decimal::from_str(&amount).map_err(anyhow::Error::from)?;
+        let recent = day - Days::new(RECENT_DAYS);
+        let recent = parse_day(not_before.as_deref()).map_or(recent, |n| recent.max(n.min(day)));
+        let stored = stored_changes(&mut tx, &account_id).await?;
+        record_history(
+            &mut tx,
+            &account_id,
+            &earlier_balances(day, amount, &stored, recent),
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Syncs every active connection that is not paused. Returns how many
 /// succeeded.
 pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {

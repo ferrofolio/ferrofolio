@@ -120,6 +120,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             .context("cannot seed the demo data")?;
         ferrofolio_server::demo::spawn_resets(state.clone());
     }
+    if let Err(e) = ferrofolio_server::enable_banking::backfill_history(&state.db).await {
+        tracing::error!(error = %e, "working out earlier bank balances failed");
+    }
     ferrofolio_server::market::spawn_scheduler(state.clone());
     ferrofolio_server::update::spawn_checker(state.clone());
     ferrofolio_server::bookings::spawn_scheduler(state.clone());

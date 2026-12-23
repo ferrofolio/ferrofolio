@@ -14,7 +14,7 @@ use rsa::pkcs8::EncodePrivateKey;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
-use ferrofolio_server::{Config, app, db};
+use ferrofolio_server::{Config, app, db, enable_banking};
 
 const IBAN: &str = "DE89370400440532013000";
 
@@ -699,6 +699,18 @@ impl Server {
         panic!("the first sync did not finish");
     }
 
+    /// 90 days of bookings, but only today's balance.
+    async fn as_an_older_version_left_it(&self) {
+        for sql in [
+            "DELETE FROM balances WHERE source = 'calculated'",
+            "DELETE FROM bookings WHERE note = 'Erste Buchung'",
+            "UPDATE bank_accounts SET history_done = 0, history_complete = 0",
+            "UPDATE bank_connections SET created_at = created_at - 7200",
+        ] {
+            sqlx::query(sql).execute(&self.db).await.unwrap();
+        }
+    }
+
     /// The path of the account with this name, below the portfolio.
     async fn path_to(&self, c: &Customer, name: &str) -> String {
         let accounts = self
@@ -896,15 +908,7 @@ async fn an_older_connection_gets_the_whole_history_when_it_is_renewed() {
     let connection = s.connect_bank(&m, &c).await;
     let giro = s.path_to(&c, "Girokonto").await;
     let bookings = format!("{}{giro}/bookings", c.base);
-    // As an older version left it: 90 days of bookings, today's balance.
-    for sql in [
-        "DELETE FROM balances WHERE source = 'calculated'",
-        "DELETE FROM bookings WHERE note = 'Erste Buchung'",
-        "UPDATE bank_accounts SET history_done = 0, history_complete = 0",
-        "UPDATE bank_connections SET created_at = created_at - 7200",
-    ] {
-        sqlx::query(sql).execute(&s.db).await.unwrap();
-    }
+    s.as_an_older_version_left_it().await;
     let list = s.ok(Method::GET, &bookings, t, None).await;
     let unwanted = list.as_array().unwrap().iter().find(|b| b["note"] == "Gehalt");
     let unwanted = format!("{bookings}/{}", unwanted.unwrap()["id"].as_str().unwrap());
@@ -935,6 +939,57 @@ async fn an_older_connection_gets_the_whole_history_when_it_is_renewed() {
     let list = s.ok(Method::GET, &bookings, t, None).await.to_string();
     assert!(list.contains("Erste Buchung"));
     assert!(!list.contains("Gehalt"), "deleted by the user: {list}");
+}
+
+#[tokio::test]
+async fn an_update_shows_the_history_while_the_bank_refuses_to_answer() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    m.lock().unwrap().rate_limited = true;
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    assert_eq!(s.call(Method::POST, &sync, t, None).await.0, 502);
+    let giro = s.path_to(&c, "Girokonto").await;
+    assert_eq!(s.history(&c, &giro).await.len(), 1);
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    let history = s.history(&c, &giro).await;
+    assert_eq!(history.len(), 91);
+    assert_eq!(history[0], (days_ago(90), "-650.15".to_owned()));
+    assert_eq!(value_on(&history, days_ago(10)), Some("2419.85"));
+    assert_eq!(value_on(&history, days_ago(0)), Some("2345.67"));
+    assert_eq!(s.history(&c, "").await.len(), 91);
+
+    let balances = format!("{}{giro}/balances", c.base);
+    let list = s.ok(Method::GET, &balances, t, None).await;
+    let oldest = list.as_array().unwrap().last().unwrap()["id"].as_str().unwrap();
+    s.ok(Method::DELETE, &format!("{balances}/{oldest}"), t, None)
+        .await;
+    enable_banking::backfill_history(&s.db).await.unwrap();
+    assert_eq!(s.history(&c, &giro).await.len(), 90, "deleted by the user");
+}
+
+#[tokio::test]
+async fn no_history_is_made_up_before_the_bookings_were_read() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    s.connect_bank(&m, &c).await;
+    s.as_an_older_version_left_it().await;
+    for sql in [
+        "DELETE FROM bookings",
+        "UPDATE bank_accounts SET synced_until = NULL",
+    ] {
+        sqlx::query(sql).execute(&s.db).await.unwrap();
+    }
+
+    enable_banking::backfill_history(&s.db).await.unwrap();
+
+    assert_eq!(s.history(&c, "").await.len(), 1);
 }
 
 #[tokio::test]
