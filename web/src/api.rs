@@ -258,6 +258,9 @@ fn translate(message: &str) -> String {
             password::MIN_LENGTH
         );
     }
+    if message.starts_with("password must have at most") {
+        return "Das Passwort ist zu lang.".into();
+    }
     if message.starts_with("password is too easy to guess") {
         return "Das Passwort ist zu leicht zu erraten.".into();
     }

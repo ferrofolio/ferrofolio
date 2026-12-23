@@ -465,6 +465,10 @@ pub async fn signup(
     password::validate(&req.password)?;
     let display_name =
         clean_optional("display name", req.display_name.as_deref(), 64)?.unwrap_or_else(|| username.clone());
+    // Fail early; the check runs again when the account is created.
+    let mut conn = state.db.acquire().await?;
+    admission(&mut conn, &state, &username, req.invitation.as_deref(), false).await?;
+    drop(conn);
     // The demo's password is public and only its seeder can sign up there.
     if !state.config.demo {
         password::check_strength(&req.password, &[&username, &display_name]).await?;

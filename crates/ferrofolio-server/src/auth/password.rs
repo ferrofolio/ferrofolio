@@ -1,6 +1,7 @@
 //! Password hashing with Argon2id (default parameters of the `argon2`
 //! crate). Hashing runs on the blocking pool so it never stalls requests.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use anyhow::Context;
@@ -17,7 +18,7 @@ pub const MAX_LENGTH: usize = 1024;
 /// length and symbols, and anyone can send a password to sign up with.
 const JUDGED_CHARS: usize = 32;
 
-/// Common guesses that neither word list has.
+/// Common guesses that the word lists lack or rank too low.
 const COMMON: [&str; 10] = [
     "ferrofolio",
     "passwort",
@@ -66,18 +67,65 @@ pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> 
 /// Whether guessing takes more than 10^10 attempts.
 fn is_hard_to_guess(candidate: &str, personal: &[&str]) -> bool {
     let judged: String = candidate.chars().take(JUDGED_CHARS).collect();
-    let lower = judged.to_lowercase();
-    // zxcvbn ranks words by position, so words that do not occur keep their
-    // place but not their cost.
-    let german = GERMAN.lines().map(|w| if lower.contains(w) { w } else { "" });
-    let words = personal
+    let folded = fold(&judged);
+    let reversed: String = folded.chars().rev().collect();
+    let occurs = |word: &str| {
+        let word = fold(word);
+        folded.contains(&word) || reversed.contains(&word)
+    };
+
+    let first: Vec<String> = personal
         .iter()
         .flat_map(|p| std::iter::once(*p).chain(p.split(|c: char| !c.is_alphanumeric())))
         .filter(|w| w.chars().count() > 2)
         .chain(COMMON)
-        .chain(german)
-        .collect::<Vec<_>>();
+        .map(str::to_lowercase)
+        .flat_map(|w| [without_umlauts(&w).into_owned(), w])
+        .collect();
+    // zxcvbn ranks words by position, and the last of equal words counts.
+    // Words that do not matter keep their place but not their cost.
+    let german = GERMAN.lines().map(|word| {
+        [Cow::from(word), without_umlauts(word)]
+            .into_iter()
+            .find(|w| occurs(w) && !first.iter().any(|f| f == w))
+            .unwrap_or_default()
+    });
+    let words: Vec<Cow<str>> = first.iter().map(Cow::from).chain(german).collect();
+    let words: Vec<&str> = words.iter().map(|w| &**w).collect();
     zxcvbn::zxcvbn(&judged, &words).score() == zxcvbn::Score::Four
+}
+
+/// Maps characters that zxcvbn takes for one another, such as `0` and `o`,
+/// to the same letter.
+fn fold(text: &str) -> String {
+    text.to_lowercase()
+        .chars()
+        .map(|c| match c {
+            '4' | '@' => 'a',
+            '8' => 'b',
+            '(' | '{' | '[' | '<' => 'c',
+            '3' => 'e',
+            '6' | '9' => 'g',
+            '1' | '!' | '|' | '7' | '+' | 'l' | 't' => 'i',
+            '0' => 'o',
+            '$' | '5' => 's',
+            '%' => 'x',
+            '2' => 'z',
+            c => c,
+        })
+        .collect()
+}
+
+/// The spelling for keyboards without umlauts, `ue` for `ü`.
+fn without_umlauts(word: &str) -> Cow<'_, str> {
+    if word.is_ascii() {
+        return word.into();
+    }
+    word.replace('ä', "ae")
+        .replace('ö', "oe")
+        .replace('ü', "ue")
+        .replace('ß', "ss")
+        .into()
 }
 
 pub async fn hash(password: String) -> anyhow::Result<String> {
@@ -172,17 +220,21 @@ mod tests {
             "ichliebedich123",
             "Sparkasse2026!!",
             "QWERTZuiop1234!",
+            "Sch0kolade1234",
+            "Schm3tterling1!",
+            "edalokohcS1234",
+            "Glueckwunsch2026",
+            "Schluesselbund1",
         ] {
             assert!(!is_hard_to_guess(candidate, &[]), "{candidate}");
         }
     }
 
     #[test]
-    fn checking_a_password_full_of_substitutions_stays_cheap() {
-        let password = "4@8({[<369!1|0$57+%2".repeat(50);
-        let start = std::time::Instant::now();
-        is_hard_to_guess(&password, &[]);
-        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    fn only_the_first_characters_are_judged() {
+        let tail = "vT7#kQ2m!xLp9Z";
+        assert!(is_hard_to_guess(tail, &[]));
+        assert!(!is_hard_to_guess(&("a".repeat(JUDGED_CHARS) + tail), &[]));
     }
 
     #[test]
@@ -190,6 +242,14 @@ mod tests {
         let personal = ["erika.mustermann", "Erika Mustermann"];
         for candidate in ["Erika.Mustermann1", "MustermannErika99", "mustermann-2026"] {
             assert!(is_hard_to_guess(candidate, &[]), "{candidate}");
+            assert!(!is_hard_to_guess(candidate, &personal), "{candidate}");
+        }
+    }
+
+    #[test]
+    fn names_that_are_also_german_words_are_easy_to_guess() {
+        let personal = ["max", "Jürgen Zimmermann"];
+        for candidate in ["JürgenZimmermann85!", "JuergenZimmermann85!", "Zimmermann-1985!"] {
             assert!(!is_hard_to_guess(candidate, &personal), "{candidate}");
         }
     }

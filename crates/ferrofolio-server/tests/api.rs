@@ -259,6 +259,16 @@ async fn new_passwords_must_be_long_and_hard_to_guess() {
 }
 
 #[tokio::test]
+async fn a_useless_invitation_is_reported_before_a_weak_password() {
+    let s = TestServer::new(&[("SIGNUP", "invite")]).await;
+    s.user("alice", None).await;
+
+    let body = json!({"username": "bob", "password": "Passwort123456", "invitation": "unknown"});
+    let res = s.post("/api/v1/auth/signup", None, body).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}
+
+#[tokio::test]
 async fn a_password_from_before_the_rules_still_works_until_it_is_changed() {
     let s = TestServer::new(&[]).await;
     s.user("alice", None).await;
