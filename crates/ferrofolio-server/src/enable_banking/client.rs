@@ -55,6 +55,17 @@ fn segment(s: &str) -> String {
         .collect()
 }
 
+/// JSON in a shape unknown here may hold account data, and pages are not
+/// made to be read as text.
+fn without_message(status: StatusCode, body: &str) -> String {
+    let body = body.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let json = body.starts_with(['{', '[', '"']) || serde_json::from_str::<Value>(body).is_ok();
+    if body.is_empty() || json || body.starts_with('<') {
+        return status.canonical_reason().unwrap_or("unknown error").to_owned();
+    }
+    body.chars().take(300).collect()
+}
+
 /// The connection to the Enable Banking API, shared by all users; each
 /// request is signed for one user's application with [`Banking::client`].
 pub struct Banking {
@@ -97,7 +108,7 @@ pub enum EbError {
     /// The consent is no longer valid; the user has to authorize again.
     #[error("the bank connection has expired or was revoked")]
     Expired,
-    #[error("Enable Banking answered {status}: {message}")]
+    #[error("Enable Banking answered {status}{}: {message}", .code.as_ref().map(|c| format!(" ({c})")).unwrap_or_default())]
     Api {
         status: u16,
         /// Enable Banking's error code, if it sent one.
@@ -119,11 +130,24 @@ impl EbError {
     pub fn for_log(&self) -> String {
         match self {
             Self::Api { status, code, .. } => {
-                let code = code.as_deref().filter(|c| is_error_code(c));
-                format!("Enable Banking answered {status} ({})", code.unwrap_or("no code"))
+                let code = code.as_deref().unwrap_or("no code");
+                format!("Enable Banking answered {status} ({code})")
             }
             other => other.to_string(),
         }
+    }
+}
+
+fn refused(status: u16, code: &str, message: String) -> EbError {
+    let (code, message) = match code {
+        "" => (None, message),
+        code if is_error_code(code) => (Some(code.to_owned()), message),
+        text => (None, format!("{text}: {message}")),
+    };
+    EbError::Api {
+        status,
+        code,
+        message,
     }
 }
 
@@ -233,7 +257,7 @@ impl Client {
         let message = body["message"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| text.chars().take(300).collect());
+            .unwrap_or_else(|| without_message(status, &text));
         if status == StatusCode::TOO_MANY_REQUESTS || code.contains("RATE_LIMIT") {
             return Err(EbError::RateLimited);
         }
@@ -244,15 +268,7 @@ impl Client {
         {
             return Err(EbError::Expired);
         }
-        Err(EbError::Api {
-            status: status.as_u16(),
-            code: (!code.is_empty()).then(|| code.to_owned()),
-            message: if code.is_empty() {
-                message
-            } else {
-                format!("{code}: {message}")
-            },
-        })
+        Err(refused(status.as_u16(), code, message))
     }
 
     /// The application the id and key belong to.
@@ -535,22 +551,34 @@ mod tests {
 
     #[test]
     fn the_log_gets_the_banks_code_but_not_its_message() {
-        let error = |code: Option<&str>| EbError::Api {
-            status: 400,
-            code: code.map(str::to_owned),
-            message: "ASPSP_ERROR: DE89370400440532013000 is locked".into(),
-        };
-        assert!(error(None).to_string().contains("DE89370400440532013000"));
         for (code, logged) in [
-            (Some("ASPSP_ERROR"), "Enable Banking answered 400 (ASPSP_ERROR)"),
-            (
-                Some("DE89370400440532013000"),
-                "Enable Banking answered 400 (no code)",
-            ),
-            (Some("Vera Geheim"), "Enable Banking answered 400 (no code)"),
-            (None, "Enable Banking answered 400 (no code)"),
+            ("ASPSP_ERROR", "Enable Banking answered 400 (ASPSP_ERROR)"),
+            ("DE89370400440532013000", "Enable Banking answered 400 (no code)"),
+            ("Vera Geheim", "Enable Banking answered 400 (no code)"),
+            ("", "Enable Banking answered 400 (no code)"),
         ] {
-            assert_eq!(error(code).for_log(), logged);
+            let error = refused(400, code, "DE02120300000000202051 is locked".into());
+            assert!(error.to_string().contains("DE02120300000000202051"));
+            assert_eq!(error.for_log(), logged);
+        }
+    }
+
+    #[test]
+    fn only_a_code_from_enable_banking_is_set_apart() {
+        let text = |code: &str, message: &str| refused(400, code, message.to_owned()).to_string();
+        assert_eq!(
+            text("ASPSP_ERROR", "not today"),
+            "Enable Banking answered 400 (ASPSP_ERROR): not today"
+        );
+        assert_eq!(
+            text("", "VERA_GEHEIM: locked"),
+            "Enable Banking answered 400: VERA_GEHEIM: locked"
+        );
+        for code in ["Vera Geheim", "DE89370400440532013000"] {
+            assert_eq!(
+                text(code, "locked"),
+                format!("Enable Banking answered 400: {code}: locked")
+            );
         }
     }
 
@@ -582,6 +610,30 @@ mod tests {
         verifying
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
+    }
+
+    #[test]
+    fn only_plain_text_stands_in_for_a_missing_message() {
+        let status = StatusCode::BAD_GATEWAY;
+        for body in [
+            "",
+            r#"{"iban":"DE89370400440532013000"}"#,
+            r#"[{"iban":"DE89370400440532013000"#,
+            r#""DE89370400440532013000""#,
+            "\n<html><title>502</title></html>",
+            "1234.56",
+            "-7",
+            "true",
+            "null",
+            "\u{feff}{\"iban\":\"DE89370400440532013000\"}",
+            " \u{feff} 1234.56\n",
+        ] {
+            assert_eq!(without_message(status, body), "Bad Gateway", "{body}");
+        }
+        assert_eq!(
+            without_message(status, " upstream connect error\n"),
+            "upstream connect error"
+        );
     }
 
     #[test]
