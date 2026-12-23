@@ -1690,9 +1690,14 @@ async fn one_security_in_several_depots() {
         404
     );
     assert_eq!(performance(&format!("?accounts={unknown}")).await.status, 404);
-    for bad in ["", "x", &format!("{bank},"), &format!("{bank};{broker}")] {
-        let res = performance(&format!("?accounts={bad}")).await;
-        assert_eq!(res.status, 422, "{bad:?}: {}", res.body);
+    for (case, ids) in [
+        ("none", String::new()),
+        ("no id", "x".into()),
+        ("trailing comma", format!("{bank},")),
+        ("wrong separator", format!("{bank};{broker}")),
+    ] {
+        let res = performance(&format!("?accounts={ids}")).await;
+        assert_eq!(res.status, 422, "{case}: {}", res.body);
     }
 }
 
