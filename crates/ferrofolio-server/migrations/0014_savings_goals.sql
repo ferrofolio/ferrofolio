@@ -10,7 +10,6 @@ CREATE TABLE savings_goals (
     priority         INTEGER NOT NULL CHECK (priority BETWEEN 1 AND 5),
     target_amount    TEXT NOT NULL,                      -- zero until the user sets one
     target_currency  TEXT NOT NULL,
-    color            INTEGER NOT NULL CHECK (color BETWEEN 1 AND 8),
     created_at       TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 CREATE INDEX savings_goals_portfolio ON savings_goals (portfolio_id);
@@ -50,7 +49,7 @@ WHERE a.kind IN ('checking', 'cash', 'savings', 'fixed_term')
   AND NOT EXISTS (SELECT 1 FROM allocations al WHERE al.account_id = a.id);
 
 INSERT INTO savings_goals
-    (id, portfolio_id, name, priority, target_amount, target_currency, color, created_at)
+    (id, portfolio_id, name, priority, target_amount, target_currency, created_at)
 WITH named AS (
     SELECT r.*, COALESCE(
         r.target_currency,
@@ -69,7 +68,6 @@ SELECT id, portfolio_id, name,
        CASE WHEN fixed > 0 THEN 1 ELSE 2 END,
        CASE WHEN CAST(target_amount AS REAL) > 0 THEN target_amount ELSE printf('%.2f', fixed) END,
        currency,
-       (ROW_NUMBER() OVER (PARTITION BY portfolio_id ORDER BY created_at, id) - 1) % 8 + 1,
        created_at
 FROM sized;
 

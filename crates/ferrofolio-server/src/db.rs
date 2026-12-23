@@ -131,32 +131,26 @@ mod tests {
 
         MIGRATIONS.run(&pool).await.unwrap();
 
-        let goals: Vec<(String, i64, String, String, i64)> = sqlx::query_as(
-            "SELECT id, priority, target_amount, target_currency, color FROM savings_goals ORDER BY color",
+        let goals: Vec<(String, i64, String, String)> = sqlx::query_as(
+            "SELECT id, priority, target_amount, target_currency FROM savings_goals ORDER BY created_at, id",
         )
         .fetch_all(&pool)
         .await
         .unwrap();
-        let goal = |id: &str, priority, target: &str, currency: &str, color| {
-            (
-                id.to_owned(),
-                priority,
-                target.to_owned(),
-                currency.to_owned(),
-                color,
-            )
+        let goal = |id: &str, priority, target: &str, currency: &str| {
+            (id.to_owned(), priority, target.to_owned(), currency.to_owned())
         };
         assert_eq!(
             goals,
             [
-                goal("costs", 2, "0.00", "EUR", 1),
-                goal("costs2", 2, "0.00", "EUR", 2),
-                goal("emergency", 1, "7500.50", "EUR", 3),
-                goal("holiday", 2, "5000", "EUR", 4),
-                goal("car", 1, "20000", "EUR", 5),
-                goal("trip", 2, "0.00", "USD", 6),
+                goal("costs", 2, "0.00", "EUR"),
+                goal("costs2", 2, "0.00", "EUR"),
+                goal("emergency", 1, "7500.50", "EUR"),
+                goal("holiday", 2, "5000", "EUR"),
+                goal("car", 1, "20000", "EUR"),
+                goal("trip", 2, "0.00", "USD"),
                 // One currency per goal: the portfolio's, if any account has it.
-                goal("mixed", 1, "300.00", "EUR", 7),
+                goal("mixed", 1, "300.00", "EUR"),
             ]
         );
         let links: Vec<(String, String, i64)> = sqlx::query_as(

@@ -224,8 +224,6 @@ pub struct SavingsGoal {
     pub target: Money,
     /// Accounts the goal draws on; the first is used first.
     pub account_ids: Vec<Uuid>,
-    /// Number of the colour the goal is shown in, 1 to 8.
-    pub color: u8,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

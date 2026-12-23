@@ -555,15 +555,6 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
     let [_, holiday, car] = &goals[..] else {
         panic!("three goals")
     };
-    let list = s.get(&format!("{base}/savings-goals"), &t).await;
-    let colors: Vec<_> = list
-        .body
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|g| &g["color"])
-        .collect();
-    assert_eq!(colors, [1, 2, 3]);
     let progress = async || -> Vec<(String, String)> {
         let summary = s.get(&format!("{base}/summary"), &t).await;
         assert_eq!(summary.status, 200, "{}", summary.body);
@@ -615,7 +606,6 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
     let account = s.get(&format!("{base}/accounts/{giro}"), &t).await;
     assert_eq!(account.body["goal_weighting"], weighting);
 
-    // The colour of a deleted goal is free again; the others keep theirs.
     assert_eq!(s.send(Method::DELETE, &goal, Some(&t), None).await.status, 204);
     assert_eq!(s.send(Method::DELETE, &goal, Some(&t), None).await.status, 404);
     let res = s
@@ -625,7 +615,7 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
             json!({"name": "Rad", "priority": 5, "target": eur("10")}),
         )
         .await;
-    assert_eq!((res.status, &res.body["color"]), (201, &json!(2)));
+    assert_eq!(res.status, 201, "{}", res.body);
 
     // A credit card cannot hold savings.
     let res = s

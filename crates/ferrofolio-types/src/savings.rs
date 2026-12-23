@@ -117,7 +117,6 @@ mod tests {
             priority,
             target: eur(target),
             account_ids: accounts.iter().map(|&a| Uuid::from_u128(a)).collect(),
-            color: 1,
         }
     }
 

@@ -787,7 +787,6 @@ mod tests {
             priority: 1,
             target: Money::new(target, Currency::EUR),
             account_ids: accounts.iter().map(|a| a.id).collect(),
-            color: 1,
         }
     }
 

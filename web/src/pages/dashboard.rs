@@ -113,7 +113,7 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                     // each takes the leftover height so no gap remains.
                     <div class="flex flex-col gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
-                        <SavingsGoalsCard summary=d.summary.clone() />
+                        <SavingsGoalsCard summary=d.summary.clone() accounts=d.accounts.clone() />
                     </div>
                     <div class="flex flex-col gap-6 lg:col-span-3">
                         <TopHoldings pid holdings=d.holdings.clone() />
@@ -355,7 +355,7 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
 
 /// The savings goals, with a link to where they can be changed.
 #[component]
-fn SavingsGoalsCard(summary: Summary) -> impl IntoView {
+fn SavingsGoalsCard(summary: Summary, accounts: Vec<Account>) -> impl IntoView {
     let nav = Nav::get();
     let mut goals = summary.savings_goals;
     goals.sort_by_key(|g| g.goal.priority);
@@ -374,7 +374,7 @@ fn SavingsGoalsCard(summary: Summary) -> impl IntoView {
                 <Show when=move || empty>
                     <p class="text-muted-foreground text-sm">"Noch keine Sparziele."</p>
                 </Show>
-                <GoalsGlance goals />
+                <GoalsGlance goals accounts />
             </CardContent>
         </Card>
     }

@@ -24,9 +24,6 @@ use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
 use crate::util::{clean_name, from_db, parse_uuid, to_db};
 
-/// How many colours goals are told apart by.
-const COLORS: u8 = 8;
-
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_savings_goals, create_savings_goal))
@@ -48,22 +45,21 @@ pub(crate) async fn load_goals(db: &mut SqliteConnection, portfolio_id: Uuid) ->
     for (goal, account) in links {
         accounts.entry(goal).or_default().push(parse_uuid(&account)?);
     }
-    let rows: Vec<(String, String, u8, String, String, u8)> = sqlx::query_as(
-        "SELECT id, name, priority, target_amount, target_currency, color FROM savings_goals
+    let rows: Vec<(String, String, u8, String, String)> = sqlx::query_as(
+        "SELECT id, name, priority, target_amount, target_currency FROM savings_goals
          WHERE portfolio_id = ? ORDER BY created_at, id",
     )
     .bind(portfolio_id.to_string())
     .fetch_all(&mut *db)
     .await?;
     rows.into_iter()
-        .map(|(id, name, priority, amount, cur, color)| {
+        .map(|(id, name, priority, amount, cur)| {
             Ok(SavingsGoal {
                 account_ids: accounts.remove(&id).unwrap_or_default(),
                 id: parse_uuid(&id)?,
                 name,
                 priority,
                 target: Money::new(decimal(&amount)?.round_dp(2).normalize(), currency(&cur)?),
-                color,
             })
         })
         .collect()
@@ -207,22 +203,17 @@ pub async fn create_savings_goal(
     let priority = check_priority(req.priority)?;
     let target = check_target(req.target)?;
     check_accounts(&mut tx, id, &req.account_ids, target.currency).await?;
-    let others = load_goals(&mut tx, id).await?;
-    let color = (1..=COLORS)
-        .min_by_key(|c| others.iter().filter(|g| g.color == *c).count())
-        .unwrap_or(1);
     let goal = SavingsGoal {
         id: Uuid::now_v7(),
         name,
         priority,
         target,
         account_ids: req.account_ids,
-        color,
     };
     sqlx::query(
         "INSERT INTO savings_goals
-             (id, portfolio_id, name, priority, target_amount, target_currency, color)
-         VALUES (?, ?, ?, ?, ?, ?, ?)",
+             (id, portfolio_id, name, priority, target_amount, target_currency)
+         VALUES (?, ?, ?, ?, ?, ?)",
     )
     .bind(goal.id.to_string())
     .bind(id.to_string())
@@ -230,7 +221,6 @@ pub async fn create_savings_goal(
     .bind(goal.priority)
     .bind(goal.target.amount.to_string())
     .bind(goal.target.currency.as_str())
-    .bind(goal.color)
     .execute(&mut *tx)
     .await?;
     link_accounts(&mut tx, goal.id, &goal.account_ids).await?;

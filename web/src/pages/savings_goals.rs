@@ -10,7 +10,7 @@ use ferrofolio_types::portfolio::{
 };
 use ferrofolio_types::savings::{LOWEST_PRIORITY, free, percentages, progress, rebalance};
 use ferrofolio_types::{Currency, Money, WeightingMode};
-use leptos::ev::PointerEvent;
+use leptos::ev::{KeyboardEvent, PointerEvent};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use rust_decimal::Decimal;
@@ -263,64 +263,143 @@ impl Savings {
     }
 }
 
-fn goal_color(goal: &SavingsGoal) -> String {
-    format!("--goal: var(--goal-{})", goal.color)
-}
-
-fn width(part: Decimal, whole: Decimal) -> String {
+fn percent(part: Decimal, whole: Decimal) -> f64 {
     let share = part.checked_div(whole).unwrap_or_default() * Decimal::ONE_HUNDRED;
-    format!("width: {}%", share.to_f64().unwrap_or(0.0).clamp(0.0, 100.0))
+    share.to_f64().unwrap_or(0.0).clamp(0.0, 100.0)
 }
 
-/// A goal's accounts share its colour, the first in full strength.
-fn shade(position: usize) -> &'static str {
-    ["opacity: 1", "opacity: .55", "opacity: .3", "opacity: .18"][position % 4]
+/// A part of a bar. Money that is not used is drawn like an empty track.
+#[derive(Clone, PartialEq)]
+struct Part {
+    share: f64,
+    used: bool,
+    /// Name and amount, shown while the part is pointed at.
+    about: Option<(String, String)>,
 }
 
-/// Parts of a whole side by side, as CSS for the part's colour and width.
-fn stacked_bar(parts: Vec<String>, class: &str, label: String) -> impl IntoView + use<> {
+/// The part to show next when an arrow key is pressed.
+fn step(parts: &[Part], from: Option<usize>, forward: bool) -> Option<usize> {
+    let shown = |i: &usize| parts[*i].about.is_some();
+    let last = parts.len();
+    if forward {
+        (from.map_or(0, |i| i + 1)..last).find(shown).or(from)
+    } else {
+        (0..from.unwrap_or(last)).rev().find(shown).or(from)
+    }
+}
+
+/// Parts of a whole side by side. What a part stands for shows on hover, on a
+/// tap or with the arrow keys.
+#[component]
+fn StackedBar(parts: Vec<Part>, #[prop(optional)] large: bool, label: String) -> impl IntoView {
+    let active = RwSignal::new(None::<usize>);
+    // Thin bars get a taller area to point at than what is drawn.
+    let (area, bar) = if large {
+        ("-my-1 h-6", "h-4")
+    } else {
+        ("-my-2 h-6", "h-2")
+    };
+    let segments = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| {
+            let shown = part.about.is_some();
+            let color = if part.used { "bg-primary" } else { "bg-primary/20" };
+            let used = part.used;
+            let faded = move || used && active.get().is_some_and(|a| a != i);
+            view! {
+                <span
+                    class="group flex min-w-1 basis-0 items-center"
+                    style=format!("flex-grow: {}", part.share)
+                    on:pointerenter=move |_| active.set(shown.then_some(i))
+                >
+                    <span class=format!("w-full transition-opacity group-first:rounded-l-full group-last:rounded-r-full {color} {bar}") class=("opacity-40", faded)></span>
+                </span>
+            }
+        })
+        .collect_view();
+    let parts = StoredValue::new(parts);
+    let tooltip = move || {
+        let i = active.get()?;
+        let (center, (name, amount)) = parts.with_value(|parts| {
+            let before: f64 = parts[..i].iter().map(|p| p.share).sum();
+            Some((before + parts[i].share / 2.0, parts[i].about.clone()?))
+        })?;
+        // Shifted by its own width as far as it is along the bar, it never
+        // sticks out at either end.
+        let style = format!("left: {center:.2}%; transform: translateX(-{center:.2}%)");
+        Some(view! {
+            <div
+                class="bg-popover text-popover-foreground pointer-events-none absolute bottom-full z-10 w-max max-w-full rounded-md border px-2 py-1 text-xs shadow-md"
+                style=style
+            >
+                <div class="text-muted-foreground break-words">{name}</div>
+                <div class="font-medium tabular-nums">{amount}</div>
+            </div>
+        })
+    };
+    let on_key = move |ev: KeyboardEvent| {
+        let next = match ev.key().as_str() {
+            "ArrowRight" => parts.with_value(|p| step(p, active.get_untracked(), true)),
+            "ArrowLeft" => parts.with_value(|p| step(p, active.get_untracked(), false)),
+            "Escape" => None,
+            _ => return,
+        };
+        ev.prevent_default();
+        active.set(next);
+    };
     view! {
-        <div class=format!("bg-input flex w-full overflow-hidden {class}") role="img" aria-label=label>
-            {parts.into_iter().map(|style| view! {
-                <span class="border-card block bg-(--goal) not-last:border-r-2" style=style></span>
-            }).collect_view()}
+        <div
+            class=format!("focus-visible:ring-ring/50 relative rounded-md outline-none focus-visible:ring-[3px] {area}")
+            tabindex="0"
+            role="img"
+            aria-label=label
+            // A tap keeps the part shown until something else gets the focus.
+            on:pointerleave=move |ev| {
+                if ev.pointer_type() != "touch" {
+                    active.set(None);
+                }
+            }
+            on:pointercancel=move |_| active.set(None)
+            on:blur=move |_| active.set(None)
+            on:keydown=on_key
+        >
+            <div class="flex h-full gap-0.5">{segments}</div>
+            {tooltip}
         </div>
     }
 }
 
-fn legend_item(style: String, name: String, amount: &Money) -> impl IntoView + use<> {
-    view! {
-        <span class="inline-flex max-w-full items-center gap-2">
-            <span class="size-2.5 shrink-0 rounded-full bg-(--goal,var(--input))" style=style></span>
-            <span class="min-w-0 truncate">{name}</span>
-            <span class="-ml-1 shrink-0 tabular-nums">{short_money(amount)}</span>
-        </span>
-    }
-}
-
 /// How far a goal is, by the accounts that hold the money for it.
-pub fn goal_bar(summary: &SavingsGoalSummary) -> impl IntoView + use<> {
+fn goal_bar(summary: &SavingsGoalSummary, accounts: &[Account]) -> impl IntoView + use<> {
     let target = summary.goal.target.amount;
-    let percent = summary
-        .saved
-        .amount
-        .checked_div(target)
-        .map_or(0, |p| (p * Decimal::ONE_HUNDRED).to_u32().unwrap_or(0));
-    let parts = summary.accounts.iter().enumerate();
-    stacked_bar(
-        parts
-            .map(|(i, share)| {
-                format!(
-                    "{}; {}; {}",
-                    goal_color(&summary.goal),
-                    width(share.amount.amount, target),
-                    shade(i)
-                )
-            })
-            .collect(),
-        "h-2 rounded-full",
-        format!("{percent} Prozent erreicht"),
-    )
+    let mut parts: Vec<Part> = summary
+        .accounts
+        .iter()
+        .map(|share| {
+            let account = accounts.iter().find(|a| a.id == share.account_id);
+            Part {
+                share: percent(share.amount.amount, target),
+                used: true,
+                about: account.map(|a| (a.name.clone(), short_money(&share.amount))),
+            }
+        })
+        .collect();
+    let mut label = format!(
+        "{:.0} Prozent erreicht",
+        percent(summary.saved.amount, target).floor()
+    );
+    for (name, amount) in parts.iter().filter_map(|p| p.about.as_ref()) {
+        label += &format!(", {name} {amount}");
+    }
+    if summary.saved.amount < target || target.is_zero() {
+        parts.push(Part {
+            share: 100.0 - percent(summary.saved.amount, target),
+            used: false,
+            about: None,
+        });
+    }
+    view! { <StackedBar parts label /> }
 }
 
 /// What is left to do for a goal.
@@ -345,18 +424,8 @@ fn GoalProgress(
 ) -> impl IntoView {
     let details = move || {
         let s = summary.get()?;
-        let name = |id: Uuid| savings.account(id).map(|a| a.name).unwrap_or_default();
         let target =
             (!s.goal.target.amount.is_zero()).then(|| format!(" von {}", short_money(&s.goal.target)));
-        let legend = s
-            .accounts
-            .iter()
-            .enumerate()
-            .map(|(i, share)| {
-                let style = format!("{}; {}", goal_color(&s.goal), shade(i));
-                legend_item(style, name(share.account_id), &share.amount)
-            })
-            .collect_view();
         Some(view! {
             <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <span class="min-w-0 font-medium break-words">{s.goal.name.clone()}</span>
@@ -365,10 +434,7 @@ fn GoalProgress(
                     <span class="text-muted-foreground">{target}</span>
                 </span>
             </div>
-            {goal_bar(&s)}
-            {(!s.accounts.is_empty()).then(|| view! {
-                <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">{legend}</div>
-            })}
+            {savings.accounts.with(|accounts| goal_bar(&s, accounts))}
         })
     };
     view! {
@@ -523,7 +589,6 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
         priority: 2,
         target: Money::zero(currency),
         account_ids: Vec::new(),
-        color: 1,
     });
     let form = GoalForm::new(draft.into());
     let pending = RwSignal::new(false);
@@ -968,13 +1033,13 @@ fn GoalAccounts(
     }
 }
 
-/// What an account's money is for: one bar in the colours of the goals.
+/// What an account's money is for: one bar with a part for each goal.
 /// Nothing for an account that has no money or cannot be planned with.
 #[component]
 pub fn AccountSplit(
     savings: Savings,
     account_id: Uuid,
-    /// The large bar of the account's own page, which always shows what is free.
+    /// The large bar of the account's own page.
     #[prop(optional)]
     large: bool,
 ) -> impl IntoView {
@@ -998,33 +1063,28 @@ pub fn AccountSplit(
             return None;
         }
         let left = savings.progress.with(|goals| free(&account, goals));
+        let mut parts: Vec<Part> = parts
+            .into_iter()
+            .map(|(goal, amount)| Part {
+                share: percent(amount.amount, value.amount),
+                used: true,
+                about: Some((goal.name, short_money(&amount))),
+            })
+            .collect();
+        if left > Decimal::ZERO {
+            parts.push(Part {
+                share: percent(left, value.amount),
+                used: false,
+                about: Some(("Frei".into(), short_money(&Money::new(left, value.currency)))),
+            });
+        }
         let label = parts
             .iter()
-            .map(|(goal, amount)| format!("{} {}", goal.name, short_money(amount)))
+            .filter_map(|p| p.about.as_ref())
+            .map(|(name, amount)| format!("{name} {amount}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let bar = parts
-            .iter()
-            .map(|(goal, amount)| format!("{}; {}", goal_color(goal), width(amount.amount, value.amount)))
-            .collect();
-        let class = if large {
-            "h-8 rounded-lg"
-        } else {
-            "h-2 rounded-full"
-        };
-        Some(view! {
-            <div class="grid gap-2">
-                {stacked_bar(bar, class, label)}
-                <div class="flex flex-wrap gap-x-5 gap-y-1 text-sm">
-                    {parts.iter().map(|(goal, amount)| {
-                        legend_item(goal_color(goal), goal.name.clone(), amount)
-                    }).collect_view()}
-                    {(large || left > Decimal::ZERO).then(|| {
-                        legend_item(String::new(), "Frei".into(), &Money::new(left, value.currency))
-                    })}
-                </div>
-            </div>
-        })
+        Some(view! { <StackedBar parts large label /> })
     }
 }
 
@@ -1156,7 +1216,6 @@ fn AccountLevel(
         .map(|(position, id)| {
             let share = move || shares.with(|s| s.get(position).copied().unwrap_or(0));
             let own = move || several && mode.get() == WeightingMode::Custom;
-            let color = move || savings.goal(id).as_ref().map(goal_color);
             let name = move || format!("Anteil {}", savings.goal(id).map(|g| g.name).unwrap_or_default());
             view! {
                 <div class="grid gap-2.5">
@@ -1168,7 +1227,7 @@ fn AccountLevel(
                         </Show>
                     </GoalProgress>
                     <Show when=own>
-                        <div class="bg-muted flex items-center gap-4 rounded-lg px-4 py-1 text-sm" style=color>
+                        <div class="bg-muted flex items-center gap-4 rounded-lg px-4 py-1 text-sm">
                             <span>"Anteil"</span>
                             <input
                                 type="range"
@@ -1198,17 +1257,17 @@ fn AccountLevel(
 
 /// The goals on the start page, one bar each.
 #[component]
-pub fn GoalsGlance(goals: Vec<SavingsGoalSummary>) -> impl IntoView {
+pub fn GoalsGlance(goals: Vec<SavingsGoalSummary>, accounts: Vec<Account>) -> impl IntoView {
     goals
         .into_iter()
-        .map(|s| {
+        .map(move |s| {
             view! {
                 <div class="grid gap-1.5 text-sm">
                     <div class="flex items-baseline justify-between gap-2">
                         <span class="truncate">{s.goal.name.clone()}</span>
                         <span class="font-medium whitespace-nowrap tabular-nums">{short_money(&s.saved)}</span>
                     </div>
-                    {goal_bar(&s)}
+                    {goal_bar(&s, &accounts)}
                     <div class="text-muted-foreground text-xs tabular-nums">{goal_status(&s)}</div>
                 </div>
             }
@@ -1219,6 +1278,21 @@ pub fn GoalsGlance(goals: Vec<SavingsGoalSummary>) -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrow_keys_skip_parts_that_say_nothing() {
+        let part = |about: bool| Part {
+            share: 25.0,
+            used: true,
+            about: about.then(Default::default),
+        };
+        let parts = [part(true), part(false), part(true), part(false)];
+        let walk = |from, forward| step(&parts, from, forward);
+        assert_eq!((walk(None, true), walk(None, false)), (Some(0), Some(2)));
+        assert_eq!((walk(Some(0), true), walk(Some(2), true)), (Some(2), Some(2)));
+        assert_eq!((walk(Some(2), false), walk(Some(0), false)), (Some(0), Some(0)));
+        assert_eq!(step(&[part(false)], None, true), None);
+    }
 
     #[test]
     fn a_dragged_row_moves_the_rows_it_passes() {
