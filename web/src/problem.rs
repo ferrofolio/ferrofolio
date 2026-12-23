@@ -381,7 +381,9 @@ fn is_local(origin: &str) -> bool {
         Some(v6) => v6.split(']').next().unwrap_or_default(),
         None => host.split(':').next().unwrap_or_default(),
     };
-    name == "localhost" || name.ends_with(".localhost") || name.starts_with("127.") || name == "::1"
+    name == "localhost"
+        || name.ends_with(".localhost")
+        || name.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 fn without_query(url: &str) -> &str {
@@ -689,6 +691,7 @@ mod tests {
         for origin in [
             "http://nas:8080",
             "https://localhost.example.org",
+            "http://127.example.org:8080",
             "http://10.0.0.1",
         ] {
             assert!(!is_local(origin), "{origin}");

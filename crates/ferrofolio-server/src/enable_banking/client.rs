@@ -63,8 +63,9 @@ fn segment(s: &str) -> String {
 /// JSON in a shape unknown here may hold account data, and pages are not
 /// made to be read as text.
 fn without_message(status: StatusCode, body: &str) -> String {
-    let body = body.trim();
-    if body.is_empty() || body.starts_with(['{', '[', '"', '<']) {
+    let body = body.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let json = body.starts_with(['{', '[', '"']) || serde_json::from_str::<Value>(body).is_ok();
+    if body.is_empty() || json || body.starts_with('<') {
         return status.canonical_reason().unwrap_or("unknown error").to_owned();
     }
     body.chars().take(300).collect()
@@ -600,6 +601,12 @@ mod tests {
             r#"[{"iban":"DE89370400440532013000"#,
             r#""DE89370400440532013000""#,
             "\n<html><title>502</title></html>",
+            "1234.56",
+            "-7",
+            "true",
+            "null",
+            "\u{feff}{\"iban\":\"DE89370400440532013000\"}",
+            " \u{feff} 1234.56\n",
         ] {
             assert_eq!(without_message(status, body), "Bad Gateway", "{body}");
         }
