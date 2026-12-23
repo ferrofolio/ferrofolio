@@ -99,7 +99,7 @@ fn commit(build: &BuildInfo) -> AnyView {
 }
 
 fn version(build: &BuildInfo) -> AnyView {
-    let text = format!("v{}", build.version);
+    let text = build.version_label();
     if build.channel == BuildChannel::Release {
         external(
             format!("{REPOSITORY_URL}/releases/tag/v{}", build.version),
@@ -154,6 +154,7 @@ pub fn AboutCard() -> impl IntoView {
     let system = backend();
     let backend_build = system.as_ref().map(|s| s.build.clone());
     let split = backend_build.as_ref().is_some_and(|b| !same_build(&web, b));
+    let mismatch = backend_build.as_ref().is_some_and(|b| !web.matches(b));
     let cells: [(&str, Cell); 4] = [
         ("Version", version),
         ("Kanal", channel),
@@ -200,6 +201,11 @@ pub fn AboutCard() -> impl IntoView {
                         <dd class=if split { "col-span-2" } else { "" }>{u}</dd>
                     })}
                 </dl>
+                {mismatch.then(|| view! {
+                    <p class="mt-4 text-sm text-amber-600 dark:text-amber-400">
+                        "Web-Oberfläche und Backend stammen aus verschiedenen Ständen. Verwende für beide Images dasselbe Tag und aktualisiere beide Container."
+                    </p>
+                })}
             </CardContent>
         </Card>
     }

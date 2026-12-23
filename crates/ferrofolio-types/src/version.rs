@@ -117,6 +117,24 @@ impl BuildInfo {
         }
     }
 
+    /// An edge build carries the version of the last release, although it is
+    /// usually ahead of it.
+    pub fn version_label(&self) -> String {
+        match self.channel {
+            BuildChannel::Edge => format!("ab v{}", self.version),
+            _ => format!("v{}", self.version),
+        }
+    }
+
+    /// Whether both were built from the same source: the same commit, or the
+    /// same version when a local build does not know its commit.
+    pub fn matches(&self, other: &Self) -> bool {
+        match (&self.commit, &other.commit) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.version == other.version,
+        }
+    }
+
     pub fn commit_url(&self) -> Option<String> {
         self.commit
             .as_deref()
@@ -214,6 +232,28 @@ mod tests {
         assert!(!build("release", None).is_outdated_by("1.0.0-rc.1"));
         assert!(!build("preview", Some("26")).is_outdated_by("9.0.0"));
         assert!(!build("dev", None).is_outdated_by("9.0.0"));
+    }
+
+    #[test]
+    fn builds_match_by_commit_whatever_their_channel() {
+        let release = build("release", None);
+        assert!(release.matches(&build("edge", None)));
+
+        let mut other_commit = build("release", None);
+        other_commit.commit = Some("fedcba9876543210".into());
+        assert!(!release.matches(&other_commit));
+
+        let dev = |version| BuildInfo::from_parts(version, None, None, None, None);
+        assert!(release.matches(&dev("0.3.0")));
+        assert!(!release.matches(&dev("0.2.0")));
+    }
+
+    #[test]
+    fn edge_builds_are_not_labelled_as_a_release() {
+        assert_eq!(build("release", None).version_label(), "v0.3.0");
+        assert_eq!(build("edge", None).version_label(), "ab v0.3.0");
+        assert_eq!(build("preview", Some("26")).version_label(), "v0.3.0");
+        assert_eq!(build("dev", None).version_label(), "v0.3.0");
     }
 
     #[test]
