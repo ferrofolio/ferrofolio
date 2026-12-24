@@ -246,7 +246,18 @@ async fn requests_are_logged_without_names_and_what_was_sent() {
         assert_eq!(res.status, status, "{uri}: {}", res.body);
     }
 
-    assert_logged(&["account created", "/api/v1/instruments/search", "\"status\""]);
+    assert_logged(&["account created"]);
+    let answered = [
+        r#""method":"GET""#,
+        r#""route":"/api/v1/instruments/search""#,
+        r#""status":"#,
+    ];
+    let log = logged();
+    assert!(
+        log.lines()
+            .any(|line| answered.iter().all(|part| line.contains(part))),
+        "{answered:?} are not on one line"
+    );
     assert_not_logged(&[
         "vera.anmeldung",
         HOLDER,
