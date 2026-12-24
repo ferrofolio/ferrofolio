@@ -4,6 +4,7 @@ mod api;
 mod format;
 mod pages;
 mod passkey;
+mod problem;
 mod ui;
 
 use ferrofolio_types::SystemInfo;
@@ -11,7 +12,11 @@ use ferrofolio_types::auth::User;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
-use ui::{Card, CardDescription, CardHeader, CardTitle};
+use problem::Problem;
+use ui::{
+    Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
+    TechnicalDetails,
+};
 
 fn main() {
     console_error_panic_hook::set_once();
@@ -70,12 +75,17 @@ fn App() -> impl IntoView {
         match (system, base) {
             (Ok(info), Ok(base)) => session.system.set(Some((base, info))),
             (Err(e), _) | (_, Err(e)) => {
-                set_state.set(Loading::Failed(e.message));
+                set_state.set(Loading::Failed(e.title, e.into()));
                 return;
             }
         }
-        if let Ok(user) = api::get::<User>("/api/v1/auth/me").await {
-            session.user.set(Some(user));
+        match api::get::<User>("/api/v1/auth/me").await {
+            Ok(user) => session.user.set(Some(user)),
+            Err(e) if e.is_unauthorized() => {}
+            Err(e) => {
+                set_state.set(Loading::Failed(e.title, e.into()));
+                return;
+            }
         }
         set_state.set(Loading::Done);
     });
@@ -84,7 +94,7 @@ fn App() -> impl IntoView {
         <div class="min-h-screen">
             {move || match state.get() {
                 Loading::Pending => view! { <Centered title="Verbinde mit dem Backend …" /> }.into_any(),
-                Loading::Failed(e) => view! { <Centered title="Backend nicht erreichbar" detail=e /> }.into_any(),
+                Loading::Failed(title, problem) => view! { <Centered title problem /> }.into_any(),
                 Loading::Done => view! {
                     <Show
                         when=move || session.user.get().is_some()
@@ -101,19 +111,35 @@ fn App() -> impl IntoView {
 #[derive(Clone, PartialEq)]
 enum Loading {
     Pending,
-    Failed(String),
+    Failed(&'static str, Problem),
     Done,
 }
 
 #[component]
-fn Centered(#[prop(into)] title: String, #[prop(optional, into)] detail: String) -> impl IntoView {
+fn Centered(#[prop(into)] title: String, #[prop(optional, into)] problem: Option<Problem>) -> impl IntoView {
+    let (message, details) = problem.map(|p| (p.message, p.details)).unzip();
+    let failed = message.is_some();
     view! {
         <div class="flex min-h-screen items-center justify-center p-4">
-            <Card class="w-full max-w-sm">
+            <Card class="w-full max-w-lg">
                 <CardHeader>
                     <CardTitle>{title}</CardTitle>
-                    <CardDescription>{detail}</CardDescription>
+                    {message.map(|m| view! { <CardDescription>{m}</CardDescription> })}
                 </CardHeader>
+                {failed.then(|| view! {
+                    <CardContent class="grid justify-items-start gap-4">
+                        {details.flatten().map(|text| view! { <TechnicalDetails text open=true /> })}
+                        <Button
+                            variant=ButtonVariant::Outline
+                            size=ButtonSize::Sm
+                            on_click=Callback::new(|_| {
+                                let _ = window().location().reload();
+                            })
+                        >
+                            "Erneut versuchen"
+                        </Button>
+                    </CardContent>
+                })}
             </Card>
         </div>
     }

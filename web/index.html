@@ -58,6 +58,26 @@
         }
       })();
     </script>
+    <script>
+      window.ferrofolioCopyText = async function (text, shown) {
+        // The clipboard API is missing on plain http, which is common at home.
+        if (navigator.clipboard) {
+          try {
+            await navigator.clipboard.writeText(text);
+            return true;
+          } catch (e) {}
+        }
+        var selection = getSelection();
+        selection.selectAllChildren(shown);
+        try {
+          if (!document.execCommand("copy")) return false;
+        } catch (e) {
+          return false;
+        }
+        selection.removeAllRanges();
+        return true;
+      };
+    </script>
   </head>
   <body></body>
 </html>

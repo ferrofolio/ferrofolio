@@ -5,6 +5,7 @@
 //! Not every variant is used yet, hence the `dead_code` allowance.
 #![allow(dead_code)]
 
+mod alert;
 mod badge;
 mod button;
 mod card;
@@ -12,12 +13,13 @@ mod form;
 mod list;
 mod logo;
 
+pub use alert::{ErrorAlert, ProblemAlert, TechnicalDetails};
 pub use badge::{Badge, BadgeVariant};
 pub use button::{Button, ButtonSize, ButtonVariant};
 #[allow(unused_imports)]
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle};
 #[allow(unused_imports)]
-pub use form::{ErrorAlert, Field, Input, Label, Progress, Select, Separator};
+pub use form::{Field, Input, Label, Progress, Select, Separator};
 pub use list::LongList;
 pub use logo::Logo;
 

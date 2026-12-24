@@ -9,7 +9,7 @@ use super::investments::{Holdings, SavingsPlans, percent, signed};
 use super::performance::PerformanceCard;
 use super::shell::{Nav, Page, Section, SectionHeader};
 use crate::format::totals;
-use crate::ui::ErrorAlert;
+use crate::ui::ProblemAlert;
 use crate::{Session, api};
 
 #[component]
@@ -68,5 +68,5 @@ pub fn error_view(e: api::Error) -> AnyView {
     if e.is_unauthorized() {
         Session::get().signed_out();
     }
-    view! { <ErrorAlert message=Signal::derive(move || Some(e.message.clone())) /> }.into_any()
+    view! { <ProblemAlert problem=e /> }.into_any()
 }
