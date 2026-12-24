@@ -607,6 +607,11 @@ fn HoldingRow(
     }
 }
 
+/// The account a form selected by itself; no longer set once the user picks.
+fn suggested_account(form: InlineForm) -> RwSignal<String> {
+    form.field(7)
+}
+
 /// The depots to offer in a form, one of them selected: the one the user
 /// picked, or else the first one shown.
 fn draft_depots(
@@ -615,7 +620,7 @@ fn draft_depots(
     holdings: &[Holding],
     shown: Signal<Shown>,
 ) -> Vec<(String, String)> {
-    let (account, suggested) = (form.field(0), form.field(7));
+    let (account, suggested) = (form.field(0), suggested_account(form));
     let current = account.get_untracked();
     let picked = Some(&current)
         .filter(|c| **c != suggested.get_untracked())
@@ -754,6 +759,7 @@ fn AddHolding(
 ) -> impl IntoView {
     let choice = DepotView::get();
     let [account, name, isin, class, quantity, cost, price] = std::array::from_fn(|i| form.field(i));
+    let suggested = suggested_account(form);
     if class.get_untracked().is_empty() {
         class.set("etf".to_owned());
     }
@@ -869,7 +875,7 @@ fn AddHolding(
             <Show when=move || no_depot>
                 <p class="text-sm sm:col-span-2 lg:col-span-3">"Lege oben zuerst ein Depot an."</p>
             </Show>
-            <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots /></Field>
+            <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots on:change=move |_| suggested.set(String::new()) /></Field>
             <Field label="Name" r#for="h_name"><Input id="h_name" value=name required=true placeholder="z. B. MSCI World" /></Field>
             <Field label="ISIN" r#for="h_isin">
                 <div class="flex gap-2">
@@ -1072,6 +1078,7 @@ fn AddPlan(
 ) -> impl IntoView {
     let choice = DepotView::get();
     let [account, holding, name, amount_text, interval, day] = std::array::from_fn(|i| form.field(i));
+    let suggested = suggested_account(form);
     if interval.get_untracked().is_empty() {
         interval.set("monthly".to_owned());
         day.set("1".to_owned());
@@ -1155,7 +1162,7 @@ fn AddPlan(
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2" on:submit=submit>
-            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots /></Field>
+            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots on:change=move |_| suggested.set(String::new()) /></Field>
             <Field label="Position" r#for="sp_holding">
                 {move || view! { <Select id="sp_holding" value=holding options=holding_options.get() /> }}
             </Field>
