@@ -177,6 +177,11 @@ pub async fn delete(path: &str) -> Result<(), Error> {
     send(Method::DELETE, path, None).await.map(|_| ())
 }
 
+/// For deletions that report something back.
+pub async fn delete_with_answer<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
+    decode(send(Method::DELETE, path, None).await?)
+}
+
 /// Fetches a file (e.g. a CSV export) and hands it to the browser as a
 /// download under `filename`. The bytes are kept as they are, so a BOM
 /// for Excel survives.

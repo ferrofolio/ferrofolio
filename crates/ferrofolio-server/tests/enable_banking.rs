@@ -25,6 +25,10 @@ struct Mock {
     /// PSU user agent of each balance read (`None`: background).
     psu: Vec<Option<String>>,
     deleted: Vec<String>,
+    /// Answers the end of a session with this error instead.
+    end_error: Option<(StatusCode, &'static str)>,
+    /// The consent was revoked at the bank.
+    revoked: bool,
     /// Account and `date_from` of each bookings read; `None`: everything.
     reads: Vec<(String, Option<String>)>,
     /// Refuses to read everything.
@@ -123,6 +127,10 @@ async fn sessions(Json(body): Json<Value>) -> impl IntoResponse {
 
 async fn balances(State(m): State<Shared>, headers: HeaderMap, Path(uid): Path<String>) -> impl IntoResponse {
     let mut m = m.lock().unwrap();
+    if m.revoked {
+        let revoked = Json(json!({"error": "REVOKED_SESSION", "message": "revoked"}));
+        return (StatusCode::UNAUTHORIZED, revoked).into_response();
+    }
     if m.rate_limited {
         return (
             StatusCode::TOO_MANY_REQUESTS,
@@ -217,8 +225,12 @@ async fn transactions(
 }
 
 async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
-    m.lock().unwrap().deleted.push(id);
-    Json(json!({}))
+    let mut m = m.lock().unwrap();
+    if let Some((status, code)) = m.end_error {
+        return (status, Json(json!({"error": code, "message": "no"}))).into_response();
+    }
+    m.deleted.push(id);
+    Json(json!({})).into_response()
 }
 
 async fn mock(m: Shared) -> String {
@@ -623,19 +635,19 @@ async fn connect_a_bank_and_sync() {
     assert_eq!(status, 409, "{body}");
 
     // Disconnecting ends the session at the bank and keeps the accounts.
-    let (status, _, _) = s
+    let (status, body, _) = s
         .call(Method::DELETE, &format!("{base}/connections/{cid}"), t, None)
         .await;
-    assert_eq!(status, 204);
+    assert_eq!((status, body), (200, json!({"open_consents": []})));
     assert_eq!(m.lock().unwrap().deleted, vec!["s1".to_owned()]);
     let (_, accounts, _) = s.call(Method::GET, &format!("{base}/accounts"), t, None).await;
     assert_eq!(accounts.as_array().unwrap().len(), 2);
 
     // Removing the application removes its key.
-    let (status, _, _) = s
+    let (status, body, _) = s
         .call(Method::DELETE, "/api/v1/enable-banking/app", t, None)
         .await;
-    assert_eq!(status, 204);
+    assert_eq!((status, body), (200, json!({"open_consents": []})));
     let (_, setup, _) = s.call(Method::GET, "/api/v1/enable-banking/app", t, None).await;
     assert_eq!(setup["app"], Value::Null);
 }
@@ -731,6 +743,62 @@ fn giro_reads(m: &Shared) -> Vec<Option<String>> {
     let m = m.lock().unwrap();
     let giro = m.reads.iter().filter(|(uid, _)| uid == "acc-giro");
     giro.map(|(_, from)| from.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_refused_end_of_the_consent_is_reported() {
+    for what in ["connection", "application"] {
+        let m: Shared = Arc::default();
+        let s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let connections = format!("{}/connections", c.base);
+        let connection = s.connect_bank(&m, &c).await;
+        let uri = match what {
+            "connection" => format!("{connections}/{connection}"),
+            _ => "/api/v1/enable-banking/app".to_owned(),
+        };
+
+        // Out of reach for now: nothing is lost, so it can be tried again.
+        m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+        let (status, body, _) = s.call(Method::DELETE, &uri, t, None).await;
+        assert_eq!(status, 502, "{what}: {body}");
+        let list = s.ok(Method::GET, &connections, t, None).await;
+        assert_eq!(list.as_array().unwrap().len(), 1, "{what}");
+
+        m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
+        let body = s.ok(Method::DELETE, &uri, t, None).await;
+        let open = json!([{"bank_name": "Testbank", "valid_until": "2099-01-01T00:00:00Z"}]);
+        assert_eq!(body["open_consents"], open, "{what}");
+        let list = s.ok(Method::GET, &connections, t, None).await;
+        assert_eq!(list, json!([]), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_consent_that_is_over_is_not_reported() {
+    // Enable Banking says so when it is asked to end the consent …
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let uri = format!("{}/connections/{connection}", c.base);
+    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "CLOSED_SESSION"));
+    let body = s.ok(Method::DELETE, &uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+
+    // … or said so earlier, and now refuses for another reason.
+    let connection = s.connect_bank(&m, &c).await;
+    let uri = format!("{}/connections/{connection}", c.base);
+    m.lock().unwrap().revoked = true;
+    s.call(Method::POST, &format!("{uri}/sync"), t, None).await;
+    let connections = format!("{}/connections", c.base);
+    let list = s.ok(Method::GET, &connections, t, None).await;
+    assert_eq!(list[0]["status"], "expired");
+    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
+    let body = s.ok(Method::DELETE, &uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
 }
 
 #[tokio::test]
