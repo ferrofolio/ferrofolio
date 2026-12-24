@@ -902,7 +902,7 @@ async fn banks_can_be_disconnected_after_bank_sync_was_turned_off() {
 }
 
 #[tokio::test]
-async fn a_bank_connected_while_the_application_is_removed_is_reported() {
+async fn a_bank_connected_while_the_application_is_removed_is_disconnected_too() {
     let m: Shared = Arc::default();
     let s = Server::new(&mock(m.clone()).await).await;
     let c = s.customer().await;
@@ -923,8 +923,13 @@ async fn a_bank_connected_while_the_application_is_removed_is_reported() {
         hold.1.notify_one();
     };
     let (body, ()) = tokio::join!(remove, login);
-    let open = json!([{"bank_name": "Testbank", "valid_until": "2099-01-01T00:00:00Z"}]);
-    assert_eq!(body["open_consents"], open);
+    assert_eq!(body, json!({"open_consents": []}));
+    // The login ends the session it replaces as well.
+    assert_eq!(m.lock().unwrap().deleted.len(), 3);
+    let list = s
+        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+        .await;
+    assert_eq!(list, json!([]));
 }
 
 #[tokio::test]

@@ -149,13 +149,14 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
         async move { api::get::<EnableBankingSetup>("/api/v1/enable-banking/app").await }
     });
     let has_app = move || matches!(setup.get(), Some(Ok(EnableBankingSetup { app: Some(_), .. })));
-    let reload_setup = Callback::new(move |_: ()| {
-        setup_version.update(|v| *v += 1);
-        version.update(|v| *v += 1);
-    });
     let adding = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<Problem>);
+    let reload_setup = Callback::new(move |_: ()| {
+        error.set(None);
+        setup_version.update(|v| *v += 1);
+        version.update(|v| *v += 1);
+    });
     let open_consents = expect_context::<OpenConsents>().0;
     match outcome_from_hash() {
         Some(Ok(id)) => {

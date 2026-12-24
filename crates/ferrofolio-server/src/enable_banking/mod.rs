@@ -497,32 +497,29 @@ pub async fn save_app(
 )]
 pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Disconnected>> {
     let user_id = user.id.to_string();
-    let consents: Vec<Consent> = sqlx::query_as(
-        "SELECT id, created_by, bank_name, session_id, status, valid_until FROM bank_connections
-         WHERE created_by = ? AND session_id IS NOT NULL",
-    )
-    .bind(&user_id)
-    .fetch_all(&state.db)
-    .await?;
     let mut open_consents = Vec::new();
     let mut handled = HashSet::new();
-    for consent in consents {
+    // The user may finish connecting another bank meanwhile, so nothing is
+    // removed until no consent is left to end.
+    let mut tx = loop {
+        let mut tx = state.db.begin().await?;
+        let connected: Vec<Consent> = sqlx::query_as(
+            "DELETE FROM bank_connections WHERE created_by = ? AND session_id IS NOT NULL
+             RETURNING id, created_by, bank_name, session_id, status, valid_until",
+        )
+        .bind(&user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let next = connected
+            .into_iter()
+            .find(|c| !handled.contains(&c.connection_id));
+        let Some(consent) = next else {
+            break tx;
+        };
+        tx.rollback().await?;
         handled.insert(consent.connection_id.clone());
         open_consents.extend(end_consent(&state, consent).await?);
-    }
-    let mut tx = state.db.begin().await?;
-    // The user may have finished connecting another bank meanwhile.
-    let removed: Vec<Consent> = sqlx::query_as(
-        "DELETE FROM bank_connections WHERE created_by = ? AND session_id IS NOT NULL
-         RETURNING id, created_by, bank_name, session_id, status, valid_until",
-    )
-    .bind(&user_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let late = removed
-        .into_iter()
-        .filter(|c| !handled.contains(&c.connection_id));
-    open_consents.extend(late.filter_map(Consent::left_open));
+    };
     sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
         .bind(&user_id)
         .execute(&mut *tx)
@@ -1038,7 +1035,10 @@ async fn end_consent(state: &AppState, consent: Consent) -> ApiResult<Option<Ope
         Ok(false) => Ok(consent.left_open()),
         Err(e) => match consent.left_open() {
             Some(_) => Err(e),
-            None => Ok(None),
+            None => {
+                tracing::warn!(error = %e.for_log(), "ending a bank session that is over failed");
+                Ok(None)
+            }
         },
     }
 }
