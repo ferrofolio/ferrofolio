@@ -269,6 +269,20 @@ async fn a_useless_invitation_is_reported_before_a_weak_password() {
 }
 
 #[tokio::test]
+async fn an_account_without_a_password_cannot_change_it_whatever_the_new_one() {
+    let s = TestServer::new(&[]).await;
+    let token = s.user("alice", None).await;
+    sqlx::query("DELETE FROM credentials")
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    let body = json!({"current_password": "", "new_password": "Passwort123456"});
+    let res = s.post("/api/v1/auth/password", Some(&token), body).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}
+
+#[tokio::test]
 async fn a_password_from_before_the_rules_still_works_until_it_is_changed() {
     let s = TestServer::new(&[]).await;
     s.user("alice", None).await;

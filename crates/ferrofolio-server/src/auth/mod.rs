@@ -627,7 +627,6 @@ pub async fn change_password(
 ) -> ApiResult<StatusCode> {
     deny_in_demo(&state, "the demo password cannot be changed")?;
     password::validate(&req.new_password)?;
-    password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let stored: Option<(String,)> =
         sqlx::query_as("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
             .bind(user.id.to_string())
@@ -636,6 +635,7 @@ pub async fn change_password(
     let Some((stored,)) = stored else {
         return Err(AppError::forbidden("this account has no password"));
     };
+    password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let verified_hash = stored.clone();
     if req.current_password.len() > password::MAX_LENGTH
         || !password::verify(Some(stored), req.current_password).await?
