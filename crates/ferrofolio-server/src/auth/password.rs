@@ -1,7 +1,7 @@
 //! Password hashing with Argon2id (default parameters of the `argon2`
 //! crate). Hashing runs on the blocking pool so it never stalls requests.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::sync::OnceLock;
 
 use anyhow::Context;
@@ -66,22 +66,26 @@ pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> 
 
 /// Whether guessing takes more than 10^10 attempts.
 fn is_hard_to_guess(candidate: &str, personal: &[&str]) -> bool {
-    let judged: String = without_umlauts(candidate).chars().take(JUDGED_CHARS).collect();
+    let judged: String = composed(candidate).chars().take(JUDGED_CHARS).collect();
     let folded = fold(&judged);
     let reversed: String = folded.chars().rev().collect();
-    let occurs = |word: &String| {
-        let word = fold(word);
-        folded.contains(&word) || reversed.contains(&word)
+    let matters = |word: &str| {
+        let folded_word = fold(word);
+        word.chars().count() > 2 && (folded.contains(&folded_word) || reversed.contains(&folded_word))
     };
 
     let names: Vec<String> = personal
         .iter()
-        .map(|name| without_umlauts(&name.to_lowercase()))
+        .map(|name| composed(&name.to_lowercase()))
+        .flat_map(|name| [spelled_out(&name), with_umlauts(&name), name])
         .collect();
-    let parts: Vec<&str> = names
+    let parts: BTreeSet<&str> = names
         .iter()
-        .flat_map(|name| name.split(|c: char| !c.is_alphabetic()))
-        .filter(|part| part.chars().count() > 2)
+        .flat_map(|name| {
+            name.split(|c: char| !c.is_alphanumeric())
+                .chain(name.split(|c: char| !c.is_alphabetic()))
+        })
+        .filter(|part| matters(part))
         .collect();
     // A separator would count as one more piece to guess.
     let pairs = parts.iter().flat_map(|a| {
@@ -92,22 +96,20 @@ fn is_hard_to_guess(candidate: &str, personal: &[&str]) -> bool {
     let mut words: Vec<String> = parts
         .iter()
         .copied()
+        .chain(names.iter().map(String::as_str))
         .chain(COMMON)
         .map(str::to_owned)
-        .chain(names.iter().filter(|name| name.chars().count() > 2).cloned())
         .chain(pairs)
-        .filter(occurs)
+        .filter(|word| matters(word))
         .collect();
     // zxcvbn ranks words by position, and the last of equal words counts.
     // Words that do not matter keep their place but not their cost.
     let mut ranked: HashSet<String> = words.iter().cloned().collect();
     words.extend(GERMAN.lines().map(|word| {
-        let word = without_umlauts(word);
-        if occurs(&word) && ranked.insert(word.clone()) {
-            word
-        } else {
-            String::new()
-        }
+        [word.to_owned(), spelled_out(word)]
+            .into_iter()
+            .find(|word| matters(word) && ranked.insert(word.clone()))
+            .unwrap_or_default()
     }));
 
     let words: Vec<&str> = words.iter().map(String::as_str).collect();
@@ -135,24 +137,29 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-/// One spelling for all: `ue` for `ü`, whether that is one character or a
-/// `u` with combining dots.
-fn without_umlauts(text: &str) -> String {
-    let mut plain = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            'ä' => plain.push_str("ae"),
-            'ö' => plain.push_str("oe"),
-            'ü' => plain.push_str("ue"),
-            'Ä' => plain.push_str("Ae"),
-            'Ö' => plain.push_str("Oe"),
-            'Ü' => plain.push_str("Ue"),
-            'ß' => plain.push_str("ss"),
-            '\u{308}' => plain.push('e'),
-            c => plain.push(c),
-        }
-    }
-    plain
+/// Some systems type an umlaut as a letter with combining dots.
+fn composed(text: &str) -> String {
+    text.replace("a\u{308}", "ä")
+        .replace("o\u{308}", "ö")
+        .replace("u\u{308}", "ü")
+        .replace("A\u{308}", "Ä")
+        .replace("O\u{308}", "Ö")
+        .replace("U\u{308}", "Ü")
+}
+
+fn spelled_out(word: &str) -> String {
+    word.replace('ä', "ae")
+        .replace('ö', "oe")
+        .replace('ü', "ue")
+        .replace('ß', "ss")
+}
+
+/// Usernames cannot have umlauts, but the password of `schroeder` can.
+fn with_umlauts(word: &str) -> String {
+    word.replace("ae", "ä")
+        .replace("oe", "ö")
+        .replace("ue", "ü")
+        .replace("ss", "ß")
 }
 
 pub async fn hash(password: String) -> anyhow::Result<String> {
@@ -254,6 +261,10 @@ mod tests {
             "Schluesselbund1",
             "Glu\u{308}ckwunsch2026!",
             "Icherstmalschluss",
+            "Überraschung2026",
+            "SCHÜLERZEITUNG26",
+            "STRAẞENBAHN2026!",
+            "hcsnuwkcülG2026!",
         ] {
             assert!(!is_hard_to_guess(candidate, &[]), "{candidate}");
         }
@@ -285,6 +296,10 @@ mod tests {
             ("Kowalczyk-2026!", ["kowalczyk77", "kowalczyk77"]),
             ("Schröder-2026!!!", ["schroeder", "schroeder"]),
             ("Schroeder-2026!!!", ["max", "Schro\u{308}der"]),
+            ("Erika.Mustermann-85", ["erika", "Erika Mustermann"]),
+            ("rellüM-1985!!!", ["jmueller", "Jürgen Müller"]),
+            ("b4by5h4rk-2026", ["b4by5h4rk", "b4by5h4rk"]),
+            ("b4by5h4rk-2026", ["tom.b4by5h4rk", "Tom"]),
         ] {
             assert!(!is_hard_to_guess(candidate, &personal), "{candidate}");
         }
