@@ -504,7 +504,9 @@ pub async fn book_due(db: &SqlitePool, today: NaiveDate) -> anyhow::Result<usize
     for (id,) in accounts {
         match book_account(db, &id, today).await {
             Ok(n) => booked += n,
-            Err(e) => tracing::warn!(account = %id, error = %e, "automatic interest booking failed"),
+            Err(e) => {
+                tracing::warn!(account = %id, error = %e.for_log(), "automatic interest booking failed")
+            }
         }
     }
     Ok(booked)

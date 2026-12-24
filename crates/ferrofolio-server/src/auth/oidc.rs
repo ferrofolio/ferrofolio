@@ -20,8 +20,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
 use openidconnect::{
-    AuthorizationCode, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet, EndpointNotSet, EndpointSet,
-    IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope, TokenResponse,
+    AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
+    EndpointNotSet, EndpointSet, IssuerUrl, Nonce, PkceCodeChallenge, PkceCodeVerifier, RedirectUrl, Scope,
+    TokenResponse,
 };
 use serde::Deserialize;
 use tokio::sync::RwLock;
@@ -330,8 +331,8 @@ pub async fn callback(
                 _ => "failed",
             };
             match &e {
-                AppError::Internal(err) => tracing::error!(error = ?err, "single sign-on failed"),
-                other => tracing::info!(error = %other, "single sign-on refused"),
+                AppError::Internal(_) => tracing::error!(error = %e.for_log(), "single sign-on failed"),
+                _ => tracing::info!(error = %e.for_log(), "single sign-on refused"),
             }
             return_to.query_pairs_mut().append_pair("login_error", code);
             Ok(redirect(&return_to, vec![clear]))
@@ -366,7 +367,10 @@ async fn finish(
     params: CallbackParams,
 ) -> ApiResult<Option<HeaderValue>> {
     if let Some(error) = params.error {
-        return Err(AppError::forbidden(format!("the provider refused: {error}")));
+        return Err(AppError::forbidden(format!(
+            "the provider refused: {}",
+            error_code(&error)
+        )));
     }
     if params.state.as_deref() != Some(flow.csrf.as_str()) {
         return Err(AppError::forbidden("state mismatch"));
@@ -384,13 +388,13 @@ async fn finish(
         .set_pkce_verifier(flow.verifier)
         .request_async(&state.auth.oidc.http)
         .await
-        .map_err(|e| AppError::forbidden(format!("code exchange failed: {e}")))?;
+        .map_err(|e| AppError::forbidden(format!("code exchange failed: {}", exchange_failure(e))))?;
     let id_token = token
         .id_token()
         .ok_or_else(|| AppError::forbidden("the provider sent no ID token"))?;
     let claims = id_token
         .claims(&client.id_token_verifier(), &flow.nonce)
-        .map_err(|e| AppError::forbidden(format!("invalid ID token: {e}")))?;
+        .map_err(|e| AppError::forbidden(format!("invalid ID token: {}", claims_failure(&e))))?;
     let identity = Identity {
         issuer: claims.issuer().as_str().to_owned(),
         subject: claims.subject().as_str().to_owned(),
@@ -426,6 +430,46 @@ async fn finish(
     // Fails if the identity was unlinked since `sign_in_or_up` looked it up.
     let res = start_session_checked(state, user_id, headers, StatusCode::OK, Some((&cred_id, None))).await?;
     Ok(res.headers().get(header::SET_COOKIE).cloned())
+}
+
+/// An OAuth error code such as `access_denied`; a provider can put any text
+/// in its place.
+fn error_code(code: &str) -> &str {
+    let is_code = (1..=64).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_');
+    if is_code { code } else { "unknown error code" }
+}
+
+type ExchangeError = openidconnect::RequestTokenError<
+    openidconnect::HttpClientError<openidconnect::reqwest::Error>,
+    openidconnect::StandardErrorResponse<openidconnect::core::CoreErrorResponseType>,
+>;
+
+/// The reason without the provider's description, which may name the user,
+/// and without its answer, which may hold tokens.
+fn exchange_failure(e: ExchangeError) -> String {
+    use openidconnect::{HttpClientError, RequestTokenError};
+    match e {
+        RequestTokenError::ServerResponse(r) => error_code(r.error().as_ref()).to_owned(),
+        RequestTokenError::Request(HttpClientError::Reqwest(e)) => {
+            format!("{:#}", anyhow::Error::new((*e).without_url()))
+        }
+        RequestTokenError::Request(_) => "the request failed".into(),
+        RequestTokenError::Parse(..) | RequestTokenError::Other(_) => "unexpected answer".into(),
+    }
+}
+
+/// The failed check without the claim itself.
+fn claims_failure(e: &ClaimsVerificationError) -> &'static str {
+    match e {
+        ClaimsVerificationError::Expired(_) => "expired",
+        ClaimsVerificationError::InvalidAudience(_) => "wrong audience",
+        ClaimsVerificationError::InvalidIssuer(_) => "wrong issuer",
+        ClaimsVerificationError::InvalidNonce(_) => "wrong nonce",
+        ClaimsVerificationError::InvalidSubject(_) => "wrong subject",
+        ClaimsVerificationError::SignatureVerification(_) => "bad signature",
+        ClaimsVerificationError::Unsupported(_) => "unsupported token",
+        _ => "refused",
+    }
 }
 
 /// Reads the `groups` claim from a JWT's payload.
@@ -523,7 +567,7 @@ async fn sign_in_or_up(
     .await?;
     admission.consume(&mut tx, user_id).await?;
     tx.commit().await?;
-    tracing::info!(%user_id, username, admin = admission.admin, "account created with single sign-on");
+    tracing::info!(%user_id, admin = admission.admin, "account created with single sign-on");
     Ok((user_id, cred_id))
 }
 
@@ -569,6 +613,32 @@ fn sanitize_username(wanted: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exchange_failures_name_the_reason_but_not_the_providers_words() {
+        use openidconnect::core::CoreErrorResponseType;
+        use openidconnect::{RequestTokenError, StandardErrorResponse};
+        let refused = |code| {
+            RequestTokenError::ServerResponse(StandardErrorResponse::new(
+                code,
+                Some("Vera Geheim is locked".into()),
+                None,
+            ))
+        };
+        for (error, reason) in [
+            (refused(CoreErrorResponseType::InvalidClient), "invalid_client"),
+            (
+                refused(CoreErrorResponseType::Extension("Vera Geheim".into())),
+                "unknown error code",
+            ),
+            (
+                RequestTokenError::Other("id_token=ey.secret".into()),
+                "unexpected answer",
+            ),
+        ] {
+            assert_eq!(exchange_failure(error), reason);
+        }
+    }
 
     #[test]
     fn usernames_from_the_provider_are_made_valid() {

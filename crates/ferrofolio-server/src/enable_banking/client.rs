@@ -45,11 +45,6 @@ fn network(e: reqwest::Error) -> EbError {
     EbError::Network(format!("{:#}", anyhow::Error::new(e.without_url())))
 }
 
-/// serde quotes the offending value, which may be an amount or a name.
-fn unexpected(e: &serde_json::Error) -> String {
-    format!("unexpected answer (line {}, column {})", e.line(), e.column())
-}
-
 /// One path segment, percent-encoded.
 fn segment(s: &str) -> String {
     s.bytes()
@@ -120,10 +115,27 @@ pub enum EbError {
         code: Option<String>,
         message: String,
     },
+    /// Only the place: serde quotes the value there, which may be an amount
+    /// or a name.
+    #[error("Enable Banking answered {status}: unexpected answer (line {line}, column {column})")]
+    Unexpected { status: u16, line: usize, column: usize },
     #[error("cannot reach Enable Banking: {0}")]
     Network(String),
     #[error("the bank sent more than {MAX_PAGES} pages of bookings; nothing was saved")]
     TooManyPages,
+}
+
+impl EbError {
+    /// Without the message, in which banks name accounts and people.
+    pub fn for_log(&self) -> String {
+        match self {
+            Self::Api { status, code, .. } => {
+                let code = code.as_deref().unwrap_or("no code");
+                format!("Enable Banking answered {status} ({code})")
+            }
+            other => other.to_string(),
+        }
+    }
 }
 
 fn refused(status: u16, code: &str, message: String) -> EbError {
@@ -231,10 +243,10 @@ impl Client {
         let text = res.text().await.map_err(network)?;
         if status.is_success() {
             let text = if text.trim().is_empty() { "null" } else { &text };
-            return serde_json::from_str(text).map_err(|e| EbError::Api {
+            return serde_json::from_str(text).map_err(|e| EbError::Unexpected {
                 status: status.as_u16(),
-                code: None,
-                message: unexpected(&e),
+                line: e.line(),
+                column: e.column(),
             });
         }
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -538,9 +550,17 @@ mod tests {
     }
 
     #[test]
-    fn unexpected_answers_do_not_quote_the_value() {
-        let e = serde_json::from_str::<Vec<String>>("[1234.56]").unwrap_err();
-        assert_eq!(unexpected(&e), "unexpected answer (line 1, column 8)");
+    fn the_log_gets_the_banks_code_but_not_its_message() {
+        for (code, logged) in [
+            ("ASPSP_ERROR", "Enable Banking answered 400 (ASPSP_ERROR)"),
+            ("DE89370400440532013000", "Enable Banking answered 400 (no code)"),
+            ("Vera Geheim", "Enable Banking answered 400 (no code)"),
+            ("", "Enable Banking answered 400 (no code)"),
+        ] {
+            let error = refused(400, code, "DE02120300000000202051 is locked".into());
+            assert!(error.to_string().contains("DE02120300000000202051"));
+            assert_eq!(error.for_log(), logged);
+        }
     }
 
     #[test]

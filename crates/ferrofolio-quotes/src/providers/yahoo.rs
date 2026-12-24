@@ -44,7 +44,7 @@ impl Yahoo {
             return Err(Error::NotFound);
         }
         let text = res.error_for_status()?.text().await?;
-        let body: ChartBody = serde_json::from_str(&text).map_err(|e| Error::Parse(e.to_string()))?;
+        let body: ChartBody = serde_json::from_str(&text)?;
         body.chart
             .result
             .and_then(|mut r| (!r.is_empty()).then(|| r.remove(0)))
@@ -67,7 +67,7 @@ impl Yahoo {
             .error_for_status()?
             .text()
             .await?;
-        let body: SearchBody = serde_json::from_str(&text).map_err(|e| Error::Parse(e.to_string()))?;
+        let body: SearchBody = serde_json::from_str(&text)?;
         Ok(body.quotes)
     }
 
