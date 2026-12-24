@@ -31,16 +31,19 @@ pub fn depots(accounts: &[Account], holdings: &[Holding]) -> Vec<Account> {
 }
 
 /// The accounts to add positions and savings plans to: the depots, or any
-/// account as long as there is none. One `picked` then stays on offer.
+/// account as long as there is no securities account. One `picked` then
+/// stays on offer.
 pub fn depot_options(
     accounts: &[Account],
     holdings: &[Holding],
     picked: Option<Uuid>,
 ) -> Vec<(String, String)> {
-    let none = depots(accounts, holdings).is_empty();
+    let any = !accounts
+        .iter()
+        .any(|a| !a.archived && a.kind == AccountKind::Brokerage);
     accounts
         .iter()
-        .filter(|a| !a.archived && (none || is_depot(a, holdings) || picked == Some(a.id)))
+        .filter(|a| !a.archived && (any || is_depot(a, holdings) || picked == Some(a.id)))
         .map(|a| (a.id.to_string(), a.name.clone()))
         .collect()
 }
@@ -528,6 +531,7 @@ mod tests {
             options(&[&giro, &other, &archived], &[], None),
             ["Konto 2", "Konto 4"]
         );
+        assert_eq!(options(&[&giro, &other], &held, None), ["Konto 2", "Konto 4"]);
         // Picked while there was no depot yet.
         assert_eq!(
             options(&[&depot, &giro, &other], &[], Some(4)),

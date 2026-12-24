@@ -762,6 +762,7 @@ fn AddHolding(
     let suggested = suggested_account(form);
     if class.get_untracked().is_empty() {
         class.set("etf".to_owned());
+        hit.set(None);
     }
     let pending = form.pending;
     let error = form.error;
@@ -777,6 +778,8 @@ fn AddHolding(
             return;
         }
         searching.set(true);
+        error.set(None);
+        let failed = form.failed();
         spawn_local(async move {
             let path = format!(
                 "/api/v1/instruments/search?q={}",
@@ -787,15 +790,10 @@ fn AddHolding(
             match res {
                 Ok(found) if found.is_empty() => {
                     hits.set(Vec::new());
-                    error.set(Some(
-                        "Nichts gefunden. Du kannst die Position trotzdem anlegen.".into(),
-                    ));
+                    failed("Nichts gefunden. Du kannst die Position trotzdem anlegen.".into());
                 }
-                Ok(found) => {
-                    error.set(None);
-                    hits.set(found);
-                }
-                Err(e) => error.set(Some(e.message)),
+                Ok(found) => hits.set(found),
+                Err(e) => failed(e.message),
             }
         });
     };
@@ -1086,10 +1084,12 @@ fn AddPlan(
     let pending = form.pending;
     let error = form.error;
     let picked = holding.get_untracked();
-    if !picked.is_empty() && !holdings.iter().any(|h| h.id.to_string() == picked) {
+    let depot = account.get_untracked();
+    let offered = |h: &Holding| h.id.to_string() == picked && h.account_id.to_string() == depot;
+    if !picked.is_empty() && !holdings.iter().any(offered) {
         holding.set(String::new());
         error.set(Some(
-            "Die gewählte Position gibt es nicht mehr. Wähle eine andere oder benenne den Sparplan.".into(),
+            "Die gewählte Position steht nicht mehr zur Auswahl. Wähle eine andere oder benenne den Sparplan.".into(),
         ));
     }
     let interval_options: Vec<(String, String)> = INTERVALS
