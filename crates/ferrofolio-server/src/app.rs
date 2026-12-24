@@ -49,7 +49,9 @@ pub fn router(config: Config, db: SqlitePool) -> anyhow::Result<Router> {
 
 pub fn router_with(state: AppState) -> Router {
     let cors = cors_layer(&state.config.cors_origins);
-    api::routes(state).layer(TraceLayer::new_for_http()).layer(cors)
+    api::routes(state)
+        .layer(TraceLayer::new_for_http().make_span_with(crate::logging::request_span))
+        .layer(cors)
 }
 
 fn cors_layer(origins: &[String]) -> CorsLayer {

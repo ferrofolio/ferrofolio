@@ -21,6 +21,7 @@ use wasm_bindgen::JsCast;
 use super::detail::segmented_with;
 use crate::api;
 use crate::format::{parse_amount, short_amount, short_money, short_totals};
+use crate::problem::Problem;
 use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input, Select,
     Separator,
@@ -172,7 +173,7 @@ pub struct Savings {
     sync: StoredValue<Rc<RefCell<Sync>>, LocalStorage>,
     /// How many changes the server has answered.
     answered: RwSignal<u32>,
-    error: RwSignal<Option<String>>,
+    error: RwSignal<Option<Problem>>,
 }
 
 impl Savings {
@@ -274,7 +275,7 @@ impl Savings {
                 self.count_answer();
                 if let Err(e) = result {
                     self.show(&sync.borrow());
-                    let _ = self.error.try_set(Some(e.message));
+                    let _ = self.error.try_set(Some(e.into()));
                     self.refresh().await;
                 }
             }
@@ -735,7 +736,7 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                     let _ = close.try_run(());
                 }
                 Err(e) => {
-                    let _ = form.error.try_set(Some(e.message));
+                    let _ = form.error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }
@@ -756,7 +757,7 @@ struct GoalForm {
     name: RwSignal<String>,
     target: RwSignal<String>,
     priority: RwSignal<String>,
-    error: RwSignal<Option<String>>,
+    error: RwSignal<Option<Problem>>,
 }
 
 impl GoalForm {

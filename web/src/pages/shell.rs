@@ -6,9 +6,10 @@ use leptos::task::spawn_local;
 use uuid::Uuid;
 
 use super::savings_goals::SavingsStores;
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Logo,
+    CardTitle, ErrorAlert, Field, Input, Logo, ProblemAlert,
 };
 use crate::{Session, ThemeToggle, api};
 
@@ -248,7 +249,7 @@ pub fn Shell() -> impl IntoView {
     let loaded = RwSignal::new(false);
     // A failed load is not an empty account: it gets a retry, not the
     // first-portfolio form.
-    let load_error = RwSignal::new(None::<String>);
+    let load_error = RwSignal::new(None::<Problem>);
     let load = move || {
         load_error.set(None);
         spawn_local(async move {
@@ -260,7 +261,7 @@ pub fn Shell() -> impl IntoView {
                     portfolios.follow(page.get_untracked());
                     loaded.set(true);
                 }
-                Err(e) => load_error.set(Some(e.message)),
+                Err(e) => load_error.set(Some(e.into())),
             }
         });
     };
@@ -271,7 +272,7 @@ pub fn Shell() -> impl IntoView {
         }
     });
 
-    let logout_error = RwSignal::new(None::<String>);
+    let logout_error = RwSignal::new(None::<Problem>);
     let logout = move |_| {
         spawn_local(async move {
             // Only show the login page once the server has ended the session
@@ -279,7 +280,7 @@ pub fn Shell() -> impl IntoView {
             match api::post_empty("/api/v1/auth/logout").await {
                 Ok(()) => session.signed_out(),
                 Err(e) if e.is_unauthorized() => session.signed_out(),
-                Err(e) => logout_error.set(Some(format!("Abmelden fehlgeschlagen: {}", e.message))),
+                Err(e) => logout_error.set(Some(Problem::from(e).prefixed("Abmelden fehlgeschlagen"))),
             }
         });
     };
@@ -340,10 +341,10 @@ pub fn Shell() -> impl IntoView {
         // One column that may shrink below its content, so a wide row never
         // makes the whole page wider than the screen.
         <main class="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-6 px-4 py-8">
-            {move || logout_error.get().map(|e| view! { <p class="text-destructive text-sm">{e}</p> })}
+            <ErrorAlert message=logout_error.into() />
             {move || load_error.get().map(|e| view! {
                 <div class="grid justify-items-start gap-3">
-                    <ErrorAlert message=Signal::derive(move || Some(format!("Portfolios konnten nicht geladen werden: {e}"))) />
+                    <ProblemAlert problem=e.prefixed("Portfolios konnten nicht geladen werden") />
                     <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| load())>
                         "Erneut versuchen"
                     </Button>
@@ -418,7 +419,7 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
     } else {
         String::new()
     });
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let req = CreatePortfolio {
@@ -432,7 +433,7 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
                     portfolios.list.update(|l| l.push(p));
                     name.set(String::new());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };

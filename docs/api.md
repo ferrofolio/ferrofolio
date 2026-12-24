@@ -23,6 +23,12 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 
 Portfolios that are not shared with a user answer 404, admins included.
 
+Errors have a JSON body with a stable `code` and a `message`. Internal
+errors (500) also carry an `error_id`, under which the backend's log names the
+cause. The answer itself has it as `cause` only if the backend checked the
+login for this request and it is an admin's. Everyone else, routes that never
+look at the login (such as `system`) and demo servers get the `error_id` alone.
+
 A savings goal has a `target`, a `priority` from 1 to 5 and the accounts it
 draws on (`account_ids`, in the target's currency, no credit cards). Nothing is
 booked: the `summary` works out from the current account values what each goal

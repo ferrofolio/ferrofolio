@@ -23,6 +23,7 @@ use super::savings_goals::{AccountGoals, Savings};
 use super::shell::{Nav, Page};
 use crate::api;
 use crate::format::{amount, money, parse_amount};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, LongList, Select,
@@ -252,7 +253,7 @@ pub struct InlineForm {
     pub open: RwSignal<bool>,
     opened: RwSignal<u32>,
     pub pending: RwSignal<bool>,
-    pub error: RwSignal<Option<String>>,
+    pub error: RwSignal<Option<Problem>>,
     fields: [RwSignal<String>; 8],
     owner: StoredValue<Option<Owner>, LocalStorage>,
 }
@@ -322,7 +323,7 @@ fn facts<K: Into<String>>(rows: Vec<(K, String)>) -> impl IntoView {
 
 fn stat(label: &'static str, value: String, class: &'static str) -> impl IntoView {
     view! {
-        <div class="grid gap-1 rounded-lg border p-3">
+        <div class="grid content-start gap-1 rounded-lg border p-3">
             <div class="text-muted-foreground text-xs">{label}</div>
             <div class=format!("font-semibold tabular-nums {class}")>{value}</div>
         </div>
@@ -558,7 +559,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         ),
     ];
     let hid = h.id;
-    let delete_error = RwSignal::new(None::<String>);
+    let delete_error = RwSignal::new(None::<Problem>);
     let delete = move |_| {
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
@@ -568,7 +569,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                 }
                 Ok(()) => {}
                 Err(e) => {
-                    let _ = delete_error.try_set(Some(e.message));
+                    let _ = delete_error.try_set(Some(e.into()));
                 }
             }
         });
@@ -660,10 +661,10 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         </div>
         <EntityPerformance pid holding=hid />
         <div class="grid gap-6 lg:grid-cols-5">
-            <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
+            <div class="flex flex-col gap-6 lg:col-span-3">
                 <Transactions pid hid=h.id ledger=ledger.transactions currency can_edit reload />
             </div>
-            <div class="flex flex-col gap-6 [&>*:first-child]:flex-1 lg:col-span-2">
+            <div class="flex flex-col gap-6 lg:col-span-2">
                 <Card>
                     <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>
@@ -707,7 +708,7 @@ fn Transactions(
     // Page-level, so a reload keeps an open draft and a save under way.
     let form = expect_context::<InlineForm>();
     let adding = form.open;
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let empty = ledger.is_empty();
     view! {
         <Card>
@@ -762,7 +763,7 @@ fn Transactions(
                         spawn_local(async move {
                             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions/{tid}")).await {
                                 Ok(()) => { let _ = reload.try_run(()); }
-                                Err(e) => { let _ = error.try_set(Some(e.message)); }
+                                Err(e) => { let _ = error.try_set(Some(e.into())); }
                             }
                         });
                     };
@@ -872,7 +873,7 @@ fn AddTransaction(
                     let _ = done.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }
@@ -1123,7 +1124,7 @@ fn AccountView(
     let form = expect_context::<InlineForm>();
     let adding = form.open;
     let account_for_form = a.clone();
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let aid = a.id;
     let no_balances = balances.is_empty();
     // Change against the previous (older) balance.
@@ -1148,7 +1149,7 @@ fn AccountView(
                         let _ = reload.try_run(());
                     }
                     Err(e) => {
-                        let _ = error.try_set(Some(e.message));
+                        let _ = error.try_set(Some(e.into()));
                     }
                 }
             });
@@ -1176,7 +1177,7 @@ fn AccountView(
 
     view! {
         <div class="grid gap-6 lg:grid-cols-5">
-            <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
+            <div class="flex flex-col gap-6 lg:col-span-3">
                 {brokerage.then(|| {
                     let empty = holdings.is_empty();
                     view! {
@@ -1240,7 +1241,7 @@ fn AccountView(
                     <Bookings pid aid currency=a.currency bookings shown=bookings_shown previous=suggest can_edit reload />
                 })}
             </div>
-            <div class="flex flex-col gap-6 [&>*]:flex-1 lg:col-span-2">
+            <div class="flex flex-col gap-6 lg:col-span-2">
                 <Card>
                     <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>

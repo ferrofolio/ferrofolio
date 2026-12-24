@@ -78,6 +78,9 @@ docker compose up -d
 The backend listens on port 8080; the web UI on port 3000. Remove the `web`
 service for a headless install.
 
+The example uses one host name for both. For that, your reverse proxy has to
+send `/api/` to the backend and everything else to the web UI.
+
 The first account created on an empty server becomes admin. If
 `FERROFOLIO_ADMIN_USERS` is set, only one of those usernames can claim it.
 After that, `FERROFOLIO_SIGNUP` decides who may sign up. With the default
