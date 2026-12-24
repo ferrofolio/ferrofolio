@@ -94,7 +94,7 @@ mod tests {
             .connect("sqlite::memory:")
             .await
             .unwrap();
-        MIGRATIONS.run_to(10, &pool).await.unwrap();
+        MIGRATIONS.run_to(13, &pool).await.unwrap();
         sqlx::raw_sql(
             "INSERT INTO portfolios (id, name) VALUES ('p', 'Mine');
              INSERT INTO accounts (id, portfolio_id, name, kind, currency, archived) VALUES
@@ -114,7 +114,8 @@ mod tests {
                  ('car', 'p', 'Car', 'custom', '20000', 'EUR', '5'),
                  ('trip', 'p', 'Trip', 'custom', NULL, NULL, '6'),
                  ('mixed', 'p', 'Mixed', 'custom', NULL, NULL, '7'),
-                 ('huge', 'p', 'Huge', 'custom', NULL, NULL, '8');
+                 ('huge', 'p', 'Huge', 'custom', NULL, NULL, '8'),
+                 ('partly', 'p', 'Partly archived', 'custom', NULL, NULL, '9');
              INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES
                  ('savings', 'emergency', 0, 'fixed', '6000'),
                  ('savings', 'holiday', 1, 'remainder', NULL),
@@ -126,7 +127,9 @@ mod tests {
                  ('dollars', 'mixed', 2, 'fixed', '100'),
                  ('depot', 'mixed', 2, 'fixed', '300'),
                  ('savings', 'huge', 2, 'fixed', '50000000000000000000000000000'),
-                 ('depot', 'huge', 3, 'fixed', '50000000000000000000000000000');",
+                 ('depot', 'huge', 3, 'fixed', '50000000000000000000000000000'),
+                 ('depot', 'partly', 4, 'fixed', '200'),
+                 ('old', 'partly', 0, 'fixed', '700');",
         )
         .execute(&pool)
         .await
@@ -156,6 +159,8 @@ mod tests {
                 goal("mixed", 1, "300.00", "EUR"),
                 // The sum would not fit a `Decimal`, and nothing could read it.
                 goal("huge", 1, "100000000000000.00", "EUR"),
+                // An archived account never counted.
+                goal("partly", 1, "200.00", "EUR"),
             ]
         );
         let links: Vec<(String, String, i64)> = sqlx::query_as(
@@ -179,6 +184,8 @@ mod tests {
                 link("huge", "depot", 0),
                 link("huge", "savings", 1),
                 link("mixed", "depot", 0),
+                link("partly", "depot", 0),
+                link("partly", "old", 1),
                 link("trip", "dollars", 0),
             ]
         );

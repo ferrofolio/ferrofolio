@@ -628,7 +628,7 @@ pub async fn summary(
     authorize(&state.db, id, &user, Action::Read).await?;
     let holdings = crate::investments::load_holdings(&mut *state.db.acquire().await?, id, None).await?;
     let accounts = load_accounts_with(&state.db, id, None, &holdings).await?;
-    let goals = load_goals(&mut *state.db.acquire().await?, id).await?;
+    let goals = load_goals(&mut *state.db.begin().await?, id).await?;
     let plans = crate::investments::load_plans(&state.db, id, None).await?;
     Ok(Json(summarize(&accounts, &goals, &holdings, &plans)?))
 }

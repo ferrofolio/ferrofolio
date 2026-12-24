@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::accounts::{currency, decimal, ensure_account, load_account};
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
 use crate::util::{clean_name, from_db, parse_uuid, to_db};
@@ -110,13 +110,16 @@ fn check_target(target: Money) -> ApiResult<Money> {
     Ok(Money::new(amount, target.currency))
 }
 
+/// `linked` are the accounts the goal has so far. Goals that were reserves can
+/// have more than allowed; they only cannot get another one.
 async fn check_accounts(
     db: &mut SqliteConnection,
     portfolio_id: Uuid,
+    linked: &[Uuid],
     account_ids: &[Uuid],
     target_currency: Currency,
 ) -> ApiResult<()> {
-    if account_ids.len() > MAX_ACCOUNTS {
+    if account_ids.len() > MAX_ACCOUNTS && account_ids.iter().any(|id| !linked.contains(id)) {
         return Err(AppError::invalid(format!(
             "a savings goal can use at most {MAX_ACCOUNTS} accounts"
         )));
@@ -207,12 +210,12 @@ pub async fn create_savings_goal(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<CreateSavingsGoal>,
 ) -> ApiResult<(StatusCode, Json<SavingsGoal>)> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let name = clean_name("name", &req.name, 100)?;
     let priority = check_priority(req.priority)?;
     let target = check_target(req.target)?;
-    check_accounts(&mut tx, id, &req.account_ids, target.currency).await?;
+    check_accounts(&mut tx, id, &[], &req.account_ids, target.currency).await?;
     if load_goals(&mut tx, id).await?.len() >= MAX_GOALS {
         return Err(AppError::invalid(format!(
             "a portfolio can have at most {MAX_GOALS} savings goals"
@@ -262,7 +265,7 @@ pub async fn update_savings_goal(
     Path((id, goal_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<UpdateSavingsGoal>,
 ) -> ApiResult<Json<SavingsGoal>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let mut goal = load_goals(&mut tx, id)
         .await?
@@ -270,6 +273,7 @@ pub async fn update_savings_goal(
         .find(|g| g.id == goal_id)
         .ok_or(AppError::NotFound("savings goal"))?;
     let old_currency = goal.target.currency;
+    let linked = goal.account_ids.clone();
     if let Some(name) = &req.name {
         goal.name = clean_name("name", name, 100)?;
     }
@@ -284,7 +288,7 @@ pub async fn update_savings_goal(
         goal.account_ids = ids;
     }
     if relink || goal.target.currency != old_currency {
-        check_accounts(&mut tx, id, &goal.account_ids, goal.target.currency).await?;
+        check_accounts(&mut tx, id, &linked, &goal.account_ids, goal.target.currency).await?;
     }
     sqlx::query(
         "UPDATE savings_goals SET name = ?, priority = ?, target_amount = ?, target_currency = ? WHERE id = ?",
@@ -353,7 +357,7 @@ pub async fn set_goal_weighting(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<GoalWeighting>,
 ) -> ApiResult<Json<Account>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
     let goals = load_goals(&mut tx, id).await?;

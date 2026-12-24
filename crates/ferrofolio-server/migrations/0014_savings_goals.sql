@@ -29,7 +29,7 @@ ALTER TABLE accounts ADD COLUMN goal_weighting TEXT NOT NULL DEFAULT 'by_target'
 -- Cash accounts without rules belonged to the first reserve for their kind.
 CREATE VIEW reserve_links AS
 SELECT al.reserve_id, a.id AS account_id, a.name, a.currency,
-       CASE WHEN al.type = 'fixed' THEN CAST(al.value AS REAL) END AS fixed
+       CASE WHEN al.type = 'fixed' AND NOT a.archived THEN CAST(al.value AS REAL) END AS fixed
 FROM allocations al
 JOIN accounts a ON a.id = al.account_id
 WHERE a.kind <> 'credit_card'

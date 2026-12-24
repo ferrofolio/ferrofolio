@@ -632,6 +632,75 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
 }
 
 #[tokio::test]
+async fn savings_goals_can_be_changed_at_the_same_time() {
+    let s = std::sync::Arc::new(TestServer::new(&[]).await);
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(&s, &t, &[("Giro", "checking", "100")]).await;
+    let goals = format!("{base}/savings-goals");
+    let goal = json!({"name": "Urlaub", "priority": 1, "target": eur("10"), "account_ids": ids});
+    let id = s.post(&goals, Some(&t), goal.clone()).await.body["id"].clone();
+    let weighting = json!({"mode": "custom", "weights": [{"goal_id": id, "weight": 50}]});
+    let requests = [
+        (Method::POST, goals.clone(), goal, 201),
+        (
+            Method::PATCH,
+            format!("{goals}/{}", id.as_str().unwrap()),
+            json!({"priority": 2, "account_ids": ids}),
+            200,
+        ),
+        (
+            Method::PUT,
+            format!("{base}/accounts/{}/goal-weighting", ids[0]),
+            weighting,
+            200,
+        ),
+    ];
+    let mut running = tokio::task::JoinSet::new();
+    for (method, uri, body, status) in requests.iter().cycle().take(30).cloned() {
+        let (s, t) = (s.clone(), t.clone());
+        running.spawn(async move {
+            let res = s.send(method.clone(), &uri, Some(&t), Some(body)).await;
+            assert_eq!(res.status, status, "{method} {uri}: {}", res.body);
+        });
+    }
+    while let Some(done) = running.join_next().await {
+        done.unwrap();
+    }
+    assert_eq!(s.get(&goals, &t).await.body.as_array().unwrap().len(), 11);
+}
+
+/// Reserves had no limit, so a goal made from one can have more accounts.
+#[tokio::test]
+async fn a_savings_goal_with_too_many_accounts_can_still_be_changed() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let names: Vec<String> = (0..23).map(|i| format!("Konto {i}")).collect();
+    let accounts: Vec<_> = names.iter().map(|n| (n.as_str(), "savings", "10")).collect();
+    let (base, ids) = portfolio_with(&s, &t, &accounts).await;
+    let goal = json!({"name": "Urlaub", "priority": 1, "target": eur("10")});
+    let created = s.post(&format!("{base}/savings-goals"), Some(&t), goal).await;
+    let id = created.body["id"].as_str().unwrap();
+    for (position, account) in ids[..22].iter().enumerate() {
+        sqlx::query("INSERT INTO savings_goal_accounts (goal_id, account_id, position) VALUES (?, ?, ?)")
+            .bind(id)
+            .bind(account)
+            .bind(position as i64)
+            .execute(&s.db)
+            .await
+            .unwrap();
+    }
+    let reversed: Vec<_> = ids[..22].iter().rev().collect();
+    let swapped: Vec<_> = ids[1..23].iter().collect();
+    let fewer: Vec<_> = ids[..21].iter().collect();
+    for (accounts, status) in [(reversed, 200), (swapped, 422), (fewer, 200)] {
+        let change = json!({"account_ids": accounts});
+        let uri = format!("{base}/savings-goals/{id}");
+        let res = s.send(Method::PATCH, &uri, Some(&t), Some(change)).await;
+        assert_eq!(res.status, status, "{} accounts: {}", accounts.len(), res.body);
+    }
+}
+
+#[tokio::test]
 async fn savings_goals_reject_what_they_cannot_use() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
@@ -724,8 +793,38 @@ async fn savings_goals_reject_what_they_cannot_use() {
     s.send(Method::PUT, &format!("{base}/members"), Some(&t), Some(share))
         .await;
     assert_eq!(s.get(&goals, &bob).await.status, 200);
-    assert_eq!(s.post(&goals, Some(&bob), goal(json!({}))).await.status, 403);
-    assert_eq!(s.send(Method::DELETE, &uri, Some(&bob), None).await.status, 403);
+    let carol = s.user("carol", Some(&s.invite(&t).await)).await;
+    let weighting = format!("{base}/accounts/{}/goal-weighting", ids[0]);
+    for (method, uri, body) in [
+        (Method::POST, &goals, Some(goal(json!({})))),
+        (Method::PATCH, &uri, Some(json!({"name": "Meins"}))),
+        (Method::DELETE, &uri, None),
+        (
+            Method::PUT,
+            &weighting,
+            Some(json!({"mode": "custom", "weights": []})),
+        ),
+    ] {
+        for (user, status) in [(&bob, 403), (&carol, 404)] {
+            let res = s.send(method.clone(), uri, Some(user), body.clone()).await;
+            assert_eq!(res.status, status, "{method} {uri}: {}", res.body);
+        }
+    }
+    assert_eq!(s.get(&goals, &carol).await.status, 404);
+
+    // Carol cannot reach the goal through a portfolio of her own either.
+    let (hers, her_accounts) = portfolio_with(&s, &carol, &[("Giro", "checking", "100")]).await;
+    let through = format!("{hers}/savings-goals/{}", id.as_str().unwrap());
+    let weights = json!({"mode": "custom", "weights": [{"goal_id": id, "weight": 1}]});
+    let weighting = format!("{hers}/accounts/{}/goal-weighting", her_accounts[0]);
+    for (method, uri, body) in [
+        (Method::PATCH, through.clone(), Some(json!({"name": "Meins"}))),
+        (Method::DELETE, through, None),
+        (Method::PUT, weighting, Some(weights)),
+    ] {
+        let res = s.send(method.clone(), &uri, Some(&carol), body).await;
+        assert_eq!(res.status, 404, "{method} {uri}: {}", res.body);
+    }
 }
 
 #[tokio::test]
