@@ -124,4 +124,21 @@ pub enum EncryptionMode {
 pub struct ApiError {
     pub code: String,
     pub message: String,
+    /// On internal errors: the backend's log names the cause under this id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_id: Option<String>,
+    /// The logged cause of an internal error, for signed-in admins only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cause: Option<String>,
+}
+
+impl ApiError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+            error_id: None,
+            cause: None,
+        }
+    }
 }

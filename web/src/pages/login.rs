@@ -10,6 +10,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
+use crate::problem::Problem;
 use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorAlert, Field,
     Input, Logo, PasswordInput,
@@ -37,10 +38,17 @@ pub fn LoginPage() -> impl IntoView {
     } else {
         Mode::Login
     });
-    let error = RwSignal::new(query_param("login_error").map(|code| match code.as_str() {
-        "forbidden" => "Die Anmeldung über Single Sign-on wurde abgelehnt.".to_owned(),
-        "expired" => "Die Anmeldung ist abgelaufen. Bitte noch einmal.".to_owned(),
-        _ => "Die Anmeldung über Single Sign-on ist fehlgeschlagen.".to_owned(),
+    let error = RwSignal::new(query_param("login_error").map(|code| {
+        let message = match code.as_str() {
+            "expired" => return "Die Anmeldung ist abgelaufen. Bitte noch einmal.".into(),
+            "forbidden" => {
+                "Die Anmeldung über Single Sign-on wurde abgelehnt. Den Grund nennt das Log des Backends."
+            }
+            _ => {
+                "Die Anmeldung über Single Sign-on ist fehlgeschlagen. Den Grund nennt das Log des Backends."
+            }
+        };
+        Problem::in_log(message, "single sign-on")
     }));
     let busy = RwSignal::new(false);
 
@@ -64,7 +72,7 @@ pub fn LoginPage() -> impl IntoView {
     let passkeys = info.auth.passkeys && passkey::supported();
     let password_enabled = info.auth.password;
 
-    let finish = move |result: Result<ApiSession, String>| match result {
+    let finish = move |result: Result<ApiSession, Problem>| match result {
         Ok(s) => {
             // Drop ?invitation= and ?login_error= from the address bar.
             let _ = window()
@@ -128,7 +136,7 @@ pub fn LoginPage() -> impl IntoView {
                     busy.set(false);
                     focus("new-password");
                 }
-                res => finish(res.map_err(|e| e.message)),
+                res => finish(res.map_err(Problem::from)),
             }
         });
     };
@@ -450,15 +458,14 @@ fn repeat_mismatch(first: &str, repeat: &str, submitted: bool) -> bool {
     }
 }
 
-async fn passkey_login_flow(username: String) -> Result<ApiSession, String> {
+async fn passkey_login_flow(username: String) -> Result<ApiSession, Problem> {
     let challenge: PasskeyChallenge = api::post(
         "/api/v1/auth/passkeys/login/start",
         &PasskeyLoginRequest {
             username: Some(username).filter(|u| !u.trim().is_empty()),
         },
     )
-    .await
-    .map_err(|e| e.message)?;
+    .await?;
     let credential = passkey::get(&challenge.options).await?;
     api::post(
         "/api/v1/auth/passkeys/login/finish",
@@ -469,14 +476,14 @@ async fn passkey_login_flow(username: String) -> Result<ApiSession, String> {
         },
     )
     .await
-    .map_err(|e| e.message)
+    .map_err(Problem::from)
 }
 
 async fn passkey_signup_flow(
     username: String,
     display_name: String,
     invitation: String,
-) -> Result<ApiSession, String> {
+) -> Result<ApiSession, Problem> {
     let challenge: PasskeyChallenge = api::post(
         "/api/v1/auth/passkeys/signup/start",
         &PasskeySignupRequest {
@@ -485,8 +492,7 @@ async fn passkey_signup_flow(
             invitation: Some(invitation).filter(|i| !i.trim().is_empty()),
         },
     )
-    .await
-    .map_err(|e| e.message)?;
+    .await?;
     let credential = passkey::create(&challenge.options).await?;
     api::post(
         "/api/v1/auth/passkeys/signup/finish",
@@ -497,7 +503,7 @@ async fn passkey_signup_flow(
         },
     )
     .await
-    .map_err(|e| e.message)
+    .map_err(Problem::from)
 }
 
 /// A guess for the passkey's name, e.g. "iPhone" or "Mac".

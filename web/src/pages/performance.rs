@@ -9,7 +9,7 @@ use super::detail::segmented;
 use super::investments::signed;
 use crate::api;
 use crate::format::{amount, money};
-use crate::ui::{Card, CardContent, CardDescription, CardHeader, CardTitle};
+use crate::ui::{Card, CardContent, CardDescription, CardHeader, CardTitle, ProblemAlert};
 
 fn range_key(r: PerformanceRange) -> &'static str {
     match r {
@@ -52,7 +52,7 @@ fn pct(p: Option<Decimal>) -> (String, &'static str) {
 
 fn tile(label: &'static str, hint: &'static str, (value, class): (String, &'static str)) -> impl IntoView {
     view! {
-        <div class="grid gap-1 rounded-lg border p-3" title=hint>
+        <div class="grid content-start gap-1 rounded-lg border p-3" title=hint>
             <div class="text-muted-foreground text-xs">{label}</div>
             <div class=format!("text-lg font-semibold tabular-nums {class}")>{value}</div>
         </div>
@@ -115,7 +115,7 @@ pub fn PerformanceCard(pid: Uuid) -> impl IntoView {
             <CardContent class="grid gap-2">
                 {move || match data.get() {
                     None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
-                    Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
+                    Some(Err(e)) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some(Ok(PortfolioPerformance { total: None, .. })) => view! {
                         <p class="text-muted-foreground text-sm">"Noch keine Werte in diesem Zeitraum."</p>
                     }.into_any(),

@@ -3,7 +3,8 @@
 use std::sync::Arc;
 
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::{HeaderValue, StatusCode};
 use axum::routing::get;
 use axum::{Json, Router};
 use ferrofolio_types::version::BuildInfo;
@@ -16,6 +17,7 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::AppState;
+use crate::error::reveal_cause;
 use crate::{
     accounts, auth, bookings, enable_banking, export, history, import, investments, market, performance,
     portfolios, transactions,
@@ -134,14 +136,15 @@ async fn json_errors(res: axum::response::Response) -> axum::response::Response 
         StatusCode::PAYLOAD_TOO_LARGE => "too_large",
         _ => "invalid",
     };
-    (
-        status,
-        Json(ApiError {
-            code: code.into(),
-            message,
-        }),
-    )
-        .into_response()
+    (status, Json(ApiError::new(code, message))).into_response()
+}
+
+/// Answers hold finances and logins, which do not belong in any cache.
+async fn no_store(mut res: axum::response::Response) -> axum::response::Response {
+    res.headers_mut()
+        .entry(CACHE_CONTROL)
+        .or_insert(HeaderValue::from_static("no-store"));
+    res
 }
 
 pub fn routes(state: AppState) -> Router {
@@ -149,8 +152,10 @@ pub fn routes(state: AppState) -> Router {
     let doc = Arc::new(doc);
     router
         .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
+        .layer(axum::middleware::from_fn(reveal_cause))
         .layer(axum::middleware::from_fn(auth::renew_cookie))
         .layer(axum::middleware::map_response(json_errors))
+        .layer(axum::middleware::map_response(no_store))
         .with_state(state)
 }
 
@@ -263,6 +268,18 @@ mod tests {
         let (status, body) = get_json(test_app(&[]).await, "/healthz").await;
         assert_eq!(status, 200);
         assert_eq!(body["status"], "ok");
+    }
+
+    #[tokio::test]
+    async fn answers_never_stay_in_a_cache() {
+        for uri in ["/api/v1/system", "/api/v1/auth/me", "/api/v1/nowhere", "/healthz"] {
+            let res = test_app(&[])
+                .await
+                .oneshot(Request::get(uri).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(res.headers()["cache-control"], "no-store", "{uri}");
+        }
     }
 
     #[tokio::test]

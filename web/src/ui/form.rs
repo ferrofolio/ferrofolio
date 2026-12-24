@@ -160,21 +160,6 @@ pub fn Field(#[prop(into)] label: String, #[prop(into)] r#for: String, children:
     }
 }
 
-/// Error message shown under a form (shadcn Alert, destructive).
-#[component]
-pub fn ErrorAlert(message: Signal<Option<String>>) -> impl IntoView {
-    view! {
-        <Show when=move || message.get().is_some()>
-            <div
-                role="alert"
-                class="text-destructive bg-card relative w-full rounded-lg border px-4 py-3 text-sm"
-            >
-                {move || message.get().unwrap_or_default()}
-            </div>
-        </Show>
-    }
-}
-
 /// shadcn Progress; `value` is 0 to 100.
 #[component]
 pub fn Progress(value: f64) -> impl IntoView {

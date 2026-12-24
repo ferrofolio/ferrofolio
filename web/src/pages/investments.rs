@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::dashboard::{chrono_date, from_key, key};
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Select,
@@ -289,10 +290,12 @@ pub fn Holdings(
     let adding = RwSignal::new(false);
     let refreshing = RwSignal::new(false);
     let report = RwSignal::new(take_report(pid));
+    let refresh_failed = RwSignal::new(None::<Problem>);
     let empty = holdings.is_empty();
     let depot_options = depots(&accounts);
     let refresh = move |_| {
         refreshing.set(true);
+        refresh_failed.set(None);
         spawn_local(async move {
             let res =
                 api::post::<_, RefreshReport>(&format!("/api/v1/portfolios/{pid}/quotes/refresh"), &()).await;
@@ -304,7 +307,10 @@ pub fn Holdings(
                     LAST_REPORT.with(|last| *last.borrow_mut() = Some((pid, text)));
                     reload.run(());
                 }
-                Err(e) => report.set(Some(e.message)),
+                Err(e) => {
+                    report.set(None);
+                    refresh_failed.set(Some(e.into()));
+                }
             }
         });
     };
@@ -342,6 +348,7 @@ pub fn Holdings(
             </CardHeader>
             <CardContent class="grid gap-3">
                 {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{r}</p> })}
+                <ErrorAlert message=refresh_failed.into() />
                 {
                     let depot_options = depot_options.clone();
                     move || adding.get().then(|| view! {
@@ -418,13 +425,13 @@ fn HoldingRow(
     };
     let no_price = holding.price.is_none();
     let quantity = holding.quantity.normalize().to_string().replace('.', ",");
-    let row_error = RwSignal::new(None::<String>);
+    let row_error = RwSignal::new(None::<Problem>);
     let delete = move |_| {
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
                 Ok(_) => reload.run(()),
-                Err(e) => row_error.set(Some(e.message)),
+                Err(e) => row_error.set(Some(e.into())),
             }
         });
     };
@@ -509,7 +516,7 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         ("auto".to_owned(), "Automatisch (Börse, sonst manuell)".to_owned()),
         ("manual".to_owned(), "Nur manuell".to_owned()),
     ];
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let optional = |s: String| -> Result<Option<Decimal>, ()> {
@@ -552,7 +559,7 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         spawn_local(async move {
             match api::patch::<_, Holding>(&format!("/api/v1/portfolios/{pid}/holdings/{hid}"), &req).await {
                 Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -602,7 +609,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
     let quantity = RwSignal::new(String::new());
     let cost = RwSignal::new(String::new());
     let price = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let hits = RwSignal::new(Vec::<InstrumentHit>::new());
     let searching = RwSignal::new(false);
     let no_depot = depots.is_empty();
@@ -633,7 +640,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
                     error.set(None);
                     hits.set(found);
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -694,7 +701,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
                 .await
             {
                 Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -807,7 +814,7 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
         SavingsInterval::Weekly | SavingsInterval::Biweekly => interval_label(plan.interval).to_owned(),
         other => format!("{}, am {}.", interval_label(other), plan.day_of_month),
     };
-    let row_error = RwSignal::new(None::<String>);
+    let row_error = RwSignal::new(None::<Problem>);
     let toggle = move |_| {
         row_error.set(None);
         spawn_local(async move {
@@ -819,7 +826,7 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
                 .await
             {
                 Ok(_) => reload.run(()),
-                Err(e) => row_error.set(Some(e.message)),
+                Err(e) => row_error.set(Some(e.into())),
             }
         });
     };
@@ -828,7 +835,7 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}")).await {
                 Ok(_) => reload.run(()),
-                Err(e) => row_error.set(Some(e.message)),
+                Err(e) => row_error.set(Some(e.into())),
             }
         });
     };
@@ -873,7 +880,7 @@ fn AddPlan(
     let amount_text = RwSignal::new(String::new());
     let interval = RwSignal::new("monthly".to_owned());
     let day = RwSignal::new("1".to_owned());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
         .map(|i| (key(i), interval_label(*i).to_owned()))
@@ -928,7 +935,7 @@ fn AddPlan(
             match api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await
             {
                 Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };

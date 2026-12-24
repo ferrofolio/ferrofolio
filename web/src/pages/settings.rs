@@ -10,9 +10,10 @@ use leptos::task::spawn_local;
 
 use super::login::device_label;
 use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    CardTitle, ErrorAlert, Field, Input, ProblemAlert, Select,
 };
 use crate::{Session, api, passkey};
 
@@ -51,15 +52,13 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
         version.track();
         api::get::<Vec<Credential>>("/api/v1/auth/credentials")
     });
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let add_passkey = move |_| {
         error.set(None);
         spawn_local(async move {
-            let res: Result<Credential, String> = async {
+            let res: Result<Credential, Problem> = async {
                 let challenge: PasskeyChallenge =
-                    api::post("/api/v1/auth/passkeys/register/start", &serde_json::json!({}))
-                        .await
-                        .map_err(|e| e.message)?;
+                    api::post("/api/v1/auth/passkeys/register/start", &serde_json::json!({})).await?;
                 let credential = passkey::create(&challenge.options).await?;
                 api::post(
                     "/api/v1/auth/passkeys/register/finish",
@@ -70,7 +69,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                     },
                 )
                 .await
-                .map_err(|e| e.message)
+                .map_err(Problem::from)
             }
             .await;
             match res {
@@ -83,7 +82,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
         spawn_local(async move {
             match api::delete(&format!("/api/v1/auth/credentials/{id}")).await {
                 Ok(()) => version.update(|v| *v += 1),
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -96,7 +95,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
             <CardContent class="grid gap-3">
                 <ErrorAlert message=error.into() />
                 {move || creds.get().map(|r| match r {
-                    Err(e) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
+                    Err(e) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Ok(list) => list.into_iter().map(|c| {
                         let id = c.id;
                         let kind = match c.kind {
@@ -137,7 +136,7 @@ fn ExportCard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
     let name = portfolio.name.clone();
     let locale = RwSignal::new("de".to_owned());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let pending = RwSignal::new(false);
     let run = move |view: &'static str, suffix: &'static str| {
         let file = api::file_name(&format!("{name}-{suffix}"));
@@ -149,7 +148,7 @@ fn ExportCard(portfolio: Portfolio) -> impl IntoView {
         spawn_local(async move {
             let res = api::download(&path, &file).await;
             let _ = pending.try_set(false);
-            let _ = error.try_set(res.err().map(|e| e.message));
+            let _ = error.try_set(res.err().map(Problem::from));
         });
     };
     let run = StoredValue::new(run);
@@ -192,11 +191,11 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
     let is_owner = portfolio.role == PortfolioRole::Owner;
     let me = Session::get().user.get_untracked().map(|u| u.id);
     let members = RwSignal::new(Vec::<Member>::new());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     spawn_local(async move {
         match api::get(&format!("/api/v1/portfolios/{pid}/members")).await {
             Ok(list) => members.set(list),
-            Err(e) => error.set(Some(e.message)),
+            Err(e) => error.set(Some(e.into())),
         }
     });
     let username = RwSignal::new(String::new());
@@ -221,7 +220,7 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                 Err(e) => error.set(Some(if e.status == 404 {
                     "Diesen Benutzer gibt es nicht.".into()
                 } else {
-                    e.message
+                    e.into()
                 })),
             }
         });
@@ -237,7 +236,7 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                     portfolios.selected.set(next);
                 }
                 Ok(()) => members.update(|m| m.retain(|x| x.user.id != uid)),
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -287,7 +286,7 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
 fn Invitations() -> impl IntoView {
     let list = RwSignal::new(Vec::<Invitation>::new());
     let created = RwSignal::new(None::<String>);
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let admin = RwSignal::new("no".to_owned());
     let refresh = move || {
         spawn_local(async move {
@@ -310,7 +309,7 @@ fn Invitations() -> impl IntoView {
                     created.set(inv.token.map(|t| format!("{origin}/?invitation={t}")));
                     refresh();
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };

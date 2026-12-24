@@ -47,7 +47,7 @@ impl BoerseFrankfurt {
             .await?
             .error_for_status()?;
         let text = res.text().await?;
-        serde_json::from_str(&text).map_err(|e| Error::Parse(e.to_string()))
+        Ok(serde_json::from_str(&text)?)
     }
 }
 
@@ -155,7 +155,7 @@ fn parse_history(h: History, currency: &str, percent: bool) -> Result<Vec<Quote>
         return Err(Error::NotFound);
     }
     if h.s != "ok" {
-        return Err(Error::Parse(format!("status {}", h.s)));
+        return Err(Error::Parse("unknown status".into()));
     }
     let scale = |v: Option<f64>| v.map(|v| if percent { v / 100.0 } else { v }).and_then(decimal);
     let at = |v: &Vec<Option<f64>>, i: usize| v.get(i).copied().flatten();
@@ -354,6 +354,11 @@ mod tests {
         assert_eq!(q[0].volume, Some(dec!(100)));
         let none: History = serde_json::from_str(r#"{"s":"no_data"}"#).unwrap();
         assert_eq!(parse_history(none, "EUR", false), Err(Error::NotFound));
+        let unknown: History = serde_json::from_str(r#"{"s":"no symbol US0378331005"}"#).unwrap();
+        assert_eq!(
+            parse_history(unknown, "EUR", false),
+            Err(Error::Parse("unknown status".into()))
+        );
         let empty: History = serde_json::from_str("{}").unwrap();
         assert_eq!(parse_history(empty, "EUR", false), Err(Error::NotFound));
     }

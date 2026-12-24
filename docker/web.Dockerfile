@@ -22,9 +22,10 @@ FROM joseluisq/static-web-server:2-alpine
 # The image runs as user sws; the entrypoint writes config.json into /public.
 COPY --from=build --chown=sws:sws /src/web/dist /public
 COPY docker/web-entrypoint.sh /usr/local/bin/ferrofolio-web-entrypoint
+COPY docker/web-server.toml /etc/ferrofolio/web-server.toml
 ENV SERVER_ROOT=/public \
     SERVER_PORT=8080 \
-    SERVER_FALLBACK_PAGE=/public/index.html \
+    SERVER_CONFIG_FILE=/etc/ferrofolio/web-server.toml \
     FERROFOLIO_API_URL=http://localhost:8080
 EXPOSE 8080
 ENTRYPOINT ["/usr/local/bin/ferrofolio-web-entrypoint"]
