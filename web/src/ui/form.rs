@@ -24,6 +24,7 @@ pub fn Input(
     #[prop(optional)]
     verbatim: bool,
     #[prop(optional, into)] step: Option<&'static str>,
+    #[prop(optional, into)] readonly: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <input
@@ -39,6 +40,7 @@ pub fn Input(
             aria-describedby=move || described_by.get()
             required=required
             step=step
+            readonly=move || readonly.get()
             prop:value=move || value.get()
             on:input=move |ev| value.set(event_target_value(&ev))
         />
