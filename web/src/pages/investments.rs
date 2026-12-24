@@ -13,7 +13,7 @@ use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use super::dashboard::{chrono_date, from_key, key};
-use super::depots::{DepotView, Position, Shown, depot_options, positions};
+use super::depots::{DepotView, Position, Shown, SumKey, draft_depots, positions, suggested_account};
 use super::detail::InlineForm;
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
@@ -406,10 +406,10 @@ pub fn Holdings(
                                 .collect::<Vec<_>>()
                                 .join(" · ")
                         };
-                        if p.parts.len() > 1 {
+                        if let Some(sum_key) = p.key.clone().filter(|_| p.parts.len() > 1) {
                             let subtitle = subtitle(Some(format!("in {} Depots", p.parts.len())));
                             let parts = p.parts.iter().map(|h| (account_name(h.account_id), h.clone())).collect();
-                            view! { <MergedRow pid position=p subtitle parts can_edit reload /> }.into_any()
+                            view! { <MergedRow pid position=p sum_key subtitle parts can_edit reload /> }.into_any()
                         } else {
                             let subtitle = subtitle(several_depots().then(|| account_name(first.account_id)));
                             let holding = first.clone();
@@ -455,7 +455,7 @@ fn figures(position: &Position) -> impl IntoView + use<> {
         .as_ref()
         .map(signed)
         .unwrap_or(("–".into(), "text-muted-foreground"));
-    let gain_pct = position.gain.and_then(|g| percent(g.amount, position.gain_cost));
+    let gain_pct = position.gain.and_then(|g| percent(g.amount, position.invested));
     view! {
         <div class="text-muted-foreground text-sm tabular-nums lg:text-right lg:text-foreground">
             <span class="lg:hidden">"Stück: "</span>{quantity}
@@ -489,6 +489,7 @@ fn badges(position: &Position) -> impl IntoView + use<> {
 fn MergedRow(
     pid: Uuid,
     position: Position,
+    sum_key: SumKey,
     #[prop(into)] subtitle: String,
     /// Depot name and position.
     parts: Vec<(String, Holding)>,
@@ -497,7 +498,7 @@ fn MergedRow(
 ) -> impl IntoView {
     let unfolded = DepotView::get().unfolded;
     let first = &position.parts[0];
-    let key = StoredValue::new(first.instrument.clone().unwrap_or_default());
+    let key = StoredValue::new(sum_key);
     let open = Memo::new(move |_| key.with_value(|key| unfolded.with(|u| u.contains(key))));
     let toggle = move |_| {
         unfolded.update(|u| {
@@ -558,7 +559,7 @@ fn HoldingRow(
     let editing = RwSignal::new(false);
     let nav = super::shell::Nav::get();
     let hid = holding.id;
-    let position = Position::of(vec![holding.clone()]);
+    let position = Position::of(None, vec![holding.clone()]);
     let row_error = RwSignal::new(None::<Problem>);
     let delete = move |_| {
         row_error.set(None);
@@ -610,40 +611,6 @@ fn HoldingRow(
             }
         </div>
     }
-}
-
-/// The account a form selected by itself; no longer set once the user picks.
-fn suggested_account(form: InlineForm) -> RwSignal<String> {
-    form.field(7)
-}
-
-/// The depots to offer in a form, one of them selected: the one the user
-/// picked, or else the first one shown.
-fn draft_depots(
-    form: InlineForm,
-    accounts: &[Account],
-    holdings: &[Holding],
-    shown: Signal<Shown>,
-) -> Vec<(String, String)> {
-    let (account, suggested) = (form.field(0), suggested_account(form));
-    let current = account.get_untracked();
-    let picked = Some(&current)
-        .filter(|c| **c != suggested.get_untracked())
-        .and_then(|c| Uuid::parse_str(c).ok());
-    let options = depot_options(accounts, holdings, picked);
-    if !options.iter().any(|(id, _)| *id == current) {
-        let shown: Vec<String> =
-            shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
-        let first = options
-            .iter()
-            .find(|(id, _)| shown.contains(id))
-            .or(options.first())
-            .map(|(id, _)| id.clone())
-            .unwrap_or_default();
-        suggested.set(first.clone());
-        account.set(first);
-    }
-    options
 }
 
 #[component]

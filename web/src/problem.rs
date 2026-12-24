@@ -454,6 +454,10 @@ pub fn backend_message(message: &str) -> Problem {
         ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
         (
+            "account not found",
+            "Dieses Konto oder Depot gibt es nicht mehr. Lade die Seite neu.",
+        ),
+        (
             "internal server error",
             "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache.",
         ),

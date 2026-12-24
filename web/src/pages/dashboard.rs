@@ -352,7 +352,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                     let value = p.market_value().as_ref().map(money).unwrap_or_else(|| "–".into());
                     let gain = p.gain.map(|g| {
                         let (text, class) = signed(&g);
-                        let pct = percent(g.amount, p.gain_cost).unwrap_or(text);
+                        let pct = percent(g.amount, p.invested).unwrap_or(text);
                         view! { <span class=format!("text-xs font-medium {class}")>{pct}</span> }
                     });
                     // One in several depots has no page of its own; the depot
@@ -807,6 +807,7 @@ pub fn AddAccount(
     }));
     let institution = RwSignal::new(String::new());
     let iban = RwSignal::new(String::new());
+    let pending = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
     let options: Vec<(String, String)> = ACCOUNT_KINDS
         .iter()
@@ -814,6 +815,9 @@ pub fn AddAccount(
         .collect();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Some(kind_value) = from_key::<AccountKind>(&kind.get_untracked()) else {
             return;
         };
@@ -825,8 +829,11 @@ pub fn AddAccount(
             iban: Some(iban.get_untracked()).filter(|s| !s.trim().is_empty()),
             interest: None,
         };
+        pending.set(true);
         spawn_local(async move {
-            match api::post::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts"), &req).await {
+            let res = api::post::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts"), &req).await;
+            let _ = pending.try_set(false);
+            match res {
                 Ok(_) => {
                     name.set(String::new());
                     institution.set(String::new());
@@ -859,7 +866,7 @@ pub fn AddAccount(
                         <Field label="IBAN (optional)" r#for="acc_iban"><Input id="acc_iban" value=iban /></Field>
                     })}
                     <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
-                    <div class="sm:col-span-2"><Button submit=true>{if depot { "Depot anlegen" } else { "Konto anlegen" }}</Button></div>
+                    <div class="sm:col-span-2"><Button submit=true disabled=pending>{if depot { "Depot anlegen" } else { "Konto anlegen" }}</Button></div>
                 </form>
             </CardContent>
         </Card>

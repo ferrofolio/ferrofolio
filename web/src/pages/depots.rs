@@ -8,8 +8,10 @@ use leptos::prelude::*;
 use rust_decimal::Decimal;
 use uuid::Uuid;
 
+use super::detail::InlineForm;
 use super::investments::{percent, signed};
 use super::shell::{Nav, Page};
+use crate::Session;
 use crate::format::money;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, Switch,
@@ -33,11 +35,7 @@ pub fn depots(accounts: &[Account], holdings: &[Holding]) -> Vec<Account> {
 /// The accounts to add positions and savings plans to: the depots, or any
 /// account as long as there is no securities account. One `picked` then
 /// stays on offer.
-pub fn depot_options(
-    accounts: &[Account],
-    holdings: &[Holding],
-    picked: Option<Uuid>,
-) -> Vec<(String, String)> {
+fn depot_options(accounts: &[Account], holdings: &[Holding], picked: Option<Uuid>) -> Vec<(String, String)> {
     let any = !accounts
         .iter()
         .any(|a| !a.archived && a.kind == AccountKind::Brokerage);
@@ -46,6 +44,40 @@ pub fn depot_options(
         .filter(|a| !a.archived && (any || is_depot(a, holdings) || picked == Some(a.id)))
         .map(|a| (a.id.to_string(), a.name.clone()))
         .collect()
+}
+
+/// The account a form selected by itself; no longer set once the user picks.
+pub fn suggested_account(form: InlineForm) -> RwSignal<String> {
+    form.field(7)
+}
+
+/// The depots to offer in a form, one of them selected: the one the user
+/// picked, or else the first one shown.
+pub fn draft_depots(
+    form: InlineForm,
+    accounts: &[Account],
+    holdings: &[Holding],
+    shown: Signal<Shown>,
+) -> Vec<(String, String)> {
+    let (account, suggested) = (form.field(0), suggested_account(form));
+    let current = account.get_untracked();
+    let picked = Some(&current)
+        .filter(|c| **c != suggested.get_untracked())
+        .and_then(|c| Uuid::parse_str(c).ok());
+    let options = depot_options(accounts, holdings, picked);
+    if !options.iter().any(|(id, _)| *id == current) {
+        let shown: Vec<String> =
+            shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
+        let first = options
+            .iter()
+            .find(|(id, _)| shown.contains(id))
+            .or(options.first())
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default();
+        suggested.set(first.clone());
+        account.set(first);
+    }
+    options
 }
 
 /// The depots that are not hidden. A single depot cannot be hidden: there
@@ -111,31 +143,43 @@ fn per_currency(amounts: impl Iterator<Item = Money>) -> Vec<Money> {
 /// One security with its positions in the depots shown, at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Position {
+    /// None if nothing says what the position holds.
+    pub key: Option<SumKey>,
     pub parts: Vec<Holding>,
     pub quantity: Decimal,
     /// Positions without a price count with their purchase cost.
     pub value: Option<Money>,
+    /// `value` in the base currency; none when no part has a price.
     pub value_base: Option<Money>,
     pub gain: Option<Money>,
-    /// Purchase cost of the positions whose gain is known.
-    pub gain_cost: Decimal,
+    /// Every known purchase cost, as in the totals of the depots.
+    pub invested: Decimal,
 }
 
 impl Position {
     /// `parts` hold the same security in accounts of the same currency.
-    pub fn of(parts: Vec<Holding>) -> Self {
+    pub fn of(key: Option<SumKey>, parts: Vec<Holding>) -> Self {
         let sum = |amount: fn(&Holding) -> Option<Money>| {
             parts
                 .iter()
                 .filter_map(amount)
                 .reduce(|a, b| Money::new(a.amount + b.amount, a.currency))
         };
+        let (value, priced) = (sum(|h| h.value.or(h.cost_basis)), sum(|h| h.value));
+        // The server converts only prices; the rate behind them also holds
+        // for a part that counts at cost.
+        let at_cost = |base: Money| {
+            let (value, priced) = (value?.amount, priced?.amount);
+            let amount = base.amount.checked_div(priced)?.checked_mul(value)?;
+            (value != priced).then(|| Money::new(amount, base.currency))
+        };
         Self {
             quantity: parts.iter().map(|h| h.quantity).sum(),
-            value: sum(|h| h.value.or(h.cost_basis)),
-            value_base: sum(|h| h.value_base),
+            value,
+            value_base: sum(|h| h.value_base).map(|base| at_cost(base).unwrap_or(base)),
             gain: sum(|h| h.gain),
-            gain_cost: sum(|h| h.cost_basis.filter(|_| h.gain.is_some())).map_or(Decimal::ZERO, |m| m.amount),
+            invested: sum(|h| h.cost_basis).map_or(Decimal::ZERO, |m| m.amount),
+            key,
             parts,
         }
     }
@@ -152,7 +196,7 @@ impl Position {
 }
 
 /// What positions must share to be added up: the security and the currency.
-type SumKey = (String, Currency);
+pub type SumKey = (String, Currency);
 
 /// The positions in `depots`, by name. The same security in several of them
 /// is one position, unless their currencies differ: amounts cannot be added
@@ -173,7 +217,10 @@ pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
         }
     }
     groups.sort_by_cached_key(|(_, parts)| parts[0].name.to_lowercase());
-    groups.into_iter().map(|(_, parts)| Position::of(parts)).collect()
+    groups
+        .into_iter()
+        .map(|(key, parts)| Position::of(key, parts))
+        .collect()
 }
 
 /// The depots shown, to ask the server for and to name in the page.
@@ -227,8 +274,6 @@ impl Shown {
     }
 }
 
-const STORAGE_KEY: &str = "hiddenDepots";
-
 /// What the user folded away on the depot page. Kept above the pages, so it
 /// outlives a reload of their data.
 #[derive(Clone, Copy)]
@@ -237,21 +282,24 @@ pub struct DepotView {
     /// in the browser.
     hidden: RwSignal<HashSet<Uuid>>,
     /// Securities whose single positions are unfolded.
-    pub unfolded: RwSignal<HashSet<String>>,
+    pub unfolded: RwSignal<HashSet<SumKey>>,
 }
 
 impl DepotView {
     pub fn provide() {
         let storage = || window().local_storage().ok().flatten();
+        // Members of a portfolio can share a browser.
+        let user = Session::get().user.get_untracked().map(|u| u.id);
+        let storage_key = format!("hiddenDepots:{}", user.unwrap_or_default());
         let stored = storage()
-            .and_then(|s| s.get_item(STORAGE_KEY).ok().flatten())
+            .and_then(|s| s.get_item(&storage_key).ok().flatten())
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
         let hidden = RwSignal::new(stored);
         Effect::new(move |_| {
             let json = hidden.with(serde_json::to_string);
             if let (Some(storage), Ok(json)) = (storage(), json) {
-                let _ = storage.set_item(STORAGE_KEY, &json);
+                let _ = storage.set_item(&storage_key, &json);
             }
         });
         provide_context(Self {
@@ -302,8 +350,7 @@ impl DepotView {
     pub fn reveal(self, position: &Position) {
         self.hidden
             .update(|h| h.retain(|id| position.parts.iter().all(|p| p.account_id != *id)));
-        self.unfolded
-            .update(|u| u.extend(position.parts.iter().filter_map(|p| p.instrument.clone())));
+        self.unfolded.update(|u| u.extend(position.key.clone()));
     }
 }
 
@@ -358,6 +405,7 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
                         size=ButtonSize::Sm
                         disabled=alone
                         on_click=Callback::new(move |_| all.with_value(|all| choice.show_only(id, all)))
+                        attr:aria-label=format!("Nur dieses einblenden: {}", depot.name)
                     >
                         "Nur dieses"
                     </Button>
@@ -599,7 +647,7 @@ mod tests {
         assert_eq!(bayer.value, Some(eur("35")));
         assert_eq!(bayer.value_base, Some(eur("35")));
         assert_eq!(bayer.gain, Some(eur("0")));
-        assert_eq!(bayer.gain_cost, dec("35"));
+        assert_eq!(bayer.invested, dec("35"));
 
         let one = positions(&holdings, &[a]);
         assert_eq!(one.len(), 2);
@@ -625,7 +673,19 @@ mod tests {
     }
 
     #[test]
-    fn a_part_without_a_price_counts_at_cost_and_not_in_the_gain() {
+    fn a_part_without_a_price_is_converted_like_the_others() {
+        let (a, b) = (depot(1, usd("0")), depot(2, usd("0")));
+        let mut priced = holding(&a, "Apple", Some(1), "10", "80");
+        priced.value_base = Some(eur("90"));
+        let mut unpriced = holding(&b, "Apple", Some(1), "4", "50");
+        (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
+        let all = positions(&[priced, unpriced], &[a, b]);
+        assert_eq!(all[0].value, Some(usd("150")));
+        assert_eq!(all[0].value_base, Some(eur("135")));
+    }
+
+    #[test]
+    fn a_part_without_a_price_counts_at_cost() {
         let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
         let mut unpriced = holding(&b, "Apple", Some(1), "4", "50");
         (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
@@ -633,9 +693,10 @@ mod tests {
         let all = positions(&[priced, unpriced.clone()], &[a, b.clone()]);
         assert_eq!(all[0].quantity, dec("14"));
         assert_eq!(all[0].value, Some(eur("150")));
-        assert_eq!(all[0].value_base, Some(eur("100")));
+        assert_eq!(all[0].value_base, Some(eur("150")));
         assert_eq!(all[0].gain, Some(eur("20")));
-        assert_eq!(all[0].gain_cost, dec("80"));
+        // The same percentage as in the totals of these depots.
+        assert_eq!(all[0].invested, dec("130"));
         assert_eq!(all[0].market_value(), Some(eur("150")));
 
         let at_cost = positions(std::slice::from_ref(&unpriced), std::slice::from_ref(&b));
@@ -646,5 +707,75 @@ mod tests {
         let alone = positions(&[unpriced], &[b]);
         assert_eq!(alone[0].value, None);
         assert_eq!(alone[0].gain, None);
+    }
+
+    #[test]
+    fn a_draft_keeps_a_picked_account_but_not_a_suggested_one() {
+        let owner = Owner::new();
+        owner.set();
+        let giro = account(1, AccountKind::Checking, eur("0"));
+        let safe = account(2, AccountKind::Other, eur("0"));
+        let bank = depot(3, eur("0"));
+        let before = [giro.clone(), safe.clone()];
+        let after = [giro.clone(), safe.clone(), bank.clone()];
+        let id = |a: &Account| a.id.to_string();
+        let offer = |form: InlineForm, accounts: &[Account]| {
+            let shown = Shown::of(&depots(accounts, &[]), &HashSet::new());
+            draft_depots(form, accounts, &[], Signal::derive(move || shown.clone())).len()
+        };
+        let pick = |form: InlineForm, a: &Account| {
+            form.field(0).set(id(a));
+            suggested_account(form).set(String::new());
+        };
+
+        let untouched = InlineForm::new();
+        assert_eq!(offer(untouched, &before), 2);
+        assert_eq!(untouched.field(0).get_untracked(), id(&giro));
+        assert_eq!(offer(untouched, &after), 1);
+        assert_eq!(untouched.field(0).get_untracked(), id(&bank));
+
+        for picked in [&safe, &giro] {
+            let form = InlineForm::new();
+            offer(form, &before);
+            pick(form, picked);
+            assert_eq!(offer(form, &after), 2);
+            assert_eq!(form.field(0).get_untracked(), id(picked));
+        }
+    }
+
+    #[test]
+    fn the_choice_of_depots_leaves_other_portfolios_alone() {
+        let owner = Owner::new();
+        owner.set();
+        let all = [depot(1, eur("1")), depot(2, eur("2")), depot(3, eur("3"))];
+        let elsewhere = Uuid::from_u128(9);
+        let view = DepotView {
+            hidden: RwSignal::new(HashSet::from([elsewhere])),
+            unfolded: RwSignal::new(HashSet::new()),
+        };
+        let shown = || ids(&view.shown(&all).depots);
+        view.toggle(all[0].id);
+        assert_eq!(shown(), [2, 3]);
+        view.show_only(all[0].id, &all);
+        assert_eq!(shown(), [1]);
+        view.show(all[2].id);
+        assert_eq!(shown(), [1, 3]);
+
+        let holdings = [
+            holding(&all[0], "Apple", Some(1), "1", "5"),
+            holding(&all[1], "Apple", Some(1), "1", "5"),
+        ];
+        view.show_only(all[2].id, &all);
+        let apple = &positions(&holdings, &all)[0];
+        view.reveal(apple);
+        assert_eq!(shown(), [1, 2, 3]);
+        assert_eq!(
+            view.unfolded.get_untracked(),
+            HashSet::from([("SYMBOL:1".into(), Currency::EUR)])
+        );
+
+        view.show_only(all[2].id, &all);
+        view.show_all(&all);
+        assert_eq!(view.hidden.get_untracked(), HashSet::from([elsewhere]));
     }
 }

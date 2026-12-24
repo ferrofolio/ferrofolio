@@ -1683,6 +1683,9 @@ async fn one_security_in_several_depots() {
     assert_eq!(cash.status, 200, "{}", cash.body);
     assert!(cash.body["total"].is_null());
 
+    let twice = performance(&format!("?accounts={bank},{bank}")).await;
+    assert_eq!(twice.body["total"], one.body["total"]);
+
     let foreign = account(&portfolio("Other").await, "Depot", "brokerage").await;
     let unknown = uuid::Uuid::now_v7();
     assert_eq!(
@@ -1699,6 +1702,19 @@ async fn one_security_in_several_depots() {
         let res = performance(&format!("?accounts={ids}")).await;
         assert_eq!(res.status, 422, "{case}: {}", res.body);
     }
+
+    let res = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/accounts/{broker}"),
+            Some(&t),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let archived = performance(&format!("?accounts={broker}")).await;
+    assert_eq!(archived.status, 200, "{}", archived.body);
+    assert!(archived.body["total"].is_null());
 }
 
 /// Positions entered before prices were fetched automatically were linked to

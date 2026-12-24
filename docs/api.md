@@ -24,9 +24,10 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 Portfolios that are not shared with a user answer 404, admins included.
 
 A portfolio can have several securities accounts, each with its own positions,
-and the same security can be in more than one of them. Such positions have the
-same `instrument`, so a client can add them up. Totals cover all accounts that
-are not archived.
+and the same security can be in more than one of them. Positions entered with
+the same ISIN, or without one and with the same symbol, have the same
+`instrument`, so a client can add them up. Their amounts are in the currency of
+each account. Totals cover all accounts that are not archived.
 
 Errors have a JSON body with a stable `code` and a `message`. Internal
 errors (500) also carry an `error_id`, under which the backend's log names the
