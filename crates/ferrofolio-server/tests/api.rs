@@ -1701,6 +1701,41 @@ async fn one_security_in_several_depots() {
     }
 }
 
+/// Positions entered before prices were fetched automatically were linked to
+/// an instrument only if they had an ISIN.
+#[tokio::test]
+async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", portfolio.body["id"].as_str().unwrap());
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await;
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{}/holdings", depot.body["id"].as_str().unwrap()),
+            Some(&t),
+            json!({"name": "Bitcoin", "symbol": "btc-eur", "asset_class": "crypto", "quantity": "1",
+                   "price": "100", "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(holding.body["instrument"], "CRYPTO:BTC-EUR", "{}", holding.body);
+
+    sqlx::query("UPDATE holdings SET instrument_id = NULL")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let holdings = s.get(&format!("{base}/holdings"), &t).await;
+    assert_eq!(holdings.body[0]["instrument"], "CRYPTO:BTC-EUR");
+}
+
 #[tokio::test]
 async fn csv_import_of_broker_and_bank_exports() {
     use base64::Engine;

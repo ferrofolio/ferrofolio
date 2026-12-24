@@ -98,7 +98,6 @@ type HoldingRow = (
     String,
     Option<String>,
     String,
-    Option<String>,
 );
 
 /// Days after which a price counts as stale.
@@ -119,9 +118,8 @@ pub async fn load_holdings(
 ) -> ApiResult<Vec<Holding>> {
     let rows: Vec<HoldingRow> = sqlx::query_as(
         "SELECT h.id, h.account_id, h.name, h.isin, h.symbol, h.asset_class, h.quantity, h.cost_basis,
-                h.price, h.price_as_of, h.source, a.currency, h.instrument_id, h.price_mode, i.key
+                h.price, h.price_as_of, h.source, a.currency, h.instrument_id, h.price_mode
          FROM holdings h JOIN accounts a ON a.id = h.account_id
-         LEFT JOIN instruments i ON i.id = h.instrument_id
          WHERE a.portfolio_id = ? AND (? IS NULL OR h.id = ?)
          ORDER BY a.name, h.name, h.id",
     )
@@ -157,7 +155,6 @@ pub async fn load_holdings(
                 cur,
                 instrument,
                 mode,
-                instrument_key,
             ) = r;
             let cur = currency(&cur)?;
             let quantity = dec(&quantity)?;
@@ -215,14 +212,15 @@ pub async fn load_holdings(
             });
             // Shown price: enough digits for tiny prices, without float noise.
             let price = price.map(|p| p.round_sf(12).unwrap_or(p).normalize());
+            let asset_class = from_db(&class)?;
             Ok(Holding {
                 id: parse_uuid(&id)?,
                 account_id: parse_uuid(&account_id)?,
-                instrument: instrument_key,
+                instrument: crate::market::instrument_key(isin.as_deref(), symbol.as_deref(), asset_class),
                 name,
                 isin,
                 symbol,
-                asset_class: from_db(&class)?,
+                asset_class,
                 quantity,
                 cost_basis: cost_basis.map(|c| Money::new(c, cur)),
                 price: price.map(|p| Money::new(p, cur)),

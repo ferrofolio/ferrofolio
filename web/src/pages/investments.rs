@@ -304,7 +304,7 @@ pub fn Holdings(
     let adding = form.open;
     let refreshing = RwSignal::new(false);
     let report = RwSignal::new(take_report(pid));
-    let depot_options = depot_options(&accounts, &holdings);
+    let for_form = StoredValue::new((accounts.clone(), holdings.clone()));
     let listed = Memo::new(move |_| shown.with(|s| positions(&holdings, &s.depots)));
     let empty = Memo::new(move |_| listed.with(Vec::is_empty));
     let empty_text = move || {
@@ -370,12 +370,10 @@ pub fn Holdings(
             </CardHeader>
             <CardContent class="grid gap-3">
                 {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{r}</p> })}
-                {
-                    let depot_options = depot_options.clone();
-                    move || adding.get().then(|| view! {
-                        <AddHolding pid depots=depot_options.clone() shown form hit done=form.done(reload) />
-                    })
-                }
+                {move || adding.get().then(|| {
+                    let depots = for_form.with_value(|(accounts, holdings)| draft_depots(form, accounts, holdings, shown));
+                    view! { <AddHolding pid depots form hit done=form.done(reload) /> }
+                })}
                 <Show when=move || empty.get()>
                     <p class="text-muted-foreground text-sm">{empty_text}</p>
                 </Show>
@@ -609,17 +607,33 @@ fn HoldingRow(
     }
 }
 
-/// Selects the first depot shown, unless one on offer is selected already.
-fn preselect_depot(account: RwSignal<String>, options: &[(String, String)], shown: Signal<Shown>) {
-    if account.with_untracked(|account| options.iter().any(|(id, _)| id == account)) {
-        return;
+/// The depots to offer in a form, one of them selected: the one the user
+/// picked, or else the first one shown.
+fn draft_depots(
+    form: InlineForm,
+    accounts: &[Account],
+    holdings: &[Holding],
+    shown: Signal<Shown>,
+) -> Vec<(String, String)> {
+    let (account, suggested) = (form.field(0), form.field(7));
+    let current = account.get_untracked();
+    let picked = Some(&current)
+        .filter(|c| **c != suggested.get_untracked())
+        .and_then(|c| Uuid::parse_str(c).ok());
+    let options = depot_options(accounts, holdings, picked);
+    if !options.iter().any(|(id, _)| *id == current) {
+        let shown: Vec<String> =
+            shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
+        let first = options
+            .iter()
+            .find(|(id, _)| shown.contains(id))
+            .or(options.first())
+            .map(|(id, _)| id.clone())
+            .unwrap_or_default();
+        suggested.set(first.clone());
+        account.set(first);
     }
-    let shown: Vec<String> = shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
-    let first = options
-        .iter()
-        .find(|(id, _)| shown.contains(id))
-        .or(options.first());
-    account.set(first.map(|(id, _)| id.clone()).unwrap_or_default());
+    options
 }
 
 #[component]
@@ -734,14 +748,12 @@ fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback
 fn AddHolding(
     pid: Uuid,
     depots: Vec<(String, String)>,
-    shown: Signal<Shown>,
     form: InlineForm,
     hit: RwSignal<Option<(String, String, Option<String>)>>,
     done: Callback<()>,
 ) -> impl IntoView {
     let choice = DepotView::get();
     let [account, name, isin, class, quantity, cost, price] = std::array::from_fn(|i| form.field(i));
-    preselect_depot(account, &depots, shown);
     if class.get_untracked().is_empty() {
         class.set("etf".to_owned());
     }
@@ -837,6 +849,7 @@ fn AddHolding(
             price_mode: None,
         };
         pending.set(true);
+        let failed = form.failed();
         spawn_local(async move {
             let res =
                 api::post::<_, Holding>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/holdings"), &req)
@@ -847,9 +860,7 @@ fn AddHolding(
                     choice.show(aid);
                     let _ = done.try_run(());
                 }
-                Err(e) => {
-                    let _ = error.try_set(Some(e.message));
-                }
+                Err(e) => failed(e.message),
             }
         });
     };
@@ -919,7 +930,7 @@ pub fn SavingsPlans(
                 .collect::<Vec<_>>()
         })
     });
-    let depot_options = depot_options(&accounts, &holdings);
+    let for_form = StoredValue::new((accounts.clone(), holdings));
     let several_depots = move || shown.with(|s| s.total > 1);
     view! {
         <Card>
@@ -937,13 +948,11 @@ pub fn SavingsPlans(
                 </div>
             </CardHeader>
             <CardContent class="grid gap-3">
-                {
-                    let depot_options = depot_options.clone();
-                    let holdings = holdings.clone();
-                    move || adding.get().then(|| view! {
-                        <AddPlan pid depots=depot_options.clone() holdings=holdings.clone() shown form done=form.done(reload) />
-                    })
-                }
+                {move || adding.get().then(|| {
+                    let (accounts, holdings) = for_form.get_value();
+                    let depots = draft_depots(form, &accounts, &holdings, shown);
+                    view! { <AddPlan pid depots holdings form done=form.done(reload) /> }
+                })}
                 <Show when=move || listed.with(Vec::is_empty)>
                     <p class="text-muted-foreground text-sm">
                         {move || shown.with(|s| s.empty_text("Sparpläne", "Noch keine Sparpläne."))}
@@ -1058,19 +1067,24 @@ fn AddPlan(
     pid: Uuid,
     depots: Vec<(String, String)>,
     holdings: Vec<Holding>,
-    shown: Signal<Shown>,
     form: InlineForm,
     done: Callback<()>,
 ) -> impl IntoView {
     let choice = DepotView::get();
     let [account, holding, name, amount_text, interval, day] = std::array::from_fn(|i| form.field(i));
-    preselect_depot(account, &depots, shown);
     if interval.get_untracked().is_empty() {
         interval.set("monthly".to_owned());
         day.set("1".to_owned());
     }
     let pending = form.pending;
     let error = form.error;
+    let picked = holding.get_untracked();
+    if !picked.is_empty() && !holdings.iter().any(|h| h.id.to_string() == picked) {
+        holding.set(String::new());
+        error.set(Some(
+            "Die gewählte Position gibt es nicht mehr. Wähle eine andere oder benenne den Sparplan.".into(),
+        ));
+    }
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
         .map(|i| (key(i), interval_label(*i).to_owned()))
@@ -1125,6 +1139,7 @@ fn AddPlan(
             day_of_month: day.get_untracked().parse().ok(),
         };
         pending.set(true);
+        let failed = form.failed();
         spawn_local(async move {
             let res =
                 api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await;
@@ -1134,9 +1149,7 @@ fn AddPlan(
                     choice.show(account_id);
                     let _ = done.try_run(());
                 }
-                Err(e) => {
-                    let _ = error.try_set(Some(e.message));
-                }
+                Err(e) => failed(e.message),
             }
         });
     };

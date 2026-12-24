@@ -31,13 +31,18 @@ pub fn depots(accounts: &[Account], holdings: &[Holding]) -> Vec<Account> {
 }
 
 /// The accounts to add positions and savings plans to: the depots, or any
-/// account as long as there is none.
-pub fn depot_options(accounts: &[Account], holdings: &[Holding]) -> Vec<(String, String)> {
-    let mut list = depots(accounts, holdings);
-    if list.is_empty() {
-        list = accounts.iter().filter(|a| !a.archived).cloned().collect();
-    }
-    list.into_iter().map(|a| (a.id.to_string(), a.name)).collect()
+/// account as long as there is none. One `picked` then stays on offer.
+pub fn depot_options(
+    accounts: &[Account],
+    holdings: &[Holding],
+    picked: Option<Uuid>,
+) -> Vec<(String, String)> {
+    let none = depots(accounts, holdings).is_empty();
+    accounts
+        .iter()
+        .filter(|a| !a.archived && (none || is_depot(a, holdings) || picked == Some(a.id)))
+        .map(|a| (a.id.to_string(), a.name.clone()))
+        .collect()
 }
 
 /// The depots that are not hidden. A single depot cannot be hidden: there
@@ -507,19 +512,28 @@ mod tests {
             account(4, AccountKind::Other, eur("10")),
         );
         let held = [holding(&other, "Gold", Some(1), "1", "5")];
-        let options = |accounts: &[&Account], holdings: &[Holding]| -> Vec<String> {
+        let options = |accounts: &[&Account], holdings: &[Holding], picked: Option<u128>| -> Vec<String> {
             let accounts: Vec<Account> = accounts.iter().copied().cloned().collect();
-            depot_options(&accounts, holdings)
+            depot_options(&accounts, holdings, picked.map(Uuid::from_u128))
                 .into_iter()
                 .map(|(_, name)| name)
                 .collect()
         };
         assert_eq!(
-            options(&[&depot, &giro, &other, &archived], &held),
+            options(&[&depot, &giro, &other, &archived], &held, None),
             ["Konto 1", "Konto 4"]
         );
-        assert_eq!(options(&[&depot, &giro, &other], &[]), ["Konto 1"]);
-        assert_eq!(options(&[&giro, &other, &archived], &[]), ["Konto 2", "Konto 4"]);
+        assert_eq!(options(&[&depot, &giro, &other], &[], None), ["Konto 1"]);
+        assert_eq!(
+            options(&[&giro, &other, &archived], &[], None),
+            ["Konto 2", "Konto 4"]
+        );
+        // Picked while there was no depot yet.
+        assert_eq!(
+            options(&[&depot, &giro, &other], &[], Some(4)),
+            ["Konto 1", "Konto 4"]
+        );
+        assert_eq!(options(&[&depot, &archived], &[], Some(3)), ["Konto 1"]);
     }
 
     #[test]

@@ -295,6 +295,16 @@ impl InlineForm {
         self.fields[i]
     }
 
+    /// Shows why a save failed, unless the form was opened anew since.
+    pub fn failed(self) -> impl Fn(String) + Copy {
+        let generation = self.opened.get_untracked();
+        move |message| {
+            if self.opened.try_get_untracked() == Some(generation) {
+                let _ = self.error.try_set(Some(message));
+            }
+        }
+    }
+
     /// The completion callback for the current opening, owned by the page:
     /// it always refreshes, and closes the form only if it was not closed
     /// and reopened since, so a late save never discards a newer draft.
