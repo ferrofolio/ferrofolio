@@ -461,6 +461,11 @@ pub fn backend_message(message: &str) -> Problem {
             "a savings goal can use at most 20 accounts",
             "Ein Sparziel kann höchstens 20 Konten nutzen.",
         ),
+        ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+        (
+            "name is longer than 100 characters",
+            "Der Name darf höchstens 100 Zeichen lang sein.",
+        ),
         (
             "internal server error",
             "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache.",
@@ -773,6 +778,19 @@ mod tests {
         );
         assert_eq!(e.message, "Benutzername oder Passwort ist falsch.");
         assert_eq!(e.details, None);
+    }
+
+    #[test]
+    fn refused_savings_goals_are_explained_in_german() {
+        for (message, text) in [
+            ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+            (
+                "name is longer than 100 characters",
+                "Der Name darf höchstens 100 Zeichen lang sein.",
+            ),
+        ] {
+            assert_eq!(backend_message(message).message, text);
+        }
     }
 
     #[test]

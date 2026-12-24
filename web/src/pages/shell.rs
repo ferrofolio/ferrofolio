@@ -234,7 +234,14 @@ pub fn Shell() -> impl IntoView {
         selected: RwSignal::new(None),
     };
     provide_context(portfolios);
-    provide_context(SavingsStores::new());
+    let savings = SavingsStores::new();
+    let savings_error = savings.error;
+    provide_context(savings);
+    Effect::new(move |_| {
+        page.track();
+        portfolios.selected.track();
+        savings_error.set(None);
+    });
     // Typed addresses, bookmarks and the back button: a detail page brings
     // its portfolio along.
     let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
@@ -337,6 +344,13 @@ pub fn Shell() -> impl IntoView {
                     </Button>
                 </div>
             </div>
+            // Up here it is seen wherever the page is scrolled to, and also if
+            // the user has left the page the change was made on.
+            <Show when=move || savings_error.with(Option::is_some)>
+                <div class="mx-auto max-w-6xl px-4 pb-2">
+                    <ErrorAlert message=savings_error.into() />
+                </div>
+            </Show>
         </header>
         // One column that may shrink below its content, so a wide row never
         // makes the whole page wider than the screen.

@@ -151,6 +151,8 @@ impl Sync {
 pub struct SavingsStores {
     owner: Owner,
     open: StoredValue<HashMap<Uuid, Savings>>,
+    /// Why the last change was not saved.
+    pub error: RwSignal<Option<Problem>>,
 }
 
 impl SavingsStores {
@@ -158,6 +160,7 @@ impl SavingsStores {
         Self {
             owner: Owner::new(),
             open: StoredValue::new(HashMap::new()),
+            error: RwSignal::new(None),
         }
     }
 }
@@ -177,24 +180,19 @@ pub struct Savings {
 }
 
 impl Savings {
-    /// For the page being opened: an error it shows goes with it.
     pub fn of(pid: Uuid) -> Self {
-        let SavingsStores { owner, open } = expect_context();
+        let SavingsStores { owner, open, error } = expect_context();
         let known = open.with_value(|l| l.get(&pid).copied());
-        let savings = known.unwrap_or_else(|| {
-            let new = owner.with(|| Self::new(pid));
+        known.unwrap_or_else(|| {
+            let new = owner.with(|| Self::new(pid, error));
             open.update_value(|l| {
                 l.insert(pid, new);
             });
             new
-        });
-        on_cleanup(move || {
-            let _ = savings.error.try_set(None);
-        });
-        savings
+        })
     }
 
-    fn new(pid: Uuid) -> Self {
+    fn new(pid: Uuid, error: RwSignal<Option<Problem>>) -> Self {
         let accounts = RwSignal::new(Vec::new());
         let goals = RwSignal::new(Vec::new());
         Self {
@@ -204,7 +202,7 @@ impl Savings {
             progress: Memo::new(move |_| accounts.with(|a| goals.with(|g| progress(a, g)))),
             sync: StoredValue::new_local(Rc::default()),
             answered: RwSignal::new(0),
-            error: RwSignal::new(None),
+            error,
         }
     }
 
@@ -596,10 +594,14 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
             })
         })
     };
+    let close = Callback::new(move |()| {
+        if adding.try_set(false).is_none() {
+            refocus(ADD_BUTTON);
+        }
+    });
     view! {
         <Card>
             <CardContent class="grid gap-7">
-                <ErrorAlert message=savings.error.into() />
                 <Show when=move || sorted.with(Vec::is_empty) && !adding.get()>
                     <p class="text-muted-foreground text-sm">"Noch keine Sparziele."</p>
                 </Show>
@@ -609,14 +611,17 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                         <GoalProgress savings summary=Signal::derive(move || savings.summary(id))>
                             {can_edit.then(|| {
                                 let open = move || editing.get() == Some(id);
+                                let text = move || if open() { "Fertig" } else { "Bearbeiten" };
+                                let name = move || savings.goal(id).map(|g| g.name).unwrap_or_default();
                                 view! {
                                     <button
                                         type="button"
                                         class="bg-background hover:bg-accent dark:bg-input/30 h-8 shrink-0 rounded-md border px-3 text-sm font-medium shadow-xs"
                                         aria-expanded=move || open().to_string()
+                                        aria-label=move || format!("{}: {}", text(), name())
                                         on:click=move |_| editing.update(|e| *e = (*e != Some(id)).then_some(id))
                                     >
-                                        {move || if open() { "Fertig" } else { "Bearbeiten" }}
+                                        {text}
                                     </button>
                                 }
                             })}
@@ -629,14 +634,15 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                     </div>
                 </For>
                 {move || adding.get().then(|| view! {
-                    <AddGoal savings currency=base_currency close=Callback::new(move |_| { let _ = adding.try_set(false); }) />
+                    <AddGoal savings currency=base_currency close />
                 })}
                 <Separator />
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <Show when=move || can_edit && !adding.get()>
-                        <Button variant=ButtonVariant::Outline on_click=Callback::new(move |_| {
+                        <Button id=ADD_BUTTON variant=ButtonVariant::Outline on_click=Callback::new(move |_| {
                             editing.set(None);
                             adding.set(true);
+                            focus_later([field_id("name", Uuid::nil())]);
                         })>
                             "Sparziel hinzufügen"
                         </Button>
@@ -672,6 +678,7 @@ fn EditGoal(savings: Savings, goal: SavingsGoal) -> impl IntoView {
     let delete = move |_| {
         if confirming.get_untracked() {
             savings.delete_goal(id);
+            refocus(ADD_BUTTON);
         } else {
             confirming.set(true);
         }
@@ -722,6 +729,7 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
             return;
         }
         pending.set(true);
+        savings.error.set(None);
         spawn_local(async move {
             let uri = format!("/api/v1/portfolios/{}/savings-goals", savings.pid);
             let new = CreateSavingsGoal {
@@ -736,15 +744,27 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                     let _ = close.try_run(());
                 }
                 Err(e) => {
-                    let _ = form.error.try_set(Some(e.into()));
-                    let _ = pending.try_set(false);
+                    // The form is gone if the user has left it.
+                    if let Some(unseen) = form.error.try_set(Some(e.into())) {
+                        let _ = savings.error.try_set(unseen);
+                    } else {
+                        pending.set(false);
+                        refocus(CREATE_BUTTON);
+                    }
                 }
             }
         });
     };
     view! {
-        <GoalEditor savings form summary change=Callback::new(move |g| draft.set(g)) submit=Callback::new(submit)>
-            <Button submit=true disabled=pending>"Hinzufügen"</Button>
+        <GoalEditor
+            savings
+            form
+            summary
+            disabled=pending
+            change=Callback::new(move |g| draft.set(g))
+            submit=Callback::new(submit)
+        >
+            <Button id=CREATE_BUTTON submit=true>"Hinzufügen"</Button>
             <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| close.run(()))>"Abbrechen"</Button>
         </GoalEditor>
     }
@@ -820,6 +840,7 @@ fn GoalEditor(
     savings: Savings,
     form: GoalForm,
     summary: Signal<Option<SavingsGoalSummary>>,
+    #[prop(optional, into)] disabled: Signal<bool>,
     /// Gets the goal after each finished change.
     change: Callback<SavingsGoal>,
     submit: Callback<()>,
@@ -832,7 +853,7 @@ fn GoalEditor(
             let moves = form.goal.with_untracked(|g| g.priority != goal.priority);
             change.run(goal);
             if moves {
-                focus_later([format!("goal-priority-{id}"), String::new()]);
+                focus_later([field_id("priority", id)]);
             }
             true
         }
@@ -865,22 +886,24 @@ fn GoalEditor(
                 }
             }
         >
-            <Field label="Name" r#for=format!("goal-name-{id}")>
-                <Input id=format!("goal-name-{id}") value=form.name placeholder="z. B. Urlaub" />
-            </Field>
-            <Field label=format!("Zielbetrag in {symbol}") r#for=format!("goal-target-{id}")>
-                <Input id=format!("goal-target-{id}") value=form.target placeholder="1.000" />
-            </Field>
-            <Field label="Priorität" r#for=format!("goal-priority-{id}")>
-                <Select id=format!("goal-priority-{id}") value=form.priority options=priorities />
-            </Field>
-            <div class="sm:col-span-3">
-                <GoalAccounts savings goal=form.goal summary change />
-            </div>
-            <Show when=move || form.error.with(Option::is_some)>
-                <div class="sm:col-span-3"><ErrorAlert message=form.error.into() /></div>
-            </Show>
-            <div class="flex gap-2 sm:col-span-3">{children()}</div>
+            <fieldset class="contents" disabled=disabled>
+                <Field label="Name" r#for=field_id("name", id)>
+                    <Input id=field_id("name", id) value=form.name placeholder="z. B. Urlaub" />
+                </Field>
+                <Field label=format!("Zielbetrag in {symbol}") r#for=field_id("target", id)>
+                    <Input id=field_id("target", id) value=form.target placeholder="1.000" />
+                </Field>
+                <Field label="Priorität" r#for=field_id("priority", id)>
+                    <Select id=field_id("priority", id) value=form.priority options=priorities />
+                </Field>
+                <div class="sm:col-span-3">
+                    <GoalAccounts savings goal=form.goal summary change />
+                </div>
+                <Show when=move || form.error.with(Option::is_some)>
+                    <div class="sm:col-span-3"><ErrorAlert message=form.error.into() /></div>
+                </Show>
+                <div class="flex gap-2 sm:col-span-3">{children()}</div>
+            </fieldset>
         </form>
     }
 }
@@ -915,8 +938,16 @@ impl Drag {
     }
 }
 
+const ADD_BUTTON: &str = "goal-add";
+const CREATE_BUTTON: &str = "goal-create";
+
+fn field_id(field: &str, goal: Uuid) -> String {
+    format!("goal-{field}-{goal}")
+}
+
+/// Focuses the first of these that can be used, once a change is on the page.
 /// Moving a list row takes the focus from the control that moved it.
-fn focus_later(ids: [String; 2]) {
+fn focus_later(ids: impl IntoIterator<Item = String> + 'static) {
     request_animation_frame(move || {
         for id in ids {
             let element = document()
@@ -926,6 +957,16 @@ fn focus_later(ids: [String; 2]) {
                 let _ = e.focus();
                 return;
             }
+        }
+    });
+}
+
+/// Focuses this button if the change took away what had the focus. If the
+/// user is somewhere else by now, the focus stays there.
+fn refocus(button: &'static str) {
+    request_animation_frame(move || {
+        if document().active_element() == document().body().map(Into::into) {
+            focus_later([button.to_owned()]);
         }
     });
 }
@@ -992,12 +1033,14 @@ fn GoalAccounts(
             });
         }
     };
-    let release = move |commit: bool| {
+    // `at` is where the row is now, or nothing if the drag was interrupted. A
+    // reload may have moved the row in the meantime.
+    let release = move |at: Option<usize>| {
         let Some(d) = drag.get_untracked() else { return };
         drag.set(None);
         let mut ids = used.get_untracked();
         let to = d.to(ids.len());
-        if commit && to != d.from && d.from < ids.len() {
+        if at == Some(d.from) && to != d.from {
             let id = ids.remove(d.from);
             ids.insert(to, id);
             set_accounts(ids);
@@ -1043,7 +1086,7 @@ fn GoalAccounts(
                 None => ids.push(id),
             }
             set_accounts(ids);
-            focus_later([format!("goal-{goal_id}-use-{id}"), String::new()]);
+            focus_later([format!("goal-{goal_id}-use-{id}")]);
         };
         let step = move |down: bool| {
             let mut ids = used.get_untracked();
@@ -1102,8 +1145,9 @@ fn GoalAccounts(
                             }
                         }
                         on:pointermove=pull
-                        on:pointerup=move |_| release(true)
-                        on:pointercancel=move |_| release(false)
+                        on:pointerup=move |_| release(position.get_untracked())
+                        on:pointercancel=move |_| release(None)
+                        on:lostpointercapture=move |_| release(None)
                     >
                         <svg width="12" height="20" viewBox="0 0 12 20" fill="currentColor">
                             <circle cx="3" cy="4" r="1.6" /><circle cx="9" cy="4" r="1.6" />
@@ -1138,11 +1182,11 @@ fn GoalAccounts(
     };
     view! {
         <div class="grid gap-2">
-            <div class="text-sm leading-none font-medium">"Konten"</div>
+            <div id=field_id("accounts", goal_id) class="text-sm leading-none font-medium">"Konten"</div>
             <Show when=move || used.with(|l| l.len() > 1)>
                 <p class="text-muted-foreground text-sm">"Das oberste Konto wird zuerst verwendet."</p>
             </Show>
-            <ul>
+            <ul aria-labelledby=field_id("accounts", goal_id)>
                 <For each=move || rows.get() key=|id| *id let:id>{row(id)}</For>
             </ul>
             <Show when=move || rows.with(Vec::is_empty)>
@@ -1247,7 +1291,6 @@ pub fn AccountGoals(savings: Savings, account_id: Uuid, can_edit: bool) -> impl 
                     <CardTitle>"Sparziele"</CardTitle>
                 </CardHeader>
                 <CardContent class="grid gap-7">
-                    <ErrorAlert message=savings.error.into() />
                     <AccountSplit savings account_id large=true />
                     <Show when=move || shared.get() && can_edit>
                         <div>
@@ -1286,6 +1329,16 @@ fn weigh(ids: &[Uuid], shares: Vec<u8>) -> Vec<GoalWeight> {
         .collect()
 }
 
+/// Every weight keeps its place, so the same weights compare as equal.
+fn set_weights(weighting: &mut GoalWeighting, new: Vec<GoalWeight>) {
+    for n in new {
+        match weighting.weights.iter_mut().find(|w| w.goal_id == n.goal_id) {
+            Some(known) => known.weight = n.weight,
+            None => weighting.weights.push(n),
+        }
+    }
+}
+
 /// Goals of one priority on one account.
 #[component]
 fn AccountLevel(
@@ -1311,12 +1364,16 @@ fn AccountLevel(
             return;
         };
         let from = before.get_value().unwrap_or_else(|| shares.get_untracked());
-        let new = ids.with_value(|ids| weigh(ids, rebalance(&from, position, value)));
+        let new = rebalance(&from, position, value);
+        if new == from {
+            // Released here, the slider counts as unchanged: `settle` would
+            // not run.
+            before.set_value(None);
+            savings.preview_weighting(None);
+            return;
+        }
         before.set_value(Some(from));
-        weighting
-            .weights
-            .retain(|w| new.iter().all(|n| n.goal_id != w.goal_id));
-        weighting.weights.extend(new);
+        set_weights(&mut weighting, ids.with_value(|ids| weigh(ids, new)));
         savings.preview_weighting(Some((account_id, weighting)));
     };
     let settle = move || {
@@ -1501,6 +1558,26 @@ mod tests {
     }
 
     #[test]
+    fn a_weight_set_to_what_it_was_changes_nothing() {
+        let weights = |list: &[(u128, u8)]| -> Vec<GoalWeight> {
+            list.iter()
+                .map(|&(goal, weight)| GoalWeight {
+                    goal_id: Uuid::from_u128(goal),
+                    weight,
+                })
+                .collect()
+        };
+        let mut weighting = GoalWeighting {
+            weights: weights(&[(1, 60), (2, 40)]),
+            ..GoalWeighting::default()
+        };
+        set_weights(&mut weighting, weights(&[(1, 60)]));
+        assert_eq!(weighting.weights, weights(&[(1, 60), (2, 40)]));
+        set_weights(&mut weighting, weights(&[(3, 5), (1, 55)]));
+        assert_eq!(weighting.weights, weights(&[(1, 55), (2, 40), (3, 5)]));
+    }
+
+    #[test]
     fn a_reload_keeps_a_slider_that_is_being_dragged() {
         let mut open = sync(&[1, 2], &[60]);
         let dragged = sync(&[1, 2], &[80]).stored.accounts[0].goal_weighting.clone();
@@ -1513,7 +1590,7 @@ mod tests {
     fn loads_again_when_a_change_was_saved_meanwhile() {
         let owner = Owner::new();
         owner.set();
-        let savings = Savings::new(Uuid::nil());
+        let savings = Savings::new(Uuid::nil(), RwSignal::new(None));
         let loads = Cell::new(0);
         let load = async || {
             loads.set(loads.get() + 1);
