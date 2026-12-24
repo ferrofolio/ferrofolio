@@ -3,6 +3,8 @@
 # shown as locked in the admin dashboard.
 #
 # Headless: remove the `web` service. Apps and scripts use the backend API.
+#
+# Keep both images on the same tag, so backend and web UI match.
 
 services:
   backend:
