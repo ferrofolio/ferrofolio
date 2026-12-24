@@ -350,7 +350,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                     } else {
                         class.to_owned()
                     };
-                    let value = p.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+                    let value = p.market_value().as_ref().map(money).unwrap_or_else(|| "–".into());
                     let gain = p.gain.map(|g| {
                         let (text, class) = signed(&g);
                         let pct = percent(g.amount, p.gain_cost).unwrap_or(text);

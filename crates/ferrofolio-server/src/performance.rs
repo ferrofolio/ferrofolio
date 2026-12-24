@@ -201,7 +201,8 @@ fn series(
     params(("id" = Uuid, Path, description = "Portfolio id"), PerformanceQuery),
     responses(
         (status = 200, description = "Performance", body = PortfolioPerformance),
-        (status = 404, description = "No such portfolio or account", body = ferrofolio_types::ApiError)
+        (status = 404, description = "No such portfolio or account", body = ferrofolio_types::ApiError),
+        (status = 422, description = "Malformed account ids", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]

@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::chart::{LineChart, Point, Range, RangePicker, in_range};
 use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, key};
 use super::depot::error_view;
+use super::depots::is_depot;
 use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
@@ -63,13 +64,23 @@ fn list_label(list: Page) -> &'static str {
     }
 }
 
+/// Title of a missing account, named after the list it was opened from.
+fn account_not_found(list: Page) -> &'static str {
+    match list {
+        Page::Holdings => "Depot nicht gefunden",
+        _ => "Konto nicht gefunden",
+    }
+}
+
 /// A detail address whose portfolio the user cannot see (deleted, or no
 /// longer shared with them).
 #[component]
 pub fn UnknownPortfolio(page: Page) -> impl IntoView {
     let (back, back_label, title) = match page {
-        Page::Account { .. } => (Page::Accounts, "Konten", "Konto nicht gefunden"),
-        Page::Depot { .. } => (Page::Holdings, "Depot", "Depot nicht gefunden"),
+        Page::Account { .. } | Page::Depot { .. } => {
+            let back = page.section().home();
+            (back, list_label(back), account_not_found(back))
+        }
         _ => (Page::Holdings, "Depot", "Position nicht gefunden"),
     };
     view! {
@@ -961,7 +972,7 @@ pub fn AccountDetail(
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
-                <DetailHeader back back_label=list_label(back) title="Konto nicht gefunden">
+                <DetailHeader back back_label=list_label(back) title=account_not_found(back)>
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
@@ -1020,6 +1031,7 @@ fn AccountView(
     .to_owned();
     let headline = a.value.as_ref().map(money).unwrap_or_else(|| "–".into());
     let brokerage = a.kind == AccountKind::Brokerage;
+    let depot = is_depot(&a, &holdings);
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
@@ -1146,7 +1158,7 @@ fn AccountView(
                     .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
                 view! {
                     <ValueCard
-                        title=if brokerage { "Depotwert" } else { "Kontostand" }
+                        title=if depot { "Depotwert" } else { "Kontostand" }
                         headline=headline.clone()
                         series=Signal::derive(move || pts.clone())
                         unit=unit.clone()
@@ -1163,7 +1175,7 @@ fn AccountView(
         {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
-                {brokerage.then(|| {
+                {depot.then(|| {
                     let empty = holdings.is_empty();
                     view! {
                         <Card>
@@ -1203,7 +1215,7 @@ fn AccountView(
                             <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                                 <CardTitle>"Kontostände"</CardTitle>
                                 <CardDescription>
-                                    {if brokerage { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
+                                    {if depot { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
                                 </CardDescription>
                             </div>
                             <Show when=move || can_edit>

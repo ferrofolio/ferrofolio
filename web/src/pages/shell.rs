@@ -161,7 +161,7 @@ impl Section {
     }
 
     /// The page a click on the section opens.
-    fn home(self) -> Page {
+    pub fn home(self) -> Page {
         match self {
             Section::Overview => Page::Overview,
             Section::Depot => Page::Holdings,

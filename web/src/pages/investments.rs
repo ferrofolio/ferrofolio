@@ -5,7 +5,7 @@ use ferrofolio_types::portfolio::{
     Account, AllocationGroup, AllocationSlice, CreateHolding, CreateSavingsPlan, Holding, PriceMode,
     SavingsPlan, UpdateHolding, UpdateSavingsPlan,
 };
-use ferrofolio_types::{AccountKind, AssetClass, Money, SavingsInterval};
+use ferrofolio_types::{AssetClass, Money, SavingsInterval};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use rust_decimal::Decimal;
@@ -13,7 +13,8 @@ use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use super::dashboard::{chrono_date, from_key, key};
-use super::depots::{DepotView, Position, Shown, positions};
+use super::depots::{DepotView, Position, Shown, depot_options, positions};
+use super::detail::InlineForm;
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
 use crate::ui::{
@@ -165,20 +166,6 @@ fn report_text(r: &RefreshReport) -> String {
     }
 }
 
-/// Accounts that can hold positions: depots first, others if none exist.
-fn depot_options(accounts: &[Account]) -> Vec<(String, String)> {
-    let active = || accounts.iter().filter(|a| !a.archived);
-    let brokerage: Vec<_> = active().filter(|a| a.kind == AccountKind::Brokerage).collect();
-    let list = if brokerage.is_empty() {
-        active().collect()
-    } else {
-        brokerage
-    };
-    list.into_iter()
-        .map(|a| (a.id.to_string(), a.name.clone()))
-        .collect()
-}
-
 /// Positive slices grouped by currency, in the order the currencies appear.
 /// Amounts in different currencies cannot be added up without rates, so
 /// each currency gets its own split.
@@ -279,6 +266,29 @@ fn take_report(pid: Uuid) -> Option<String> {
     })
 }
 
+/// The forms for a new position and a new savings plan, kept at page level
+/// so a reload, e.g. after adding the depot they are meant for, keeps their
+/// drafts.
+#[derive(Clone, Copy)]
+pub struct DepotForms {
+    position: InlineForm,
+    /// The search hit chosen for the position, as (ISIN, name, symbol). Name
+    /// hits from Yahoo have no ISIN, only a symbol to get prices by; it
+    /// counts while ISIN and name are still the ones it came with.
+    hit: RwSignal<Option<(String, String, Option<String>)>>,
+    plan: InlineForm,
+}
+
+impl DepotForms {
+    pub fn new() -> Self {
+        Self {
+            position: InlineForm::new(),
+            hit: RwSignal::new(None),
+            plan: InlineForm::new(),
+        }
+    }
+}
+
 #[component]
 pub fn Holdings(
     pid: Uuid,
@@ -288,24 +298,29 @@ pub fn Holdings(
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let adding = RwSignal::new(false);
+    let DepotForms {
+        position: form, hit, ..
+    } = expect_context::<DepotForms>();
+    let adding = form.open;
     let refreshing = RwSignal::new(false);
     let report = RwSignal::new(take_report(pid));
+    let depot_options = depot_options(&accounts, &holdings);
     let listed = Memo::new(move |_| shown.with(|s| positions(&holdings, &s.depots)));
     let empty = Memo::new(move |_| listed.with(Vec::is_empty));
     let empty_text = move || {
-        shown.with(|s| match s.notice() {
-            Some(notice) => notice,
-            None if !can_edit => "Noch keine Positionen.",
-            None if s.total == 0 => {
-                "Noch keine Positionen. Lege oben ein Depot an und trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
-            }
-            None => {
-                "Noch keine Positionen. Trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
-            }
+        shown.with(|s| {
+            let none = match s.total {
+                _ if !can_edit => "Noch keine Positionen.",
+                0 => {
+                    "Noch keine Positionen. Lege oben ein Depot an und trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
+                }
+                _ => {
+                    "Noch keine Positionen. Trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
+                }
+            };
+            s.empty_text("Positionen", none)
         })
     };
-    let depot_options = depot_options(&accounts);
     let refresh = move |_| {
         refreshing.set(true);
         spawn_local(async move {
@@ -346,7 +361,7 @@ pub fn Holdings(
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=Signal::derive(move || refreshing.get()) on_click=Callback::new(refresh)>
                             {move || if refreshing.get() { "Aktualisiere …" } else { "Kurse aktualisieren" }}
                         </Button>
-                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
                             {move || if adding.get() { "Abbrechen" } else { "Position hinzufügen" }}
                         </Button>
                     </div>
@@ -358,7 +373,7 @@ pub fn Holdings(
                 {
                     let depot_options = depot_options.clone();
                     move || adding.get().then(|| view! {
-                        <AddHolding pid depots=depot_options.clone() shown open=adding reload />
+                        <AddHolding pid depots=depot_options.clone() shown form hit done=form.done(reload) />
                     })
                 }
                 <Show when=move || empty.get()>
@@ -594,22 +609,17 @@ fn HoldingRow(
     }
 }
 
-/// Closes a form and refreshes the page after a save. The page's `reload`
-/// outlives the form, which a switched depot can take away meanwhile.
-fn saved(open: RwSignal<bool>, reload: Callback<()>) {
-    let _ = open.try_set(false);
-    let _ = reload.try_run(());
-}
-
-/// The depot a form starts with: the first one shown.
-fn initial_depot(options: &[(String, String)], shown: Signal<Shown>) -> String {
+/// Selects the first depot shown, unless one on offer is selected already.
+fn preselect_depot(account: RwSignal<String>, options: &[(String, String)], shown: Signal<Shown>) {
+    if account.with_untracked(|account| options.iter().any(|(id, _)| id == account)) {
+        return;
+    }
     let shown: Vec<String> = shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
-    options
+    let first = options
         .iter()
         .find(|(id, _)| shown.contains(id))
-        .or(options.first())
-        .map(|(id, _)| id.clone())
-        .unwrap_or_default()
+        .or(options.first());
+    account.set(first.map(|(id, _)| id.clone()).unwrap_or_default());
 }
 
 #[component]
@@ -676,7 +686,11 @@ fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback
         };
         spawn_local(async move {
             match api::patch::<_, Holding>(&format!("/api/v1/portfolios/{pid}/holdings/{hid}"), &req).await {
-                Ok(_) => saved(open, reload),
+                Ok(_) => {
+                    // A switched depot can have taken the form away meanwhile.
+                    let _ = open.try_set(false);
+                    let _ = reload.try_run(());
+                }
                 Err(e) => {
                     let _ = error.try_set(Some(e.message));
                 }
@@ -721,22 +735,18 @@ fn AddHolding(
     pid: Uuid,
     depots: Vec<(String, String)>,
     shown: Signal<Shown>,
-    open: RwSignal<bool>,
-    reload: Callback<()>,
+    form: InlineForm,
+    hit: RwSignal<Option<(String, String, Option<String>)>>,
+    done: Callback<()>,
 ) -> impl IntoView {
     let choice = DepotView::get();
-    let account = RwSignal::new(initial_depot(&depots, shown));
-    let name = RwSignal::new(String::new());
-    let isin = RwSignal::new(String::new());
-    // The quote symbol of the chosen search hit (Yahoo name hits have no ISIN).
-    // The chosen hit as (ISIN, name, symbol); its symbol only counts while
-    // ISIN and name are still the ones it came with.
-    let selected = RwSignal::new(None::<(String, String, Option<String>)>);
-    let class = RwSignal::new("etf".to_owned());
-    let quantity = RwSignal::new(String::new());
-    let cost = RwSignal::new(String::new());
-    let price = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    let [account, name, isin, class, quantity, cost, price] = std::array::from_fn(|i| form.field(i));
+    preselect_depot(account, &depots, shown);
+    if class.get_untracked().is_empty() {
+        class.set("etf".to_owned());
+    }
+    let pending = form.pending;
+    let error = form.error;
     let hits = RwSignal::new(Vec::<InstrumentHit>::new());
     let searching = RwSignal::new(false);
     let no_depot = depots.is_empty();
@@ -774,7 +784,7 @@ fn AddHolding(
     let choose = move |h: InstrumentHit| {
         name.set(h.name.clone());
         isin.set(h.isin.clone().unwrap_or_default());
-        selected.set(Some((
+        hit.set(Some((
             h.isin.clone().unwrap_or_default(),
             h.name.clone(),
             h.symbol.clone(),
@@ -794,6 +804,9 @@ fn AddHolding(
         .collect();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Ok(aid) = Uuid::parse_str(&account.get_untracked()) else {
             error.set(Some("Lege zuerst ein Depot an.".into()));
             return;
@@ -812,7 +825,7 @@ fn AddHolding(
         let req = CreateHolding {
             name: name.get_untracked(),
             isin: Some(isin.get_untracked()).filter(|s| !s.trim().is_empty()),
-            symbol: selected
+            symbol: hit
                 .get_untracked()
                 .filter(|(i, n, _)| *i == isin.get_untracked() && *n == name.get_untracked())
                 .and_then(|(_, _, s)| s),
@@ -823,13 +836,16 @@ fn AddHolding(
             price_as_of: None,
             price_mode: None,
         };
+        pending.set(true);
         spawn_local(async move {
-            match api::post::<_, Holding>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/holdings"), &req)
-                .await
-            {
+            let res =
+                api::post::<_, Holding>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/holdings"), &req)
+                    .await;
+            let _ = pending.try_set(false);
+            match res {
                 Ok(_) => {
                     choice.show(aid);
-                    saved(open, reload);
+                    let _ = done.try_run(());
                 }
                 Err(e) => {
                     let _ = error.try_set(Some(e.message));
@@ -877,7 +893,7 @@ fn AddHolding(
             <Field label="Einstand gesamt (optional)" r#for="h_cost"><Input id="h_cost" value=cost placeholder="5.000,00" /></Field>
             <Field label="Kurs (leer = automatisch)" r#for="h_price"><Input id="h_price" value=price placeholder="98,45" /></Field>
             <div class="sm:col-span-2 lg:col-span-3"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-2 lg:col-span-3"><Button submit=true>"Position anlegen"</Button></div>
+            <div class="sm:col-span-2 lg:col-span-3"><Button submit=true disabled=pending>"Position anlegen"</Button></div>
         </form>
     }
 }
@@ -892,7 +908,8 @@ pub fn SavingsPlans(
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let adding = RwSignal::new(false);
+    let form = expect_context::<DepotForms>().plan;
+    let adding = form.open;
     let listed = Memo::new(move |_| {
         shown.with(|s| {
             plans
@@ -902,7 +919,7 @@ pub fn SavingsPlans(
                 .collect::<Vec<_>>()
         })
     });
-    let depot_options = depot_options(&accounts);
+    let depot_options = depot_options(&accounts, &holdings);
     let several_depots = move || shown.with(|s| s.total > 1);
     view! {
         <Card>
@@ -913,7 +930,7 @@ pub fn SavingsPlans(
                     <CardDescription>"Was regelmäßig ins Depot fließt."</CardDescription>
                 </div>
                 <Show when=move || can_edit>
-                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
                         {move || if adding.get() { "Abbrechen" } else { "Sparplan hinzufügen" }}
                     </Button>
                 </Show>
@@ -924,12 +941,12 @@ pub fn SavingsPlans(
                     let depot_options = depot_options.clone();
                     let holdings = holdings.clone();
                     move || adding.get().then(|| view! {
-                        <AddPlan pid depots=depot_options.clone() holdings=holdings.clone() shown open=adding reload />
+                        <AddPlan pid depots=depot_options.clone() holdings=holdings.clone() shown form done=form.done(reload) />
                     })
                 }
                 <Show when=move || listed.with(Vec::is_empty)>
                     <p class="text-muted-foreground text-sm">
-                        {move || shown.with(|s| s.notice().unwrap_or("Noch keine Sparpläne."))}
+                        {move || shown.with(|s| s.empty_text("Sparpläne", "Noch keine Sparpläne."))}
                     </p>
                 </Show>
                 <For
@@ -1042,17 +1059,18 @@ fn AddPlan(
     depots: Vec<(String, String)>,
     holdings: Vec<Holding>,
     shown: Signal<Shown>,
-    open: RwSignal<bool>,
-    reload: Callback<()>,
+    form: InlineForm,
+    done: Callback<()>,
 ) -> impl IntoView {
     let choice = DepotView::get();
-    let account = RwSignal::new(initial_depot(&depots, shown));
-    let holding = RwSignal::new(String::new());
-    let name = RwSignal::new(String::new());
-    let amount_text = RwSignal::new(String::new());
-    let interval = RwSignal::new("monthly".to_owned());
-    let day = RwSignal::new("1".to_owned());
-    let error = RwSignal::new(None::<String>);
+    let [account, holding, name, amount_text, interval, day] = std::array::from_fn(|i| form.field(i));
+    preselect_depot(account, &depots, shown);
+    if interval.get_untracked().is_empty() {
+        interval.set("monthly".to_owned());
+        day.set("1".to_owned());
+    }
+    let pending = form.pending;
+    let error = form.error;
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
         .map(|i| (key(i), interval_label(*i).to_owned()))
@@ -1080,6 +1098,9 @@ fn AddPlan(
     let free_name = move || holding.get().is_empty();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Ok(account_id) = Uuid::parse_str(&account.get_untracked()) else {
             error.set(Some("Lege zuerst ein Depot an.".into()));
             return;
@@ -1103,12 +1124,15 @@ fn AddPlan(
             interval: from_key(&interval.get_untracked()).unwrap_or(SavingsInterval::Monthly),
             day_of_month: day.get_untracked().parse().ok(),
         };
+        pending.set(true);
         spawn_local(async move {
-            match api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await
-            {
+            let res =
+                api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await;
+            let _ = pending.try_set(false);
+            match res {
                 Ok(_) => {
                     choice.show(account_id);
-                    saved(open, reload);
+                    let _ = done.try_run(());
                 }
                 Err(e) => {
                     let _ = error.try_set(Some(e.message));
@@ -1131,7 +1155,7 @@ fn AddPlan(
             <Field label="Rhythmus" r#for="sp_interval"><Select id="sp_interval" value=interval options=interval_options /></Field>
             <Field label="Ausführungstag" r#for="sp_day"><Select id="sp_day" value=day options=day_options /></Field>
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-2"><Button submit=true>"Sparplan anlegen"</Button></div>
+            <div class="sm:col-span-2"><Button submit=true disabled=pending>"Sparplan anlegen"</Button></div>
         </form>
     }
 }

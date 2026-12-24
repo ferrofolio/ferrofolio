@@ -8,7 +8,7 @@ use leptos::prelude::*;
 use super::dashboard::{AddAccount, load};
 use super::depots::{DepotSwitches, DepotTotals, DepotView, depots};
 use super::detail::instance_done;
-use super::investments::{Holdings, SavingsPlans};
+use super::investments::{DepotForms, Holdings, SavingsPlans};
 use super::performance::PerformanceCard;
 use super::shell::{Nav, Page, Section, SectionHeader};
 use crate::format::totals;
@@ -27,6 +27,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
         load(pid)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    provide_context(DepotForms::new());
     let adding = RwSignal::new(false);
     // Each opened form gets its own callback; see `instance_done`.
     let owner = Owner::current().expect("component owner");

@@ -15,15 +15,29 @@ use crate::ui::{
     Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, Switch,
 };
 
-/// The depots of a portfolio, as the server counts them: securities
-/// accounts and any other account with positions, unless archived.
+/// Whether an account counts as a depot, as on the server: securities
+/// accounts and any other account with positions.
+pub fn is_depot(account: &Account, holdings: &[Holding]) -> bool {
+    account.kind == AccountKind::Brokerage || holdings.iter().any(|h| h.account_id == account.id)
+}
+
+/// The depots of a portfolio that are not archived.
 pub fn depots(accounts: &[Account], holdings: &[Holding]) -> Vec<Account> {
     accounts
         .iter()
-        .filter(|a| !a.archived)
-        .filter(|a| a.kind == AccountKind::Brokerage || holdings.iter().any(|h| h.account_id == a.id))
+        .filter(|a| !a.archived && is_depot(a, holdings))
         .cloned()
         .collect()
+}
+
+/// The accounts to add positions and savings plans to: the depots, or any
+/// account as long as there is none.
+pub fn depot_options(accounts: &[Account], holdings: &[Holding]) -> Vec<(String, String)> {
+    let mut list = depots(accounts, holdings);
+    if list.is_empty() {
+        list = accounts.iter().filter(|a| !a.archived).cloned().collect();
+    }
+    list.into_iter().map(|a| (a.id.to_string(), a.name)).collect()
 }
 
 /// The depots that are not hidden. A single depot cannot be hidden: there
@@ -118,6 +132,12 @@ impl Position {
         }
     }
 
+    /// The value at current prices; none when no part has one.
+    pub fn market_value(&self) -> Option<Money> {
+        self.value
+            .filter(|_| self.parts.iter().any(|h| h.value.is_some()))
+    }
+
     pub fn ids(&self) -> Vec<Uuid> {
         self.parts.iter().map(|h| h.id).collect()
     }
@@ -187,6 +207,16 @@ impl Shown {
         (self.total > 0 && self.depots.is_empty())
             .then_some("Alle Depots sind ausgeblendet. Blende oben mindestens eines ein.")
     }
+
+    /// What an empty list of `things` says; `none` if the choice of depots
+    /// has nothing to do with it.
+    pub fn empty_text(&self, things: &str, none: &str) -> String {
+        match self.notice() {
+            Some(notice) => notice.to_owned(),
+            None if self.filter.is_some() => format!("Keine {things} in den eingeblendeten Depots."),
+            None => none.to_owned(),
+        }
+    }
 }
 
 const STORAGE_KEY: &str = "hiddenDepots";
@@ -230,9 +260,10 @@ impl DepotView {
         self.hidden.with(|hidden| Shown::of(depots, hidden))
     }
 
-    /// Shows a depot, e.g. because something was added to it.
+    /// Shows a depot, e.g. because something was added to it. That can end
+    /// after the user signed out, which takes the choice away.
     pub fn show(self, id: Uuid) {
-        if self.hidden.with_untracked(|h| h.contains(&id)) {
+        if self.hidden.try_with_untracked(|h| h.contains(&id)) == Some(true) {
             self.hidden.update(|h| {
                 h.remove(&id);
             });
@@ -467,6 +498,44 @@ mod tests {
     }
 
     #[test]
+    fn positions_go_to_depots_or_to_any_account_without_one() {
+        let mut archived = depot(3, eur("10"));
+        archived.archived = true;
+        let (depot, giro, other) = (
+            depot(1, eur("0")),
+            account(2, AccountKind::Checking, eur("50")),
+            account(4, AccountKind::Other, eur("10")),
+        );
+        let held = [holding(&other, "Gold", Some(1), "1", "5")];
+        let options = |accounts: &[&Account], holdings: &[Holding]| -> Vec<String> {
+            let accounts: Vec<Account> = accounts.iter().copied().cloned().collect();
+            depot_options(&accounts, holdings)
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect()
+        };
+        assert_eq!(
+            options(&[&depot, &giro, &other, &archived], &held),
+            ["Konto 1", "Konto 4"]
+        );
+        assert_eq!(options(&[&depot, &giro, &other], &[]), ["Konto 1"]);
+        assert_eq!(options(&[&giro, &other, &archived], &[]), ["Konto 2", "Konto 4"]);
+    }
+
+    #[test]
+    fn an_empty_list_says_when_hidden_depots_are_the_reason() {
+        let all = [depot(1, eur("1")), depot(2, eur("2"))];
+        let text = |depots: &[Account], hidden: &[u128]| {
+            Shown::of(depots, &hidden.iter().copied().map(Uuid::from_u128).collect())
+                .empty_text("Sparpläne", "Noch keine Sparpläne.")
+        };
+        assert_eq!(text(&all, &[]), "Noch keine Sparpläne.");
+        assert_eq!(text(&[], &[]), "Noch keine Sparpläne.");
+        assert_eq!(text(&all, &[2]), "Keine Sparpläne in den eingeblendeten Depots.");
+        assert!(text(&all, &[1, 2]).starts_with("Alle Depots sind ausgeblendet."));
+    }
+
+    #[test]
     fn hidden_depots_are_left_out_but_never_the_only_one() {
         let hidden = HashSet::from([Uuid::from_u128(1)]);
         let two = [depot(1, eur("1")), depot(2, eur("2"))];
@@ -549,6 +618,11 @@ mod tests {
         assert_eq!(all[0].value_base, Some(eur("100")));
         assert_eq!(all[0].gain, Some(eur("20")));
         assert_eq!(all[0].gain_cost, dec("80"));
+        assert_eq!(all[0].market_value(), Some(eur("150")));
+
+        let at_cost = positions(std::slice::from_ref(&unpriced), std::slice::from_ref(&b));
+        assert_eq!(at_cost[0].value, Some(eur("50")));
+        assert_eq!(at_cost[0].market_value(), None);
 
         unpriced.cost_basis = None;
         let alone = positions(&[unpriced], &[b]);

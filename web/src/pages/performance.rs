@@ -33,14 +33,6 @@ async fn load(
 ) -> Result<PortfolioPerformance, api::Error> {
     let mut path = format!("/api/v1/portfolios/{pid}/performance?range={}", range_key(range));
     if let Some(ids) = accounts {
-        if ids.is_empty() {
-            return Ok(PortfolioPerformance {
-                range,
-                total: None,
-                accounts: Vec::new(),
-                holdings: Vec::new(),
-            });
-        }
         let ids: Vec<String> = ids.iter().map(Uuid::to_string).collect();
         path.push_str(&format!("&accounts={}", ids.join(",")));
     }
@@ -101,8 +93,12 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
     let data = LocalResource::new(move || {
         let (range, shown) = (range.get(), shown.get());
         async move {
+            // There is nothing to ask for while every depot is hidden.
+            if shown.notice().is_some() {
+                return None;
+            }
             let result = load(pid, range, shown.filter.as_deref()).await;
-            (result, shown.label)
+            Some((result, shown.label))
         }
     });
     let picker = segmented(
@@ -122,7 +118,7 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                         <CardTitle>"Rendite"</CardTitle>
                         <CardDescription>
-                            {move || match data.get() {
+                            {move || match data.get().flatten() {
                                 Some((Ok(PortfolioPerformance { total: Some(m), .. }), label)) => format!(
                                     "{label}, {} bis {}",
                                     m.from.format("%d.%m.%Y"),
@@ -137,7 +133,7 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
                 </div>
             </CardHeader>
             <CardContent class="grid gap-2">
-                {move || match data.get().map(|(result, _)| result) {
+                {move || match data.get().flatten().map(|(result, _)| result) {
                     None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
                     Some(Err(e)) => view! { <p class="text-destructive text-sm">{e.message}</p> }.into_any(),
                     Some(Ok(PortfolioPerformance { total: None, .. })) => view! {
