@@ -20,6 +20,7 @@ use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
 use crate::format::{money, parse_amount, totals};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Progress, Select,
@@ -576,12 +577,12 @@ pub fn BalanceForm(
     pending: Option<RwSignal<bool>>,
     /// The save error, kept by the caller so it survives a remount.
     #[prop(optional)]
-    error: Option<RwSignal<Option<String>>>,
+    error: Option<RwSignal<Option<Problem>>>,
 ) -> impl IntoView {
     let (amount, date) =
         draft.unwrap_or_else(|| (RwSignal::new(String::new()), RwSignal::new(String::new())));
     let pending = pending.unwrap_or_else(|| RwSignal::new(false));
-    let error = error.unwrap_or_else(|| RwSignal::new(None::<String>));
+    let error = error.unwrap_or_else(|| RwSignal::new(None::<Problem>));
     let aid = account.id;
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -606,7 +607,7 @@ pub fn BalanceForm(
                     let _ = done.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }
@@ -669,7 +670,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
             })
             .collect::<Vec<_>>(),
     );
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let reserve_options: Vec<(String, String)> = reserves
         .iter()
         .map(|r| (r.id.to_string(), r.name.clone()))
@@ -730,7 +731,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
                 Ok(_) => {
                     let _ = done.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -780,7 +781,7 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
     let kind = RwSignal::new("checking".to_owned());
     let institution = RwSignal::new(String::new());
     let iban = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let options: Vec<(String, String)> = ACCOUNT_KINDS
         .iter()
         .map(|k| (key(k), account_kind_label(*k).to_owned()))
@@ -807,7 +808,7 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
                     error.set(None);
                     let _ = reload.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -839,7 +840,7 @@ pub fn AddReserve(
     let name = RwSignal::new(String::new());
     let kind = RwSignal::new("instant_access".to_owned());
     let target = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let options: Vec<(String, String)> = RESERVE_KINDS
         .iter()
         .map(|k| (key(k), reserve_kind_label(*k).to_owned()))
@@ -876,7 +877,7 @@ pub fn AddReserve(
                     error.set(None);
                     let _ = reload.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };

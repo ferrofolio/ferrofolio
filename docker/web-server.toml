@@ -1,0 +1,8 @@
+# These files change without changing their names, unlike the ones Trunk puts a
+# hash into. By default the server lets browsers keep them for an hour, a day
+# or a year, so an old version would keep running after an update.
+[advanced]
+
+[[advanced.headers]]
+source = "/{,index.html,config.json,snippets/**}"
+headers = { Cache-Control = "no-store" }

@@ -981,8 +981,8 @@ async fn end_session(state: &AppState, connection_id: &str, session_id: &str) ->
     };
     match eb.delete_session(session_id).await {
         Ok(()) | Err(EbError::Expired) => Ok(()),
-        Err(EbError::Api { status, message }) if (400..500).contains(&status) && status != 429 => {
-            tracing::info!(error = %message, "Enable Banking refused to end the bank session");
+        Err(e @ EbError::Api { status, .. }) if (400..500).contains(&status) && status != 429 => {
+            tracing::info!(error = %e, "Enable Banking refused to end the bank session");
             Ok(())
         }
         Err(e) => Err(AppError::Upstream(format!(

@@ -39,6 +39,17 @@ pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
     Ok(key)
 }
 
+/// With the reason (DNS, TLS, timeout), without the address: its path and
+/// query name the account.
+fn network(e: reqwest::Error) -> EbError {
+    EbError::Network(format!("{:#}", anyhow::Error::new(e.without_url())))
+}
+
+/// serde quotes the offending value, which may be an amount or a name.
+fn unexpected(e: &serde_json::Error) -> String {
+    format!("unexpected answer (line {}, column {})", e.line(), e.column())
+}
+
 /// One path segment, percent-encoded.
 fn segment(s: &str) -> String {
     s.bytes()
@@ -47,6 +58,17 @@ fn segment(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// JSON in a shape unknown here may hold account data, and pages are not
+/// made to be read as text.
+fn without_message(status: StatusCode, body: &str) -> String {
+    let body = body.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+    let json = body.starts_with(['{', '[', '"']) || serde_json::from_str::<Value>(body).is_ok();
+    if body.is_empty() || json || body.starts_with('<') {
+        return status.canonical_reason().unwrap_or("unknown error").to_owned();
+    }
+    body.chars().take(300).collect()
 }
 
 /// The connection to the Enable Banking API, shared by all users; each
@@ -91,12 +113,35 @@ pub enum EbError {
     /// The consent is no longer valid; the user has to authorize again.
     #[error("the bank connection has expired or was revoked")]
     Expired,
-    #[error("Enable Banking answered {status}: {message}")]
-    Api { status: u16, message: String },
+    #[error("Enable Banking answered {status}{}: {message}", .code.as_ref().map(|c| format!(" ({c})")).unwrap_or_default())]
+    Api {
+        status: u16,
+        /// Enable Banking's error code, if it sent one.
+        code: Option<String>,
+        message: String,
+    },
     #[error("cannot reach Enable Banking: {0}")]
     Network(String),
     #[error("the bank sent more than {MAX_PAGES} pages of bookings; nothing was saved")]
     TooManyPages,
+}
+
+fn refused(status: u16, code: &str, message: String) -> EbError {
+    let (code, message) = match code {
+        "" => (None, message),
+        code if is_error_code(code) => (Some(code.to_owned()), message),
+        text => (None, format!("{text}: {message}")),
+    };
+    EbError::Api {
+        status,
+        code,
+        message,
+    }
+}
+
+/// Whether this is a code like `ASPSP_ERROR` and not a text or an IBAN.
+fn is_error_code(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_uppercase() || b == b'_')
 }
 
 /// Who is at the keyboard, for reads the user started themselves: banks
@@ -181,14 +226,15 @@ impl Client {
         if let Some(body) = body {
             req = req.json(&body);
         }
-        let res = req.send().await.map_err(|e| EbError::Network(e.to_string()))?;
+        let res = req.send().await.map_err(network)?;
         let status = res.status();
-        let text = res.text().await.map_err(|e| EbError::Network(e.to_string()))?;
+        let text = res.text().await.map_err(network)?;
         if status.is_success() {
             let text = if text.trim().is_empty() { "null" } else { &text };
             return serde_json::from_str(text).map_err(|e| EbError::Api {
                 status: status.as_u16(),
-                message: format!("unexpected answer: {e}"),
+                code: None,
+                message: unexpected(&e),
             });
         }
         let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -199,7 +245,7 @@ impl Client {
         let message = body["message"]
             .as_str()
             .map(str::to_owned)
-            .unwrap_or_else(|| text.chars().take(300).collect());
+            .unwrap_or_else(|| without_message(status, &text));
         if status == StatusCode::TOO_MANY_REQUESTS || code.contains("RATE_LIMIT") {
             return Err(EbError::RateLimited);
         }
@@ -210,14 +256,7 @@ impl Client {
         {
             return Err(EbError::Expired);
         }
-        Err(EbError::Api {
-            status: status.as_u16(),
-            message: if code.is_empty() {
-                message
-            } else {
-                format!("{code}: {message}")
-            },
-        })
+        Err(refused(status.as_u16(), code, message))
     }
 
     /// The application the id and key belong to.
@@ -482,6 +521,47 @@ mod tests {
     use super::*;
     use rsa::pkcs8::EncodePrivateKey;
 
+    #[tokio::test]
+    async fn network_errors_name_the_reason_but_not_the_account() {
+        let e = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get("http://127.0.0.1:1/accounts/uid-1/transactions?continuation_key=k-1")
+            .send()
+            .await
+            .unwrap_err();
+        let text = network(e).to_string();
+        assert!(text.starts_with("cannot reach Enable Banking: "), "{text}");
+        assert!(text.contains("refused"), "{text}");
+        assert!(!text.contains("uid-1") && !text.contains("k-1"), "{text}");
+    }
+
+    #[test]
+    fn unexpected_answers_do_not_quote_the_value() {
+        let e = serde_json::from_str::<Vec<String>>("[1234.56]").unwrap_err();
+        assert_eq!(unexpected(&e), "unexpected answer (line 1, column 8)");
+    }
+
+    #[test]
+    fn only_a_code_from_enable_banking_is_set_apart() {
+        let text = |code: &str, message: &str| refused(400, code, message.to_owned()).to_string();
+        assert_eq!(
+            text("ASPSP_ERROR", "not today"),
+            "Enable Banking answered 400 (ASPSP_ERROR): not today"
+        );
+        assert_eq!(
+            text("", "VERA_GEHEIM: locked"),
+            "Enable Banking answered 400: VERA_GEHEIM: locked"
+        );
+        for code in ["Vera Geheim", "DE89370400440532013000"] {
+            assert_eq!(
+                text(code, "locked"),
+                format!("Enable Banking answered 400: {code}: locked")
+            );
+        }
+    }
+
     #[test]
     fn signs_a_jwt_with_the_app_id_as_kid() {
         let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
@@ -510,6 +590,30 @@ mod tests {
         verifying
             .verify(format!("{}.{}", parts[0], parts[1]).as_bytes(), &signature)
             .unwrap();
+    }
+
+    #[test]
+    fn only_plain_text_stands_in_for_a_missing_message() {
+        let status = StatusCode::BAD_GATEWAY;
+        for body in [
+            "",
+            r#"{"iban":"DE89370400440532013000"}"#,
+            r#"[{"iban":"DE89370400440532013000"#,
+            r#""DE89370400440532013000""#,
+            "\n<html><title>502</title></html>",
+            "1234.56",
+            "-7",
+            "true",
+            "null",
+            "\u{feff}{\"iban\":\"DE89370400440532013000\"}",
+            " \u{feff} 1234.56\n",
+        ] {
+            assert_eq!(without_message(status, body), "Bad Gateway", "{body}");
+        }
+        assert_eq!(
+            without_message(status, " upstream connect error\n"),
+            "upstream connect error"
+        );
     }
 
     #[test]

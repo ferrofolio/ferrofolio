@@ -22,6 +22,7 @@ use super::performance::EntityPerformance;
 use super::shell::{Nav, Page};
 use crate::api;
 use crate::format::{amount, money, parse_amount, totals};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, LongList, Select,
@@ -241,7 +242,7 @@ pub struct InlineForm {
     pub open: RwSignal<bool>,
     opened: RwSignal<u32>,
     pub pending: RwSignal<bool>,
-    pub error: RwSignal<Option<String>>,
+    pub error: RwSignal<Option<Problem>>,
     fields: [RwSignal<String>; 8],
     owner: StoredValue<Option<Owner>, LocalStorage>,
 }
@@ -547,7 +548,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         ),
     ];
     let hid = h.id;
-    let delete_error = RwSignal::new(None::<String>);
+    let delete_error = RwSignal::new(None::<Problem>);
     let delete = move |_| {
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
@@ -557,7 +558,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                 }
                 Ok(()) => {}
                 Err(e) => {
-                    let _ = delete_error.try_set(Some(e.message));
+                    let _ = delete_error.try_set(Some(e.into()));
                 }
             }
         });
@@ -696,7 +697,7 @@ fn Transactions(
     // Page-level, so a reload keeps an open draft and a save under way.
     let form = expect_context::<InlineForm>();
     let adding = form.open;
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let empty = ledger.is_empty();
     view! {
         <Card>
@@ -751,7 +752,7 @@ fn Transactions(
                         spawn_local(async move {
                             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions/{tid}")).await {
                                 Ok(()) => { let _ = reload.try_run(()); }
-                                Err(e) => { let _ = error.try_set(Some(e.message)); }
+                                Err(e) => { let _ = error.try_set(Some(e.into())); }
                             }
                         });
                     };
@@ -861,7 +862,7 @@ fn AddTransaction(
                     let _ = done.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }
@@ -1046,7 +1047,7 @@ fn AccountView(
     let form = expect_context::<InlineForm>();
     let adding = form.open;
     let account_for_form = a.clone();
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let aid = a.id;
     let no_balances = balances.is_empty();
     // Change against the previous (older) balance.
@@ -1071,7 +1072,7 @@ fn AccountView(
                         let _ = reload.try_run(());
                     }
                     Err(e) => {
-                        let _ = error.try_set(Some(e.message));
+                        let _ = error.try_set(Some(e.into()));
                     }
                 }
             });
