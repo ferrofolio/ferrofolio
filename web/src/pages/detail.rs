@@ -1278,7 +1278,7 @@ fn MasterData(
                 <div class="flex flex-wrap items-center justify-between gap-3">
                     <CardTitle>"Stammdaten"</CardTitle>
                     <Show when=move || can_edit>
-                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=edit>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=form.pending on_click=edit>
                             {move || if open.get() { "Abbrechen" } else { "Umbenennen" }}
                         </Button>
                     </Show>
@@ -1315,6 +1315,7 @@ fn RenameForm(pid: Uuid, aid: Uuid, form: InlineForm, done: Callback<()>) -> imp
             name: Some(name),
             ..Default::default()
         };
+        error.set(None);
         pending.set(true);
         spawn_local(async move {
             match api::patch::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}"), &req).await {
@@ -1331,7 +1332,7 @@ fn RenameForm(pid: Uuid, aid: Uuid, form: InlineForm, done: Callback<()>) -> imp
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=submit>
-            <Field label="Name" r#for="acc_rename"><Input id="acc_rename" value=name required=true /></Field>
+            <Field label="Name" r#for="acc_rename"><Input id="acc_rename" value=name required=true readonly=pending /></Field>
             <ErrorAlert message=error.into() />
             <div><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
         </form>
