@@ -184,10 +184,12 @@ impl Server {
         res.body
     }
 
-    async fn sign_up(&self, username: &str, password: &str) -> String {
+    /// The session and the password of a new account.
+    async fn sign_up(&self, username: &str) -> (String, String) {
+        let password = uuid::Uuid::new_v4().to_string();
         let user = json!({"username": username, "password": password, "display_name": HOLDER});
         let res = self.ok(Method::POST, "/api/v1/auth/signup", "", Some(user)).await;
-        res["token"].as_str().unwrap().to_owned()
+        (res["token"].as_str().unwrap().to_owned(), password)
     }
 
     async fn portfolio(&self, session: &str) -> String {
@@ -209,8 +211,7 @@ async fn serve(app: Router) -> String {
 #[tokio::test]
 async fn requests_are_logged_without_names_and_what_was_sent() {
     let s = Server::new(&[]).await;
-    let password = "Kennwort-das-niemand-kennt-1";
-    let session = s.sign_up("vera.anmeldung", password).await;
+    let (session, password) = s.sign_up("vera.anmeldung").await;
     let invitation = s
         .ok(
             Method::POST,
@@ -249,7 +250,7 @@ async fn requests_are_logged_without_names_and_what_was_sent() {
     assert_not_logged(&[
         "vera.anmeldung",
         HOLDER,
-        password,
+        &password,
         &session,
         &invitation,
         "Geheimsuche",
@@ -377,7 +378,7 @@ async fn bank_errors_are_logged_without_the_banks_words() {
     let failing: Failing = Arc::new(Mutex::new("session"));
     let url = bank(failing.clone()).await;
     let s = Server::new(&[("ENABLE_BANKING_URL", &url)]).await;
-    let session = s.sign_up("vera.bank", "Kennwort-das-niemand-kennt-2").await;
+    let (session, password) = s.sign_up("vera.bank").await;
     let portfolio = s.portfolio(&session).await;
     let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
     let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
@@ -387,6 +388,7 @@ async fn bank_errors_are_logged_without_the_banks_words() {
 
     let mut secrets = vec![
         "vera.bank".to_owned(),
+        password,
         session.clone(),
         pem.lines().nth(1).unwrap().to_owned(),
     ];
@@ -582,7 +584,7 @@ async fn price_errors_are_logged_without_what_the_depot_holds() {
         ("QUOTES_HISTORY_DAYS", "30"),
     ])
     .await;
-    let session = s.sign_up("vera.depot", "Kennwort-das-niemand-kennt-3").await;
+    let (session, password) = s.sign_up("vera.depot").await;
     let portfolio = s.portfolio(&session).await;
     let account = json!({"name": "Geheimdepot", "kind": "brokerage", "currency": "EUR"});
     let account = s
@@ -605,5 +607,12 @@ async fn price_errors_are_logged_without_what_the_depot_holds() {
         .await
         .unwrap();
     assert_logged(&["no price history", &instrument, "provider failed, trying next"]);
-    assert_not_logged(&["vera.depot", "Geheimdepot", "Geheimfonds", ISIN]);
+    assert_not_logged(&[
+        "vera.depot",
+        &password,
+        &session,
+        "Geheimdepot",
+        "Geheimfonds",
+        ISIN,
+    ]);
 }
