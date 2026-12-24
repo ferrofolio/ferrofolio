@@ -28,7 +28,7 @@ ALTER TABLE accounts ADD COLUMN goal_weighting TEXT NOT NULL DEFAULT 'by_target'
 
 -- Cash accounts without rules belonged to the first reserve for their kind.
 CREATE VIEW reserve_links AS
-SELECT al.reserve_id, a.id AS account_id, a.name, a.currency,
+SELECT al.reserve_id, a.id AS account_id, a.name, a.currency, a.archived,
        CASE WHEN al.type = 'fixed' AND NOT a.archived THEN CAST(al.value AS REAL) END AS fixed
 FROM allocations al
 JOIN accounts a ON a.id = al.account_id
@@ -42,7 +42,7 @@ SELECT (SELECT r.id FROM reserves r
                   ELSE 'cashflow'
               END
         ORDER BY r.created_at, r.id LIMIT 1),
-       a.id, a.name, a.currency, NULL
+       a.id, a.name, a.currency, a.archived, NULL
 FROM accounts a
 WHERE a.kind IN ('checking', 'cash', 'savings', 'fixed_term')
   AND NOT a.archived
@@ -54,7 +54,7 @@ WITH named AS (
     SELECT r.*, COALESCE(
         r.target_currency,
         (SELECT l.currency FROM reserve_links l WHERE l.reserve_id = r.id
-         ORDER BY l.currency <> p.base_currency, l.fixed IS NULL, l.name, l.account_id LIMIT 1),
+         ORDER BY l.archived, l.currency <> p.base_currency, l.fixed IS NULL, l.name, l.account_id LIMIT 1),
         p.base_currency) AS currency
     FROM reserves r
     JOIN portfolios p ON p.id = r.portfolio_id

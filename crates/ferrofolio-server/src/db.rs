@@ -105,7 +105,9 @@ mod tests {
                  ('dollars', 'p', 'A dollar account', 'savings', 'USD', 0),
                  ('fixed', 'p', 'Fixed', 'fixed_term', 'EUR', 0),
                  ('card', 'p', 'Card', 'credit_card', 'EUR', 0),
-                 ('depot', 'p', 'Depot', 'brokerage', 'EUR', 0);
+                 ('depot', 'p', 'Depot', 'brokerage', 'EUR', 0),
+                 ('oldusd', 'p', 'A closed dollar account', 'savings', 'USD', 1),
+                 ('francs', 'p', 'Francs', 'savings', 'CHF', 0);
              INSERT INTO reserves (id, portfolio_id, name, kind, target_amount, target_currency, created_at) VALUES
                  ('costs', 'p', 'Running costs', 'cashflow', NULL, NULL, '1'),
                  ('costs2', 'p', 'More costs', 'cashflow', NULL, NULL, '2'),
@@ -115,7 +117,8 @@ mod tests {
                  ('trip', 'p', 'Trip', 'custom', NULL, NULL, '6'),
                  ('mixed', 'p', 'Mixed', 'custom', NULL, NULL, '7'),
                  ('huge', 'p', 'Huge', 'custom', NULL, NULL, '8'),
-                 ('partly', 'p', 'Partly archived', 'custom', NULL, NULL, '9');
+                 ('partly', 'p', 'Partly archived', 'custom', NULL, NULL, '91'),
+                 ('moved', 'p', 'Moved to francs', 'custom', NULL, NULL, '92');
              INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES
                  ('savings', 'emergency', 0, 'fixed', '6000'),
                  ('savings', 'holiday', 1, 'remainder', NULL),
@@ -129,7 +132,9 @@ mod tests {
                  ('savings', 'huge', 2, 'fixed', '50000000000000000000000000000'),
                  ('depot', 'huge', 3, 'fixed', '50000000000000000000000000000'),
                  ('depot', 'partly', 4, 'fixed', '200'),
-                 ('old', 'partly', 0, 'fixed', '700');",
+                 ('old', 'partly', 0, 'fixed', '700'),
+                 ('oldusd', 'moved', 0, 'fixed', '700'),
+                 ('francs', 'moved', 0, 'remainder', NULL);",
         )
         .execute(&pool)
         .await
@@ -161,6 +166,7 @@ mod tests {
                 goal("huge", 1, "100000000000000.00", "EUR"),
                 // An archived account never counted.
                 goal("partly", 1, "200.00", "EUR"),
+                goal("moved", 2, "0.00", "CHF"),
             ]
         );
         let links: Vec<(String, String, i64)> = sqlx::query_as(
@@ -184,6 +190,7 @@ mod tests {
                 link("huge", "depot", 0),
                 link("huge", "savings", 1),
                 link("mixed", "depot", 0),
+                link("moved", "francs", 0),
                 link("partly", "depot", 0),
                 link("partly", "old", 1),
                 link("trip", "dollars", 0),

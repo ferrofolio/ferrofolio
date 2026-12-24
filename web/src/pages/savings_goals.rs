@@ -151,8 +151,8 @@ impl Sync {
 pub struct SavingsStores {
     owner: Owner,
     open: StoredValue<HashMap<Uuid, Savings>>,
-    /// Why the last change was not saved.
-    pub error: RwSignal<Option<Problem>>,
+    /// Why the last change was not saved, and in which portfolio.
+    pub error: RwSignal<Option<(Uuid, Problem)>>,
 }
 
 impl SavingsStores {
@@ -176,7 +176,7 @@ pub struct Savings {
     sync: StoredValue<Rc<RefCell<Sync>>, LocalStorage>,
     /// How many changes the server has answered.
     answered: RwSignal<u32>,
-    error: RwSignal<Option<Problem>>,
+    error: RwSignal<Option<(Uuid, Problem)>>,
 }
 
 impl Savings {
@@ -192,7 +192,7 @@ impl Savings {
         })
     }
 
-    fn new(pid: Uuid, error: RwSignal<Option<Problem>>) -> Self {
+    fn new(pid: Uuid, error: RwSignal<Option<(Uuid, Problem)>>) -> Self {
         let accounts = RwSignal::new(Vec::new());
         let goals = RwSignal::new(Vec::new());
         Self {
@@ -273,7 +273,7 @@ impl Savings {
                 self.count_answer();
                 if let Err(e) = result {
                     self.show(&sync.borrow());
-                    let _ = self.error.try_set(Some(e.into()));
+                    let _ = self.error.try_set(Some((self.pid, e.into())));
                     self.refresh().await;
                 }
             }
@@ -596,9 +596,24 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
     };
     let close = Callback::new(move |()| {
         if adding.try_set(false).is_none() {
-            refocus(ADD_BUTTON);
+            refocus([ADD_BUTTON.to_owned()]);
         }
     });
+    // The next goal takes the place of a deleted one, also for the keyboard.
+    let delete = move |id: Uuid| {
+        let near = sorted.with_untracked(|l| {
+            let at = l.iter().position(|(_, i)| *i == id)?;
+            l.get(at + 1)
+                .or_else(|| l.get(at.checked_sub(1)?))
+                .map(|(_, i)| *i)
+        });
+        savings.delete_goal(id);
+        refocus(
+            near.map(|id| field_id("edit", id))
+                .into_iter()
+                .chain([ADD_BUTTON.to_owned()]),
+        );
+    };
     view! {
         <Card>
             <CardContent class="grid gap-7">
@@ -616,6 +631,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                                 view! {
                                     <button
                                         type="button"
+                                        id=field_id("edit", id)
                                         class="bg-background hover:bg-accent dark:bg-input/30 h-8 shrink-0 rounded-md border px-3 text-sm font-medium shadow-xs"
                                         aria-expanded=move || open().to_string()
                                         aria-label=move || format!("{}: {}", text(), name())
@@ -629,7 +645,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                         {move || (editing.get() == Some(id)).then(|| savings.goals.with_untracked(|l| {
                             l.iter().find(|g| g.id == id).cloned()
                         })).flatten().map(|goal| view! {
-                            <EditGoal savings goal />
+                            <EditGoal savings goal delete=Callback::new(move |()| delete(id)) />
                         })}
                     </div>
                 </For>
@@ -664,7 +680,7 @@ fn priority_heading(priority: u8) -> impl IntoView {
 }
 
 #[component]
-fn EditGoal(savings: Savings, goal: SavingsGoal) -> impl IntoView {
+fn EditGoal(savings: Savings, goal: SavingsGoal, delete: Callback<()>) -> impl IntoView {
     let id = goal.id;
     let confirming = RwSignal::new(false);
     // Stays on the last state while a deleted goal's editor goes away.
@@ -675,10 +691,9 @@ fn EditGoal(savings: Savings, goal: SavingsGoal) -> impl IntoView {
             .unwrap_or_else(|| goal.clone())
     });
     let form = GoalForm::new(current.into());
-    let delete = move |_| {
+    let confirm = move |_| {
         if confirming.get_untracked() {
-            savings.delete_goal(id);
-            refocus(ADD_BUTTON);
+            delete.run(());
         } else {
             confirming.set(true);
         }
@@ -691,7 +706,7 @@ fn EditGoal(savings: Savings, goal: SavingsGoal) -> impl IntoView {
             change=Callback::new(move |g| savings.change_goal(g))
             submit=Callback::new(|_| ())
         >
-            <Button variant=ButtonVariant::Outline class="text-destructive" on_click=Callback::new(delete)>
+            <Button variant=ButtonVariant::Outline class="text-destructive" on_click=Callback::new(confirm)>
                 {move || if confirming.get() { "Wirklich löschen?" } else { "Löschen" }}
             </Button>
         </GoalEditor>
@@ -746,10 +761,10 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                 Err(e) => {
                     // The form is gone if the user has left it.
                     if let Some(unseen) = form.error.try_set(Some(e.into())) {
-                        let _ = savings.error.try_set(unseen);
+                        let _ = savings.error.try_set(unseen.map(|e| (savings.pid, e)));
                     } else {
                         pending.set(false);
-                        refocus(CREATE_BUTTON);
+                        refocus([CREATE_BUTTON.to_owned()]);
                     }
                 }
             }
@@ -961,12 +976,12 @@ fn focus_later(ids: impl IntoIterator<Item = String> + 'static) {
     });
 }
 
-/// Focuses this button if the change took away what had the focus. If the
-/// user is somewhere else by now, the focus stays there.
-fn refocus(button: &'static str) {
+/// The same, but only if the change took away what had the focus. If the user
+/// is somewhere else by now, it stays there.
+fn refocus(ids: impl IntoIterator<Item = String> + 'static) {
     request_animation_frame(move || {
         if document().active_element() == document().body().map(Into::into) {
-            focus_later([button.to_owned()]);
+            focus_later(ids);
         }
     });
 }

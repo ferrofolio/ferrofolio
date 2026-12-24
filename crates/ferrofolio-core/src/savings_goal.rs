@@ -548,6 +548,34 @@ mod tests {
         assert_eq!(parts, [[most, dec!(0)], [most, dec!(0)], [most, dec!(0)]]);
     }
 
+    /// The same, but the way leads into a lot of free money.
+    #[test]
+    fn moving_into_free_money_does_not_take_longer_for_large_amounts() {
+        let most = Decimal::from(MAX_AMOUNT);
+        let sources = [source(most), source(most)];
+        let goals = [goal(1, most, &[0, 1])];
+        let mut plan = Plan::new(&sources, &goals);
+        plan.given[0][1] = plan.need[0];
+        plan.free[1] = 0;
+        plan.need[0] = 0;
+        plan.settle();
+        assert_eq!(plan.given, [[to_cents(most), 0]]);
+        assert_eq!(plan.free, [0, to_cents(most)]);
+    }
+
+    #[test]
+    fn a_higher_priority_chooses_its_account_first() {
+        let parts = distribute(
+            &[source(dec!(7)), source(dec!(7)), source(dec!(1)), source(dec!(4))],
+            &[
+                goal(3, dec!(1), &[3, 1, 0]),
+                goal(3, dec!(6), &[2, 3]),
+                goal(1, dec!(7), &[2, 1, 0]),
+            ],
+        );
+        assert_eq!(parts[2], [dec!(0), dec!(6.57), dec!(0.43)]);
+    }
+
     #[test]
     fn the_goal_with_the_lowest_priority_makes_room() {
         for (first, second) in [(1, 2), (2, 1)] {

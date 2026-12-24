@@ -462,6 +462,7 @@ pub fn backend_message(message: &str) -> Problem {
             "Ein Sparziel kann höchstens 20 Konten nutzen.",
         ),
         ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+        ("account not found", "Dieses Konto gibt es nicht mehr."),
         (
             "name is longer than 100 characters",
             "Der Name darf höchstens 100 Zeichen lang sein.",
@@ -784,6 +785,7 @@ mod tests {
     fn refused_savings_goals_are_explained_in_german() {
         for (message, text) in [
             ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+            ("account not found", "Dieses Konto gibt es nicht mehr."),
             (
                 "name is longer than 100 characters",
                 "Der Name darf höchstens 100 Zeichen lang sein.",

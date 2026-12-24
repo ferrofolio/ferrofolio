@@ -242,6 +242,14 @@ pub fn Shell() -> impl IntoView {
         portfolios.selected.track();
         savings_error.set(None);
     });
+    let refused = Signal::derive(move || {
+        let (pid, problem) = savings_error.get()?;
+        let elsewhere = portfolios.selected.get() != Some(pid);
+        Some(match portfolios.find(pid).filter(|_| elsewhere) {
+            Some(portfolio) => problem.prefixed(&portfolio.name),
+            None => problem,
+        })
+    });
     // Typed addresses, bookmarks and the back button: a detail page brings
     // its portfolio along.
     let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
@@ -346,9 +354,17 @@ pub fn Shell() -> impl IntoView {
             </div>
             // Up here it is seen wherever the page is scrolled to, and also if
             // the user has left the page the change was made on.
-            <Show when=move || savings_error.with(Option::is_some)>
-                <div class="mx-auto max-w-6xl px-4 pb-2">
-                    <ErrorAlert message=savings_error.into() />
+            <Show when=move || refused.with(Option::is_some)>
+                <div class="mx-auto flex max-w-6xl items-start gap-1 px-4 pb-2">
+                    <div class="max-h-[40dvh] min-w-0 flex-1 overflow-y-auto">
+                        <ErrorAlert message=refused />
+                    </div>
+                    <button
+                        type="button"
+                        class="hover:bg-accent size-11 shrink-0 rounded-md"
+                        aria-label="Meldung schließen"
+                        on:click=move |_| savings_error.set(None)
+                    >"✕"</button>
                 </div>
             </Show>
         </header>
