@@ -27,6 +27,8 @@ struct Mock {
     deleted: Vec<String>,
     /// Answers the end of a session with this error instead.
     end_error: Option<(StatusCode, &'static str)>,
+    /// Holds back the next end of a session, like `hold_auth`.
+    hold_end: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     /// The consent was revoked at the bank.
     revoked: bool,
     /// Account and `date_from` of each bookings read; `None`: everything.
@@ -234,6 +236,11 @@ async fn transactions(
 }
 
 async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
+    let hold = m.lock().unwrap().hold_end.take();
+    if let Some(hold) = hold {
+        hold.0.notify_one();
+        hold.1.notified().await;
+    }
     let mut m = m.lock().unwrap();
     if let Some((status, code)) = m.end_error {
         return (status, Json(json!({"error": code, "message": "no"}))).into_response();
@@ -277,17 +284,13 @@ impl Server {
         let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
         let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
         let dir = std::env::temp_dir().join(format!("ferrofolio-eb-{}", uuid::Uuid::now_v7()));
-        let map: HashMap<String, String> = [
-            ("DATA_DIR", dir.to_string_lossy().into_owned()),
-            ("QUOTES_PROVIDERS", "off".into()),
-            ("FX_RATES", "off".into()),
-            ("PUBLIC_URL", "https://finanzen.example".into()),
-            ("ENABLE_BANKING_URL", eb_url.into()),
-        ]
-        .into_iter()
-        .map(|(k, v)| (format!("FERROFOLIO_{k}"), v))
-        .collect();
-        let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
+        let config = Self::config(
+            &dir,
+            &[
+                ("PUBLIC_URL", "https://finanzen.example"),
+                ("ENABLE_BANKING_URL", eb_url),
+            ],
+        );
         let pool = db::connect(&config).await.unwrap();
         Server {
             app: app::router(config, pool.clone()).unwrap(),
@@ -295,6 +298,25 @@ impl Server {
             pem,
             db: pool,
         }
+    }
+
+    fn config(dir: &std::path::Path, vars: &[(&str, &str)]) -> Config {
+        let map: HashMap<String, String> = [
+            ("DATA_DIR", dir.to_str().unwrap()),
+            ("QUOTES_PROVIDERS", "off"),
+            ("FX_RATES", "off"),
+        ]
+        .iter()
+        .chain(vars)
+        .map(|(k, v)| (format!("FERROFOLIO_{k}"), (*v).to_owned()))
+        .collect();
+        Config::from_lookup(|k| map.get(k).cloned()).unwrap()
+    }
+
+    /// Restarts the server without `FERROFOLIO_PUBLIC_URL`.
+    fn turn_bank_sync_off(&mut self) {
+        let config = Self::config(&self.dir, &[]);
+        self.app = app::router(config, self.db.clone()).unwrap();
     }
 
     async fn call(
@@ -799,11 +821,18 @@ async fn a_refused_end_of_the_consent_is_reported() {
         };
 
         // Out of reach for now: nothing is lost, so it can be tried again.
-        m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
-        let (status, body, _) = s.call(Method::DELETE, &uri, t, None).await;
-        assert_eq!(status, 502, "{what}: {body}");
-        let list = s.ok(Method::GET, &connections, t, None).await;
-        assert_eq!(list.as_array().unwrap().len(), 1, "{what}");
+        for error in [
+            (StatusCode::BAD_GATEWAY, "ASPSP_ERROR"),
+            (StatusCode::REQUEST_TIMEOUT, ""),
+            (StatusCode::BAD_REQUEST, "ASPSP_TIMEOUT"),
+            (StatusCode::TOO_MANY_REQUESTS, ""),
+        ] {
+            m.lock().unwrap().end_error = Some(error);
+            let (status, body, _) = s.call(Method::DELETE, &uri, t, None).await;
+            assert_eq!(status, 502, "{what}, {error:?}: {body}");
+            let list = s.ok(Method::GET, &connections, t, None).await;
+            assert_eq!(list.as_array().unwrap().len(), 1, "{what}, {error:?}");
+        }
 
         m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
         let body = s.ok(Method::DELETE, &uri, t, None).await;
@@ -838,6 +867,64 @@ async fn a_consent_that_is_over_is_not_reported() {
     m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
     let body = s.ok(Method::DELETE, &uri, t, None).await;
     assert_eq!(body, json!({"open_consents": []}));
+
+    // An outage does not matter then either.
+    m.lock().unwrap().revoked = false;
+    let connection = s.connect_bank(&m, &c).await;
+    let uri = format!("{}/connections/{connection}", c.base);
+    m.lock().unwrap().revoked = true;
+    s.call(Method::POST, &format!("{uri}/sync"), t, None).await;
+    m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+    let body = s.ok(Method::DELETE, &uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+}
+
+#[tokio::test]
+async fn banks_can_be_disconnected_after_bank_sync_was_turned_off() {
+    for what in ["connection", "application"] {
+        let m: Shared = Arc::default();
+        let mut s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let connection = s.connect_bank(&m, &c).await;
+        s.turn_bank_sync_off();
+        let uri = match what {
+            "connection" => format!("{}/connections/{connection}", c.base),
+            _ => "/api/v1/enable-banking/app".to_owned(),
+        };
+        let body = s.ok(Method::DELETE, &uri, t, None).await;
+        assert_eq!(
+            body["open_consents"][0]["bank_name"], "Testbank",
+            "{what}: {body}"
+        );
+        assert!(m.lock().unwrap().deleted.is_empty(), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_bank_connected_while_the_application_is_removed_is_reported() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    let bank = json!({"bank_name": "Testbank", "country": "DE"});
+    s.ok(Method::POST, &format!("{}/connections", c.base), t, Some(bank))
+        .await;
+    let state = m.lock().unwrap().state.clone().unwrap();
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let remove = s.ok(Method::DELETE, "/api/v1/enable-banking/app", t, None);
+    let login = async {
+        hold.0.notified().await;
+        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+        s.call(Method::GET, &callback, None, None).await;
+        hold.1.notify_one();
+    };
+    let (body, ()) = tokio::join!(remove, login);
+    let open = json!([{"bank_name": "Testbank", "valid_until": "2099-01-01T00:00:00Z"}]);
+    assert_eq!(body["open_consents"], open);
 }
 
 #[tokio::test]

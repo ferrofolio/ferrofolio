@@ -136,6 +136,15 @@ impl EbError {
             other => other.to_string(),
         }
     }
+
+    /// Whether asking again later would get the same answer.
+    pub fn is_refusal(&self) -> bool {
+        let Self::Api { status, code, .. } = self else {
+            return false;
+        };
+        let timeout = *status == 408 || code.as_deref() == Some("ASPSP_TIMEOUT");
+        (400..500).contains(status) && !timeout
+    }
 }
 
 fn refused(status: u16, code: &str, message: String) -> EbError {

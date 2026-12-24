@@ -491,27 +491,38 @@ pub async fn save_app(
     tag = "connections",
     responses(
         (status = 200, description = "Removed", body = Disconnected),
-        (status = 502, description = "Enable Banking cannot be reached; nothing was removed")
+        (status = 502, description = "Enable Banking cannot be reached; the application and its connections stay")
     ),
     security(("session" = []))
 )]
 pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Disconnected>> {
     let user_id = user.id.to_string();
     let consents: Vec<Consent> = sqlx::query_as(
-        "SELECT id, bank_name, session_id, status, valid_until FROM bank_connections
+        "SELECT id, created_by, bank_name, session_id, status, valid_until FROM bank_connections
          WHERE created_by = ? AND session_id IS NOT NULL",
     )
     .bind(&user_id)
     .fetch_all(&state.db)
     .await?;
     let mut open_consents = Vec::new();
+    let mut handled = HashSet::new();
     for consent in consents {
-        let ended = state.banking.is_some() && end_consent(&state, &consent).await?;
-        if !ended {
-            open_consents.extend(consent.still_valid());
-        }
+        handled.insert(consent.connection_id.clone());
+        open_consents.extend(end_consent(&state, consent).await?);
     }
     let mut tx = state.db.begin().await?;
+    // The user may have finished connecting another bank meanwhile.
+    let removed: Vec<Consent> = sqlx::query_as(
+        "DELETE FROM bank_connections WHERE created_by = ? AND session_id IS NOT NULL
+         RETURNING id, created_by, bank_name, session_id, status, valid_until",
+    )
+    .bind(&user_id)
+    .fetch_all(&mut *tx)
+    .await?;
+    let late = removed
+        .into_iter()
+        .filter(|c| !handled.contains(&c.connection_id));
+    open_consents.extend(late.filter_map(Consent::left_open));
     sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
         .bind(&user_id)
         .execute(&mut *tx)
@@ -975,17 +986,15 @@ pub async fn delete_connection(
     authorize(&state.db, id, &user, Action::EditData).await?;
     ensure_connection(&state.db, id, connection_id).await?;
     let consent: Option<Consent> = sqlx::query_as(
-        "SELECT id, bank_name, session_id, status, valid_until FROM bank_connections
+        "SELECT id, created_by, bank_name, session_id, status, valid_until FROM bank_connections
          WHERE id = ? AND session_id IS NOT NULL",
     )
     .bind(connection_id.to_string())
     .fetch_optional(&state.db)
     .await?;
     let mut open_consents = Vec::new();
-    if let Some(consent) = consent
-        && !end_consent(&state, &consent).await?
-    {
-        open_consents.extend(consent.still_valid());
+    if let Some(consent) = consent {
+        open_consents.extend(end_consent(&state, consent).await?);
     }
     sqlx::query("DELETE FROM bank_connections WHERE id = ?")
         .bind(connection_id.to_string())
@@ -999,6 +1008,7 @@ pub async fn delete_connection(
 struct Consent {
     #[sqlx(rename = "id")]
     connection_id: String,
+    created_by: String,
     bank_name: String,
     session_id: String,
     status: String,
@@ -1006,7 +1016,9 @@ struct Consent {
 }
 
 impl Consent {
-    fn still_valid(self) -> Option<OpenConsent> {
+    /// What to tell the user when it could not be ended: nothing if it ran
+    /// out or was revoked before.
+    fn left_open(self) -> Option<OpenConsent> {
         let over = self.status == "expired" || self.valid_until.is_some_and(|v| v <= now());
         (!over).then(|| OpenConsent {
             bank_name: self.bank_name,
@@ -1015,19 +1027,35 @@ impl Consent {
     }
 }
 
-/// Ends a consent at the bank and tells whether it is over. A refusal is
-/// final, for example after the application was deleted at Enable Banking,
-/// and must not keep the user from disconnecting. When Enable Banking
-/// cannot be reached this fails, so the connection stays for a retry.
-async fn end_consent(state: &AppState, consent: &Consent) -> ApiResult<bool> {
-    let eb = match connection_client(state, &consent.connection_id).await {
+/// Ends a consent at the bank; returns it if it may still be valid there.
+/// A refusal is final, for example after the application was deleted at
+/// Enable Banking, and must not keep the user from disconnecting. When
+/// Enable Banking cannot be reached this fails, so the connection stays for
+/// a retry.
+async fn end_consent(state: &AppState, consent: Consent) -> ApiResult<Option<OpenConsent>> {
+    match end_session(state, &consent).await {
+        Ok(true) => Ok(None),
+        Ok(false) => Ok(consent.left_open()),
+        Err(e) => match consent.left_open() {
+            Some(_) => Err(e),
+            None => Ok(None),
+        },
+    }
+}
+
+/// Whether Enable Banking ended the session or says that it is over.
+async fn end_session(state: &AppState, consent: &Consent) -> ApiResult<bool> {
+    if state.banking.is_none() {
+        return Ok(false);
+    }
+    let eb = match client_of(state, &consent.created_by).await {
         Ok(eb) => eb,
         Err(AppError::Conflict(_)) => return Ok(false),
         Err(e) => return Err(e),
     };
     match eb.delete_session(&consent.session_id).await {
         Ok(()) | Err(EbError::Expired) => Ok(true),
-        Err(e @ EbError::Api { status, .. }) if (400..500).contains(&status) && status != 429 => {
+        Err(e) if e.is_refusal() => {
             tracing::info!(error = %e.for_log(), "Enable Banking refused to end the bank session");
             Ok(false)
         }
@@ -1725,14 +1753,15 @@ mod tests {
     fn expired_consents_are_not_reported() {
         let consent = |valid_until| Consent {
             connection_id: "c".into(),
+            created_by: "u".into(),
             bank_name: "Testbank".into(),
             session_id: "s".into(),
             status: "active".into(),
             valid_until,
         };
-        assert!(consent(Some(now() - 1)).still_valid().is_none());
-        assert!(consent(Some(now() + 60)).still_valid().is_some());
-        assert!(consent(None).still_valid().is_some());
+        assert!(consent(Some(now() - 1)).left_open().is_none());
+        assert!(consent(Some(now() + 60)).left_open().is_some());
+        assert!(consent(None).left_open().is_some());
     }
 
     fn tx(indicator: &str, remittance: &[&str], code: Option<&str>) -> EbTransaction {

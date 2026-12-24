@@ -156,7 +156,7 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
     let adding = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<Problem>);
-    let open_consents = RwSignal::new(Vec::<OpenConsent>::new());
+    let open_consents = expect_context::<OpenConsents>().0;
     match outcome_from_hash() {
         Some(Ok(id)) => {
             message.set(Some(
@@ -194,13 +194,16 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                     <div role="status" class="rounded-lg border px-4 py-3 text-sm">{m}</div>
                 })}
                 {move || open_consents_notice(&open_consents.read()).map(|n| view! {
-                    <div role="status" class="rounded-lg border px-4 py-3 text-sm">{n}</div>
+                    <div class="flex flex-wrap items-start justify-between gap-2 rounded-lg border px-4 py-3 text-sm">
+                        <p role="status" class="min-w-0 flex-1 basis-56">{n}</p>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| open_consents.set(Vec::new()))>"Ausblenden"</Button>
+                    </div>
                 })}
                 <ErrorAlert message=error.into() />
                 {move || match setup.get() {
                     None => None,
                     Some(Err(e)) => Some(view! { <ProblemAlert problem=e /> }.into_any()),
-                    Some(Ok(s)) => Some(view! { <AppSetup setup=s reload=reload_setup open_consents /> }.into_any()),
+                    Some(Ok(s)) => Some(view! { <AppSetup setup=s reload=reload_setup /> }.into_any()),
                 }}
                 {move || (adding.get() && has_app()).then(|| view! { <ConnectForm pid /> })}
                 {move || match connections.get() {
@@ -211,12 +214,23 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                     }.into_any(),
                     Some(Ok(list)) => list
                         .into_iter()
-                        .map(|c| view! { <ConnectionRow pid connection=c can_edit reload message error open_consents /> })
+                        .map(|c| view! { <ConnectionRow pid connection=c can_edit reload message error /> })
                         .collect_view()
                         .into_any(),
                 }}
             </CardContent>
         </Card>
+    }
+}
+
+/// Consents that could not be ended. The backend does not know them any
+/// more, so they outlive the page that asked for it.
+#[derive(Clone, Copy)]
+pub struct OpenConsents(pub RwSignal<Vec<OpenConsent>>);
+
+impl OpenConsents {
+    fn add(self, consents: Vec<OpenConsent>) {
+        let _ = self.0.try_update(|open| open.extend(consents));
     }
 }
 
@@ -242,11 +256,7 @@ fn open_consents_notice(open: &[OpenConsent]) -> Option<String> {
 /// The user's own Enable Banking application: a guide and the form until
 /// one is saved, then its status.
 #[component]
-fn AppSetup(
-    setup: EnableBankingSetup,
-    reload: Callback<()>,
-    open_consents: RwSignal<Vec<OpenConsent>>,
-) -> impl IntoView {
+fn AppSetup(setup: EnableBankingSetup, reload: Callback<()>) -> impl IntoView {
     let editing = RwSignal::new(setup.app.is_none());
     let redirect_url = setup.redirect_url.clone();
     let app = setup.app.clone();
@@ -266,7 +276,7 @@ fn AppSetup(
             }
             .into_any()
         } else if let Some(app) = app.clone() {
-            view! { <AppStatus app redirect_url=redirect_url.clone() reload open_consents on_edit=Callback::new(move |_| editing.set(true)) /> }
+            view! { <AppStatus app redirect_url=redirect_url.clone() reload on_edit=Callback::new(move |_| editing.set(true)) /> }
                 .into_any()
         } else {
             ().into_any()
@@ -279,9 +289,9 @@ fn AppStatus(
     app: EnableBankingApp,
     redirect_url: String,
     reload: Callback<()>,
-    open_consents: RwSignal<Vec<OpenConsent>>,
     on_edit: Callback<()>,
 ) -> impl IntoView {
+    let open_consents = expect_context::<OpenConsents>();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
     let confirm_remove = RwSignal::new(false);
@@ -324,7 +334,7 @@ fn AppStatus(
         spawn_local(async move {
             match api::delete_with_answer::<Disconnected>("/api/v1/enable-banking/app").await {
                 Ok(d) => {
-                    let _ = open_consents.try_update(|o| o.extend(d.open_consents));
+                    open_consents.add(d.open_consents);
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
@@ -583,8 +593,8 @@ fn ConnectionRow(
     reload: Callback<()>,
     message: RwSignal<Option<String>>,
     error: RwSignal<Option<Problem>>,
-    open_consents: RwSignal<Vec<OpenConsent>>,
 ) -> impl IntoView {
+    let open_consents = expect_context::<OpenConsents>();
     let cid = connection.id;
     let busy = RwSignal::new(false);
     let now = chrono::DateTime::from_timestamp_millis(js_sys::Date::now() as i64).unwrap_or_default();
@@ -682,7 +692,8 @@ fn ConnectionRow(
                     let _ = message.try_set(Some(
                         "Verbindung getrennt. Die Konten bleiben mit ihren Daten erhalten.".into(),
                     ));
-                    let _ = open_consents.try_update(|o| o.extend(d.open_consents));
+                    let _ = error.try_set(None);
+                    open_consents.add(d.open_consents);
                 }
                 Err(e) => {
                     let _ = error.try_set(Some(e.into()));
