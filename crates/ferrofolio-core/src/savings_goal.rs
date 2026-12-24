@@ -346,7 +346,7 @@ impl<'a> Plan<'a> {
                 if self.goals[goal].priority < movable || self.link(goal, source).is_none() {
                     continue;
                 }
-                for from in self.goals[goal].links.iter().map(|l| l.source) {
+                for from in self.goals[goal].links.iter().rev().map(|l| l.source) {
                     if !seen[from] && self.given[goal][from] > 0 {
                         seen[from] = true;
                         moves[from] = Some((goal, source));
@@ -512,6 +512,18 @@ mod tests {
         ];
         let parts = distribute(&[custom(dec!(1000)), custom(dec!(1000))], &goals);
         assert_eq!(parts, [[dec!(800), dec!(500)], [dec!(500), dec!(200)]]);
+    }
+
+    #[test]
+    fn a_goal_that_makes_room_keeps_its_first_account_longest() {
+        let parts = distribute(
+            &[source(dec!(700)), source(dec!(1500)), source(dec!(400))],
+            &[goal(1, dec!(600), &[2, 0, 1]), goal(2, dec!(900), &[2, 0])],
+        );
+        assert_eq!(
+            parts,
+            [vec![dec!(200), dec!(0), dec!(400)], vec![dec!(200), dec!(700)]]
+        );
     }
 
     #[test]
