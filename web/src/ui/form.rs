@@ -14,16 +14,16 @@ pub fn Input(
     #[prop(optional, into)] placeholder: String,
     #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
     #[prop(optional, into)] class: String,
+    #[prop(optional, into)] invalid: Signal<bool>,
+    /// Id of the element with the hint or error for this input.
+    #[prop(optional, into)]
+    described_by: MaybeProp<&'static str>,
     #[prop(optional)] required: bool,
     /// For input that is not prose, such as usernames: no spell check, no
     /// autocorrect, no automatic capitals.
     #[prop(optional)]
     verbatim: bool,
     #[prop(optional, into)] step: Option<&'static str>,
-    #[prop(optional, into)] invalid: Signal<bool>,
-    /// Id of the element with the hint or error for this input.
-    #[prop(optional, into)]
-    described_by: MaybeProp<&'static str>,
 ) -> impl IntoView {
     view! {
         <input
@@ -32,13 +32,13 @@ pub fn Input(
             class=cn(&[INPUT, &class])
             placeholder=placeholder
             autocomplete=move || autocomplete.get()
-            required=required
-            step=step
             spellcheck=verbatim.then_some("false")
             autocapitalize=verbatim.then_some("none")
             {..custom_attribute("autocorrect", verbatim.then_some("off"))}
             aria-invalid=move || invalid.get().then_some("true")
             aria-describedby=move || described_by.get()
+            required=required
+            step=step
             prop:value=move || value.get()
             on:input=move |ev| value.set(event_target_value(&ev))
         />
