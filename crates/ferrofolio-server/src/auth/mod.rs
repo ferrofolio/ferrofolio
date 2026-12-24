@@ -634,7 +634,7 @@ pub async fn me(user: CurrentUser) -> Json<User> {
         (status = 204, description = "Password changed"),
         (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
         (status = 403, description = "This account has no password", body = ferrofolio_types::ApiError),
-        (status = 422, description = "New password too short, or `weak_password`", body = ferrofolio_types::ApiError)
+        (status = 422, description = "Invalid new password, or `weak_password`", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]

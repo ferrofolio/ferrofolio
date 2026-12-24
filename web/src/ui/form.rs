@@ -59,6 +59,7 @@ pub fn PasswordInput(
     #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
     #[prop(optional, into)] invalid: Signal<bool>,
     #[prop(optional, into)] described_by: MaybeProp<&'static str>,
+    #[prop(optional, into)] readonly: Signal<bool>,
 ) -> impl IntoView {
     let action = move || {
         if visible.get() {
@@ -77,6 +78,7 @@ pub fn PasswordInput(
                 autocomplete=autocomplete
                 invalid=invalid
                 described_by=described_by
+                readonly=readonly
                 class="pr-9 [&::-ms-reveal]:hidden"
                 required=true
                 // A visible password is a text field to the browser: cloud spell

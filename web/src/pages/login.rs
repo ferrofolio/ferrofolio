@@ -210,12 +210,19 @@ pub fn LoginPage() -> impl IntoView {
                         placeholder="z. B. max"
                         required=signup || password_enabled
                         verbatim=true
+                        readonly=busy
                         attr:name="username"
                     />
                 </Field>
                 {signup.then(|| view! {
                     <Field label="Anzeigename (optional)" r#for="display_name">
-                        <Input id="display_name" value=display_name autocomplete="name" attr:name="display_name" />
+                        <Input
+                            id="display_name"
+                            value=display_name
+                            autocomplete="name"
+                            readonly=busy
+                            attr:name="display_name"
+                        />
                     </Field>
                     {needs_invitation.then(|| view! {
                         <Field label="Einladung" r#for="invitation">
@@ -225,6 +232,7 @@ pub fn LoginPage() -> impl IntoView {
                                 placeholder="Code aus der Einladung"
                                 autocomplete="off"
                                 verbatim=true
+                                readonly=busy
                             />
                         </Field>
                     })}
@@ -267,6 +275,7 @@ pub fn LoginPage() -> impl IntoView {
                                     autocomplete="new-password"
                                     invalid=Signal::derive(move || too_short.get() || guessable.get())
                                     described_by="new-password-rules"
+                                    readonly=busy
                                 />
                                 <ul id="new-password-rules" class="grid gap-1 text-xs">
                                     <Rule met=long_enough failed=too_short text=format!("Mindestens {MIN_LENGTH} Zeichen") />
@@ -290,6 +299,7 @@ pub fn LoginPage() -> impl IntoView {
                                     described_by=Signal::derive(move || {
                                         mismatch.get().then_some("new-password-repeat-error")
                                     })
+                                    readonly=busy
                                 />
                                 <Show when=move || mismatch.get()>
                                     <p id="new-password-repeat-error" role="alert" class="text-destructive text-xs">
@@ -306,6 +316,7 @@ pub fn LoginPage() -> impl IntoView {
                                     value=password
                                     visible=password_visible
                                     autocomplete="current-password"
+                                    readonly=busy
                                 />
                             </Field>
                         }.into_any()
