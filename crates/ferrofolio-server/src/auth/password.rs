@@ -1,7 +1,7 @@
 //! Password hashing with Argon2id (default parameters of the `argon2`
 //! crate). Hashing runs on the blocking pool so it never stalls requests.
 
-use std::borrow::Cow;
+use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use anyhow::Context;
@@ -66,32 +66,51 @@ pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> 
 
 /// Whether guessing takes more than 10^10 attempts.
 fn is_hard_to_guess(candidate: &str, personal: &[&str]) -> bool {
-    let judged: String = candidate.chars().take(JUDGED_CHARS).collect();
+    let judged: String = without_umlauts(candidate).chars().take(JUDGED_CHARS).collect();
     let folded = fold(&judged);
     let reversed: String = folded.chars().rev().collect();
-    let occurs = |word: &str| {
+    let occurs = |word: &String| {
         let word = fold(word);
         folded.contains(&word) || reversed.contains(&word)
     };
 
-    let first: Vec<String> = personal
+    let names: Vec<String> = personal
         .iter()
-        .flat_map(|p| std::iter::once(*p).chain(p.split(|c: char| !c.is_alphanumeric())))
-        .filter(|w| w.chars().count() > 2)
+        .map(|name| without_umlauts(&name.to_lowercase()))
+        .collect();
+    let parts: Vec<&str> = names
+        .iter()
+        .flat_map(|name| name.split(|c: char| !c.is_alphabetic()))
+        .filter(|part| part.chars().count() > 2)
+        .collect();
+    // A separator would count as one more piece to guess.
+    let pairs = parts.iter().flat_map(|a| {
+        parts
+            .iter()
+            .flat_map(move |b| ["", " ", ".", "-", "_"].map(|separator| format!("{a}{separator}{b}")))
+    });
+    let mut words: Vec<String> = parts
+        .iter()
+        .copied()
         .chain(COMMON)
-        .map(str::to_lowercase)
-        .flat_map(|w| [without_umlauts(&w).into_owned(), w])
+        .map(str::to_owned)
+        .chain(names.iter().filter(|name| name.chars().count() > 2).cloned())
+        .chain(pairs)
+        .filter(occurs)
         .collect();
     // zxcvbn ranks words by position, and the last of equal words counts.
     // Words that do not matter keep their place but not their cost.
-    let german = GERMAN.lines().map(|word| {
-        [Cow::from(word), without_umlauts(word)]
-            .into_iter()
-            .find(|w| occurs(w) && !first.iter().any(|f| f == w))
-            .unwrap_or_default()
-    });
-    let words: Vec<Cow<str>> = first.iter().map(Cow::from).chain(german).collect();
-    let words: Vec<&str> = words.iter().map(|w| &**w).collect();
+    let mut ranked: HashSet<String> = words.iter().cloned().collect();
+    words.extend(GERMAN.lines().map(|word| {
+        let word = without_umlauts(word);
+        if occurs(&word) && ranked.insert(word.clone()) {
+            word
+        } else {
+            String::new()
+        }
+    }));
+
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
     zxcvbn::zxcvbn(&judged, &words).score() == zxcvbn::Score::Four
 }
 
@@ -116,16 +135,24 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
-/// The spelling for keyboards without umlauts, `ue` for `ü`.
-fn without_umlauts(word: &str) -> Cow<'_, str> {
-    if word.is_ascii() {
-        return word.into();
+/// One spelling for all: `ue` for `ü`, whether that is one character or a
+/// `u` with combining dots.
+fn without_umlauts(text: &str) -> String {
+    let mut plain = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            'ä' => plain.push_str("ae"),
+            'ö' => plain.push_str("oe"),
+            'ü' => plain.push_str("ue"),
+            'Ä' => plain.push_str("Ae"),
+            'Ö' => plain.push_str("Oe"),
+            'Ü' => plain.push_str("Ue"),
+            'ß' => plain.push_str("ss"),
+            '\u{308}' => plain.push('e'),
+            c => plain.push(c),
+        }
     }
-    word.replace('ä', "ae")
-        .replace('ö', "oe")
-        .replace('ü', "ue")
-        .replace('ß', "ss")
-        .into()
+    plain
 }
 
 pub async fn hash(password: String) -> anyhow::Result<String> {
@@ -225,6 +252,8 @@ mod tests {
             "edalokohcS1234",
             "Glueckwunsch2026",
             "Schluesselbund1",
+            "Glu\u{308}ckwunsch2026!",
+            "Icherstmalschluss",
         ] {
             assert!(!is_hard_to_guess(candidate, &[]), "{candidate}");
         }
@@ -242,6 +271,21 @@ mod tests {
         let personal = ["erika.mustermann", "Erika Mustermann"];
         for candidate in ["Erika.Mustermann1", "MustermannErika99", "mustermann-2026"] {
             assert!(is_hard_to_guess(candidate, &[]), "{candidate}");
+            assert!(!is_hard_to_guess(candidate, &personal), "{candidate}");
+        }
+    }
+
+    #[test]
+    fn own_names_are_easy_to_guess_however_they_are_written() {
+        for (candidate, personal) in [
+            ("Erika-Mustermann-85", ["erika", "Erika Mustermann"]),
+            ("Mustermann_Erika_85", ["erika", "Erika Maria Mustermann"]),
+            ("Jürgen-Müller-85", ["jmueller", "Jürgen Müller"]),
+            ("mustermann-2026", ["mustermann85", "mustermann85"]),
+            ("Kowalczyk-2026!", ["kowalczyk77", "kowalczyk77"]),
+            ("Schröder-2026!!!", ["schroeder", "schroeder"]),
+            ("Schroeder-2026!!!", ["max", "Schro\u{308}der"]),
+        ] {
             assert!(!is_hard_to_guess(candidate, &personal), "{candidate}");
         }
     }

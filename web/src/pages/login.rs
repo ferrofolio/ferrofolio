@@ -88,6 +88,7 @@ pub fn LoginPage() -> impl IntoView {
 
     let password_submit = move || {
         error.set(None);
+        rejected.set(None);
         let signup = mode.get_untracked() == Mode::Signup;
         if signup {
             submitted.set(true);

@@ -333,7 +333,8 @@ pub fn validate_username(username: &str) -> ApiResult<String> {
 }
 
 /// Whether a new account may be created now, and if it becomes an admin.
-/// Must run inside the transaction that inserts the user.
+/// Only binding inside the transaction that inserts the user; elsewhere it
+/// merely fails early.
 pub async fn admission(
     conn: &mut SqliteConnection,
     state: &AppState,
@@ -359,7 +360,6 @@ pub async fn admission(
                 "on a new server the first account must be one of FERROFOLIO_ADMIN_USERS",
             ));
         }
-        tracing::info!("first account on this server; it becomes admin");
         return Ok(Admission {
             admin: true,
             invitation: None,
@@ -468,13 +468,13 @@ pub async fn signup(
         return Err(AppError::forbidden("password sign-in is disabled"));
     }
     let username = validate_username(&req.username)?;
-    password::validate(&req.password)?;
     let display_name =
         clean_optional("display name", req.display_name.as_deref(), 64)?.unwrap_or_else(|| username.clone());
     // Fail early; the check runs again when the account is created.
     let mut conn = state.db.acquire().await?;
     admission(&mut conn, &state, &username, req.invitation.as_deref(), false).await?;
     drop(conn);
+    password::validate(&req.password)?;
     // The demo's password is public and only its seeder can sign up there.
     if !state.config.demo {
         password::check_strength(&req.password, &[&username, &display_name]).await?;
@@ -616,6 +616,7 @@ pub async fn me(user: CurrentUser) -> Json<User> {
     responses(
         (status = 204, description = "Password changed"),
         (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
+        (status = 403, description = "This account has no password", body = ferrofolio_types::ApiError),
         (status = 422, description = "New password too short, or `weak_password`", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
@@ -626,7 +627,6 @@ pub async fn change_password(
     JsonBody(req): JsonBody<ChangePasswordRequest>,
 ) -> ApiResult<StatusCode> {
     deny_in_demo(&state, "the demo password cannot be changed")?;
-    password::validate(&req.new_password)?;
     let stored: Option<(String,)> =
         sqlx::query_as("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
             .bind(user.id.to_string())
@@ -635,6 +635,7 @@ pub async fn change_password(
     let Some((stored,)) = stored else {
         return Err(AppError::forbidden("this account has no password"));
     };
+    password::validate(&req.new_password)?;
     password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let verified_hash = stored.clone();
     if req.current_password.len() > password::MAX_LENGTH
