@@ -159,8 +159,8 @@ reads every six hours (`FERROFOLIO_ENABLE_BANKING_SYNC`), since banks often
 allow only four reads a day without you; *Jetzt abrufen* reads at once and
 does not count against that limit. After a bank's rate limit a connection
 pauses for six hours. Consents run out after 90 to 180 days, depending on the
-bank: *Erneuern* asks the bank again and keeps the accounts. The backend must
-be able to reach `api.enablebanking.com`.
+bank: *Erneuern* asks the bank again, and accounts that are taken over keep the
+name you gave them. The backend must be able to reach `api.enablebanking.com`.
 
 </details>
 
