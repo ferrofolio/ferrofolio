@@ -28,6 +28,12 @@ and the same security can be in more than one of them. Such positions have the
 same `instrument`, so a client can add them up. Totals cover all accounts that
 are not archived.
 
+Errors have a JSON body with a stable `code` and a `message`. Internal
+errors (500) also carry an `error_id`, under which the backend's log names the
+cause. The answer itself has it as `cause` only if the backend checked the
+login for this request and it is an admin's. Everyone else, routes that never
+look at the login (such as `system`) and demo servers get the `error_id` alone.
+
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,
 `half_yearly`, `yearly`, at the end of each calendar period). Interest accrues

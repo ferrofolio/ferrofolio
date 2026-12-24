@@ -12,7 +12,7 @@ use super::investments::{DepotForms, Holdings, SavingsPlans};
 use super::performance::PerformanceCard;
 use super::shell::{Nav, Page, Section, SectionHeader};
 use crate::format::totals;
-use crate::ui::{Button, ButtonSize, ButtonVariant, ErrorAlert};
+use crate::ui::{Button, ButtonSize, ButtonVariant, ProblemAlert};
 use crate::{Session, api};
 
 #[component]
@@ -100,5 +100,5 @@ pub fn error_view(e: api::Error) -> AnyView {
     if e.is_unauthorized() {
         Session::get().signed_out();
     }
-    view! { <ErrorAlert message=Signal::derive(move || Some(e.message.clone())) /> }.into_any()
+    view! { <ProblemAlert problem=e /> }.into_any()
 }

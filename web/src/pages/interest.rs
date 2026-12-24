@@ -14,6 +14,7 @@ use super::dashboard::{chrono_date, from_key, key};
 use super::detail::InlineForm;
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, LongList, Select,
@@ -212,7 +213,7 @@ fn InterestForm(
                     let _ = done.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }
@@ -277,7 +278,7 @@ pub fn Bookings(
 ) -> impl IntoView {
     let form = expect_context::<AccountForms>().booking;
     let open = form.open;
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let empty = bookings.is_empty();
     // Offer the last period's interest when nothing was booked for it.
     let suggestion = previous.filter(|p| p.booked.is_none() && p.estimate.amount > Decimal::ZERO);
@@ -297,7 +298,7 @@ pub fn Bookings(
                         let _ = reload.try_run(());
                     }
                     Err(e) => {
-                        let _ = error.try_set(Some(e.message));
+                        let _ = error.try_set(Some(e.into()));
                     }
                 }
             });
@@ -457,7 +458,7 @@ fn BookingForm(
                     let _ = done.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }

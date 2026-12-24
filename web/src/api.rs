@@ -4,17 +4,26 @@
 //! The session lives in an HttpOnly cookie set by the backend; requests send
 //! it with `credentials: include` and add the CSRF header the backend wants
 //! for writes.
+//!
+//! No request uses the browser's cache: a page that a proxy sent in place of
+//! an answer while the backend was starting would otherwise stay there.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
-use ferrofolio_types::ApiError;
-use gloo_net::http::{Method, Request, RequestBuilder};
+use ferrofolio_types::version::BuildInfo;
+use gloo_net::http::{Method, Request, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use web_sys::RequestCredentials;
+use web_sys::{RequestCache, RequestCredentials};
+
+use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
+
+/// `code` of answers that did not come from the backend.
+pub const FOREIGN: &str = "foreign";
 
 thread_local! {
     static BASE: RefCell<Option<String>> = const { RefCell::new(None) };
+    static REACHED: Cell<bool> = const { Cell::new(false) };
 }
 
 #[derive(Debug, Clone, serde::Deserialize)]
@@ -27,86 +36,117 @@ pub async fn base() -> Result<String, Error> {
     if let Some(b) = BASE.with(|b| b.borrow().clone()) {
         return Ok(b);
     }
-    let cfg: WebConfig = Request::get("/config.json")
-        .send()
+    let sent = sent("GET", "/config.json");
+    let read = async {
+        let res = Request::get("/config.json")
+            .cache(RequestCache::NoStore)
+            .send()
+            .await?;
+        Ok::<_, gloo_net::Error>((res.ok(), res.status(), res.text().await?))
+    };
+    let (ok, status, text) = read
         .await
-        .map_err(|e| Error::network(format!("config.json nicht erreichbar: {e}")))?
-        .json()
-        .await
-        .map_err(|e| Error::network(format!("config.json ist ungültig: {e}")))?;
-    let base = cfg.api_url.trim_end_matches('/').to_owned();
+        .map_err(|e| sent.web_ui_gone(&e.to_string(), offline()))?;
+    if !ok {
+        return Err(sent.web_ui_gone(&format!("HTTP {status}"), false));
+    }
+    let cfg: WebConfig =
+        serde_json::from_str(&text).map_err(|e| bad_config(format!("config.json: {}", position(&e))))?;
+    let base = api_base(&cfg.api_url)?;
     BASE.with(|b| *b.borrow_mut() = Some(base.clone()));
     Ok(base)
 }
 
-/// An error to show to the user.
+/// Why a request failed. Show it as a [`crate::problem::Problem`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct Error {
     pub status: u16,
     pub code: String,
+    /// Heading where the error takes up the whole page.
+    pub title: &'static str,
     pub message: String,
+    pub details: Option<String>,
 }
 
 impl Error {
-    fn network(message: String) -> Self {
+    /// Something in the browser failed, not the backend.
+    fn browser(message: &str, reason: String) -> Self {
         Self {
             status: 0,
-            code: "network".into(),
-            message,
+            code: "browser".into(),
+            title: "Fehler im Browser",
+            message: message.into(),
+            details: Some(reason),
         }
     }
 
+    /// The backend knows no session, as opposed to a proxy's own 401.
     pub fn is_unauthorized(&self) -> bool {
-        self.status == 401
+        self.status == 401 && self.code != FOREIGN
     }
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
+fn sent(method: &str, url: &str) -> Sent {
+    let now: String = js_sys::Date::new_0().to_iso_string().into();
+    Sent {
+        time: now.chars().take(19).chain(['Z']).collect(),
+        method: method.to_owned(),
+        url: url.to_owned(),
+        page: leptos::prelude::window().location().origin().unwrap_or_default(),
+        reached: REACHED.with(Cell::get),
     }
 }
 
-async fn send(method: Method, path: &str, body: Option<String>) -> Result<Option<String>, Error> {
-    let url = format!("{}{path}", base().await?);
-    let builder = RequestBuilder::new(&url)
-        .method(method)
-        .credentials(RequestCredentials::Include)
-        .header("X-Ferrofolio-Csrf", "1");
-    let request = match body {
-        Some(json) => builder
-            .header("Content-Type", "application/json")
-            .body(json)
-            .map_err(|e| Error::network(e.to_string()))?,
-        None => builder.build().map_err(|e| Error::network(e.to_string()))?,
-    };
-    let res = request
-        .send()
-        .await
-        .map_err(|e| Error::network(format!("Backend nicht erreichbar: {e}")))?;
-    let status = res.status();
-    let text = res.text().await.unwrap_or_default();
-    if res.ok() {
-        return Ok((!text.is_empty()).then_some(text));
-    }
-    let api: Option<ApiError> = serde_json::from_str(&text).ok();
-    Err(match api {
-        Some(e) => Error {
-            status,
-            code: e.code,
-            message: translate(&e.message),
-        },
-        None => Error {
-            status,
-            code: "http".into(),
-            message: format!("Backend antwortete mit HTTP {status}"),
-        },
+fn offline() -> bool {
+    !leptos::prelude::window().navigator().on_line()
+}
+
+async fn answer(sent: &Sent, res: Response) -> Result<Answer, Error> {
+    Ok(Answer {
+        status: res.status(),
+        content_type: res.headers().get("content-type").unwrap_or_default(),
+        redirected_to: res.redirected().then(|| res.url()),
+        body: res
+            .text()
+            .await
+            .map_err(|e| sent.unanswered(&e.to_string(), offline()))?,
     })
 }
 
-fn decode<T: DeserializeOwned>(text: Option<String>) -> Result<T, Error> {
-    serde_json::from_str(text.as_deref().unwrap_or("null"))
-        .map_err(|e| Error::network(format!("Unerwartete Antwort: {e}")))
+async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent, Answer), Error> {
+    let url = format!("{}{path}", base().await?);
+    let sent = sent(method.as_ref(), &url);
+    let builder = RequestBuilder::new(&url)
+        .method(method)
+        .cache(RequestCache::NoStore)
+        .credentials(RequestCredentials::Include)
+        .header("X-Ferrofolio-Csrf", "1");
+    let request = match body {
+        Some(json) => builder.header("Content-Type", "application/json").body(json),
+        None => builder.build(),
+    }
+    .map_err(|e| sent.unanswered(&e.to_string(), false))?;
+    let res = request
+        .send()
+        .await
+        .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
+    let ok = res.ok();
+    let answer = answer(&sent, res).await?;
+    if ok && !answer.is_page() {
+        REACHED.with(|r| r.set(true));
+        Ok((sent, answer))
+    } else {
+        Err(sent.failure(&answer))
+    }
+}
+
+fn decode<T: DeserializeOwned>((sent, answer): (Sent, Answer)) -> Result<T, Error> {
+    sent.decode(&answer, &BuildInfo::current().label())
+}
+
+fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
+    serde_json::to_string(body)
+        .map_err(|e| Error::browser("Die Eingaben ließen sich nicht übertragen.", e.to_string()))
 }
 
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
@@ -114,17 +154,17 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
 }
 
 pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
-    let json = serde_json::to_string(body).map_err(|e| Error::network(e.to_string()))?;
+    let json = encode(body)?;
     decode(send(Method::POST, path, Some(json)).await?)
 }
 
 pub async fn put<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
-    let json = serde_json::to_string(body).map_err(|e| Error::network(e.to_string()))?;
+    let json = encode(body)?;
     decode(send(Method::PUT, path, Some(json)).await?)
 }
 
 pub async fn patch<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
-    let json = serde_json::to_string(body).map_err(|e| Error::network(e.to_string()))?;
+    let json = encode(body)?;
     decode(send(Method::PATCH, path, Some(json)).await?)
 }
 
@@ -143,28 +183,33 @@ pub async fn delete(path: &str) -> Result<(), Error> {
 pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
     use wasm_bindgen::JsCast;
     let url = format!("{}{path}", base().await?);
+    let sent = sent("GET", &url);
     let res = RequestBuilder::new(&url)
         .method(Method::GET)
+        .cache(RequestCache::NoStore)
         .credentials(RequestCredentials::Include)
         .build()
-        .map_err(|e| Error::network(e.to_string()))?
+        .map_err(|e| sent.unanswered(&e.to_string(), false))?
         .send()
         .await
-        .map_err(|e| Error::network(format!("Backend nicht erreichbar: {e}")))?;
-    if !res.ok() {
-        let status = res.status();
-        let text = res.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<ApiError>(&text)
-            .map(|e| translate(&e.message))
-            .unwrap_or_else(|_| format!("Backend antwortete mit HTTP {status}"));
-        return Err(Error {
-            status,
-            code: "http".into(),
-            message,
-        });
+        .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
+    let is_page = res
+        .headers()
+        .get("content-type")
+        .is_some_and(|t| t.starts_with("text/html"));
+    if !res.ok() || is_page {
+        return Err(sent.failure(&answer(&sent, res).await?));
     }
-    let bytes = res.binary().await.map_err(|e| Error::network(e.to_string()))?;
-    let fail = |_| Error::network("Download fehlgeschlagen".into());
+    let bytes = res
+        .binary()
+        .await
+        .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
+    let fail = |e: wasm_bindgen::JsValue| {
+        Error::browser(
+            "Der Browser konnte die Datei nicht speichern.",
+            excerpt(&format!("{e:?}")),
+        )
+    };
     let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(bytes.as_slice()));
     let options = web_sys::BlobPropertyBag::new();
     options.set_type("text/csv;charset=utf-8");
@@ -210,57 +255,4 @@ fn slug(name: &str) -> String {
     } else {
         out.chars().take(60).collect()
     }
-}
-
-/// German texts for the backend's most common messages.
-fn translate(message: &str) -> String {
-    let known = [
-        (
-            "wrong username or password",
-            "Benutzername oder Passwort ist falsch.",
-        ),
-        (
-            "sign-up needs an invitation",
-            "Für die Registrierung brauchst du eine Einladung.",
-        ),
-        ("sign-up is closed", "Die Registrierung ist geschlossen."),
-        (
-            "sign-up is only possible with single sign-on",
-            "Registrierung nur über Single Sign-on.",
-        ),
-        ("this username is taken", "Dieser Benutzername ist vergeben."),
-        (
-            "the invitation is invalid, used or expired",
-            "Die Einladung ist ungültig, verbraucht oder abgelaufen.",
-        ),
-        (
-            "passkey verification failed",
-            "Der Passkey konnte nicht geprüft werden.",
-        ),
-        (
-            "too many failed attempts; try again in 15 minutes",
-            "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
-        ),
-        ("sign in required", "Bitte melde dich an."),
-        (
-            "viewers can only read this portfolio",
-            "Mit Leserechten kannst du nichts ändern.",
-        ),
-        (
-            "this ISIN is already in the account",
-            "Diese ISIN gibt es in diesem Depot schon. Stückzahl und Käufe änderst du an der vorhandenen Position.",
-        ),
-        ("only the owner can do this", "Das darf nur der Besitzer."),
-    ];
-    if let Some((_, de)) = known.iter().find(|(en, _)| message.starts_with(en)) {
-        return (*de).to_owned();
-    }
-    if message.starts_with("password must have at least") {
-        return "Das Passwort braucht mindestens 10 Zeichen.".into();
-    }
-    if message.starts_with("username must be") {
-        return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."
-            .into();
-    }
-    message.to_owned()
 }

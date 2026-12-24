@@ -413,7 +413,7 @@ async fn load_history(
     match market.registry.history(&lookup, from, to, Some(preferred)).await {
         Ok(fetched) => {
             if let Err(e) = store(db, &t.id, &fetched).await {
-                warn!(instrument = %t.name, error = %e, "cannot store history");
+                warn!(instrument = %t.id, error = %e, "cannot store history");
                 return;
             }
             let _ = sqlx::query(
@@ -424,7 +424,7 @@ async fn load_history(
             .execute(db)
             .await;
         }
-        Err(e) => info!(instrument = %t.name, error = %e, "no price history"),
+        Err(e) => info!(instrument = %t.id, error = %e, "no price history"),
     }
 }
 

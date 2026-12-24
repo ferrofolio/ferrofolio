@@ -2257,3 +2257,79 @@ async fn demo_login_cannot_be_locked_by_visitors() {
         .unwrap();
     assert_eq!(alice, 1);
 }
+
+/// Makes every read of the portfolios fail inside the server.
+async fn break_portfolios(s: &TestServer) {
+    sqlx::query("ALTER TABLE portfolios RENAME TO broken")
+        .execute(&s.db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn internal_errors_carry_an_id_and_tell_only_admins_the_cause() {
+    let s = TestServer::new(&[]).await;
+    let admin = s.user("alice", None).await;
+    let bob = s.user("bob", Some(&s.invite(&admin).await)).await;
+    break_portfolios(&s).await;
+
+    let res = s.get("/api/v1/portfolios", &admin).await;
+    assert_eq!(res.status, 500, "{}", res.body);
+    assert_eq!(res.body["code"], "internal");
+    assert_eq!(res.body["message"], "internal server error");
+    let id = res.body["error_id"].as_str().unwrap().to_owned();
+    assert_eq!(id.len(), 8, "{id}");
+    let cause = res.body["cause"].as_str().unwrap();
+    assert!(cause.contains("no such table"), "{cause}");
+
+    let res = s.get("/api/v1/portfolios", &bob).await;
+    assert_eq!(res.status, 500);
+    assert_ne!(res.body["error_id"], Value::Null);
+    assert_ne!(res.body["error_id"], id);
+    assert!(res.body.get("cause").is_none(), "{}", res.body);
+
+    let res = s.get("/api/v1/portfolios", "not-a-session").await;
+    assert_eq!(res.status, 401);
+    assert!(res.body.get("error_id").is_none(), "{}", res.body);
+}
+
+#[tokio::test]
+async fn internal_errors_before_the_login_hide_the_cause() {
+    let s = TestServer::new(&[]).await;
+    let admin = s.user("alice", None).await;
+    sqlx::query("ALTER TABLE users RENAME TO broken")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    // An admin's token does not help on a route that never checks it.
+    for token in ["", admin.as_str()] {
+        let res = s.get("/api/v1/system", token).await;
+        assert_eq!(res.status, 500, "{}", res.body);
+        assert_ne!(res.body["error_id"], Value::Null);
+        assert!(res.body.get("cause").is_none(), "{}", res.body);
+    }
+}
+
+#[tokio::test]
+async fn a_demo_hides_the_cause_from_its_shared_login() {
+    let s = TestServer::new(&[("DEMO", "true"), ("DEMO_RESET", "off")]).await;
+    let token = "shared-session";
+    for sql in [
+        "INSERT INTO users (id, username, display_name, is_admin) VALUES (?1, 'demo', 'Demo', 1)",
+        "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at)
+         VALUES (?2, ?1, 0, 0, 9999999999)",
+    ] {
+        sqlx::query(sql)
+            .bind("00000000-0000-7000-8000-000000000001")
+            .bind(ferrofolio_server::auth::hash_token(token))
+            .execute(&s.db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(s.get("/api/v1/auth/me", token).await.body["is_admin"], true);
+    break_portfolios(&s).await;
+    let res = s.get("/api/v1/portfolios", token).await;
+    assert_eq!(res.status, 500, "{}", res.body);
+    assert_ne!(res.body["error_id"], Value::Null);
+    assert!(res.body.get("cause").is_none(), "{}", res.body);
+}

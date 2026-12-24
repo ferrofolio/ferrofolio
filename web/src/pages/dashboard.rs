@@ -21,6 +21,7 @@ use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
 use crate::format::{money, parse_amount, totals};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Progress, Select,
@@ -128,8 +129,6 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
                 <Kpis summary=d.summary.clone() plans=d.plans.clone() />
                 <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
-                    // Both columns stretch to the taller one; the last card in
-                    // each takes the leftover height so no gap remains.
                     <div class="flex flex-col gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
                         <ReservesGlance summary=d.summary.clone() />
@@ -323,7 +322,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
         n => format!("Alle {n} Positionen"),
     };
     view! {
-        <Card class="flex-1">
+        <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
@@ -335,7 +334,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                     </Button>
                 </div>
             </CardHeader>
-            <CardContent class="flex flex-1 flex-col justify-around gap-1">
+            <CardContent class="grid gap-1">
                 <Show when=move || count == 0>
                     <p class="text-muted-foreground text-sm">"Noch keine Positionen."</p>
                 </Show>
@@ -394,7 +393,7 @@ fn ReservesGlance(summary: Summary) -> impl IntoView {
     let nav = Nav::get();
     let empty = summary.reserves.is_empty();
     view! {
-        <Card class="flex-1">
+        <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
@@ -406,7 +405,7 @@ fn ReservesGlance(summary: Summary) -> impl IntoView {
                     </Button>
                 </div>
             </CardHeader>
-            <CardContent class="flex flex-1 flex-col justify-around gap-3">
+            <CardContent class="grid gap-3">
                 <Show when=move || empty>
                     <p class="text-muted-foreground text-sm">"Noch keine Rücklagen."</p>
                 </Show>
@@ -594,12 +593,12 @@ pub fn BalanceForm(
     pending: Option<RwSignal<bool>>,
     /// The save error, kept by the caller so it survives a remount.
     #[prop(optional)]
-    error: Option<RwSignal<Option<String>>>,
+    error: Option<RwSignal<Option<Problem>>>,
 ) -> impl IntoView {
     let (amount, date) =
         draft.unwrap_or_else(|| (RwSignal::new(String::new()), RwSignal::new(String::new())));
     let pending = pending.unwrap_or_else(|| RwSignal::new(false));
-    let error = error.unwrap_or_else(|| RwSignal::new(None::<String>));
+    let error = error.unwrap_or_else(|| RwSignal::new(None::<Problem>));
     let aid = account.id;
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
@@ -624,7 +623,7 @@ pub fn BalanceForm(
                     let _ = done.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                     let _ = pending.try_set(false);
                 }
             }
@@ -687,7 +686,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
             })
             .collect::<Vec<_>>(),
     );
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let reserve_options: Vec<(String, String)> = reserves
         .iter()
         .map(|r| (r.id.to_string(), r.name.clone()))
@@ -748,7 +747,7 @@ fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Cal
                 Ok(_) => {
                     let _ = done.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -808,7 +807,7 @@ pub fn AddAccount(
     }));
     let institution = RwSignal::new(String::new());
     let iban = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let options: Vec<(String, String)> = ACCOUNT_KINDS
         .iter()
         .map(|k| (key(k), account_kind_label(*k).to_owned()))
@@ -835,7 +834,7 @@ pub fn AddAccount(
                     error.set(None);
                     let _ = reload.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };
@@ -876,7 +875,7 @@ pub fn AddReserve(
     let name = RwSignal::new(String::new());
     let kind = RwSignal::new("instant_access".to_owned());
     let target = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let options: Vec<(String, String)> = RESERVE_KINDS
         .iter()
         .map(|k| (key(k), reserve_kind_label(*k).to_owned()))
@@ -913,7 +912,7 @@ pub fn AddReserve(
                     error.set(None);
                     let _ = reload.try_run(());
                 }
-                Err(e) => error.set(Some(e.message)),
+                Err(e) => error.set(Some(e.into())),
             }
         });
     };

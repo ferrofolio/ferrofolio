@@ -17,6 +17,7 @@ use super::depots::{DepotView, Position, Shown, depot_options, positions};
 use super::detail::InlineForm;
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
+use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Select,
@@ -321,8 +322,10 @@ pub fn Holdings(
             s.empty_text("Positionen", none)
         })
     };
+    let refresh_failed = RwSignal::new(None::<Problem>);
     let refresh = move |_| {
         refreshing.set(true);
+        refresh_failed.set(None);
         spawn_local(async move {
             let res =
                 api::post::<_, RefreshReport>(&format!("/api/v1/portfolios/{pid}/quotes/refresh"), &()).await;
@@ -335,7 +338,8 @@ pub fn Holdings(
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = report.try_set(Some(e.message));
+                    let _ = report.try_set(None);
+                    let _ = refresh_failed.try_set(Some(e.into()));
                 }
             }
         });
@@ -370,6 +374,7 @@ pub fn Holdings(
             </CardHeader>
             <CardContent class="grid gap-3">
                 {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{r}</p> })}
+                <ErrorAlert message=refresh_failed.into() />
                 {move || adding.get().then(|| {
                     let depots = for_form.with_value(|(accounts, holdings)| draft_depots(form, accounts, holdings, shown));
                     view! { <AddHolding pid depots form hit done=form.done(reload) /> }
@@ -554,7 +559,7 @@ fn HoldingRow(
     let nav = super::shell::Nav::get();
     let hid = holding.id;
     let position = Position::of(vec![holding.clone()]);
-    let row_error = RwSignal::new(None::<String>);
+    let row_error = RwSignal::new(None::<Problem>);
     let delete = move |_| {
         row_error.set(None);
         spawn_local(async move {
@@ -563,7 +568,7 @@ fn HoldingRow(
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = row_error.try_set(Some(e.message));
+                    let _ = row_error.try_set(Some(e.into()));
                 }
             }
         });
@@ -663,7 +668,7 @@ fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback
         ("auto".to_owned(), "Automatisch (Börse, sonst manuell)".to_owned()),
         ("manual".to_owned(), "Nur manuell".to_owned()),
     ];
-    let error = RwSignal::new(None::<String>);
+    let error = RwSignal::new(None::<Problem>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let optional = |s: String| -> Result<Option<Decimal>, ()> {
@@ -711,7 +716,7 @@ fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = error.try_set(Some(e.message));
+                    let _ = error.try_set(Some(e.into()));
                 }
             }
         });
@@ -793,7 +798,7 @@ fn AddHolding(
                     failed("Nichts gefunden. Du kannst die Position trotzdem anlegen.".into());
                 }
                 Ok(found) => hits.set(found),
-                Err(e) => failed(e.message),
+                Err(e) => failed(e.into()),
             }
         });
     };
@@ -864,7 +869,7 @@ fn AddHolding(
                     choice.show(aid);
                     let _ = done.try_run(());
                 }
-                Err(e) => failed(e.message),
+                Err(e) => failed(e.into()),
             }
         });
     };
@@ -1005,7 +1010,7 @@ fn PlanRow(
         SavingsInterval::Weekly | SavingsInterval::Biweekly => interval_label(plan.interval).to_owned(),
         other => format!("{}, am {}.", interval_label(other), plan.day_of_month),
     };
-    let row_error = RwSignal::new(None::<String>);
+    let row_error = RwSignal::new(None::<Problem>);
     let toggle = move |_| {
         row_error.set(None);
         spawn_local(async move {
@@ -1020,7 +1025,7 @@ fn PlanRow(
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = row_error.try_set(Some(e.message));
+                    let _ = row_error.try_set(Some(e.into()));
                 }
             }
         });
@@ -1033,7 +1038,7 @@ fn PlanRow(
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    let _ = row_error.try_set(Some(e.message));
+                    let _ = row_error.try_set(Some(e.into()));
                 }
             }
         });
@@ -1156,7 +1161,7 @@ fn AddPlan(
                     choice.show(account_id);
                     let _ = done.try_run(());
                 }
-                Err(e) => failed(e.message),
+                Err(e) => failed(e.into()),
             }
         });
     };
