@@ -159,8 +159,8 @@ allow only four reads a day without you; *Jetzt abrufen* reads at once and
 does not count against that limit. After a bank's rate limit a connection
 pauses for six hours. Consents run out after 90 to 180 days, depending on the
 bank: *Erneuern* asks the bank again and keeps the accounts that have an IBAN,
-including names you changed on their page. The backend must be able to reach
-`api.enablebanking.com`.
+including names you changed on their page; accounts without one are added
+again. The backend must be able to reach `api.enablebanking.com`.
 
 </details>
 
