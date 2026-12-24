@@ -947,12 +947,19 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     let pid = portfolio.id;
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let version = RwSignal::new(0u32);
-    let savings = Savings::new(pid);
+    let savings = Savings::of(pid);
     let data = LocalResource::new(move || {
         version.track();
         savings.latest(async move || load_account(pid, id).await)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    let found = move || data.get().and_then(Result::ok).flatten();
+    Effect::new(move |_| {
+        if let Some(d) = found() {
+            savings.replace(d.accounts, d.goals);
+        }
+    });
+    let shown = Memo::new(move |_| found().is_some());
     let balances_shown = RwSignal::new(10);
     let bookings_shown = RwSignal::new(20);
     provide_context(InlineForm::new());
@@ -967,41 +974,26 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d savings can_edit balances_shown bookings_shown reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountValue pid data=d /> }.into_any(),
         }}
+        // Outside the data branches, so a reload does not take away a slider
+        // that is being dragged.
+        <Show when=move || shown.get()>
+            <AccountGoals savings account_id=id can_edit />
+        </Show>
+        {move || found().map(|d| view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> })}
     }
 }
 
+/// The account's header and what it is worth over time.
 #[component]
-fn AccountView(
-    pid: Uuid,
-    data: AccountData,
-    savings: Savings,
-    can_edit: bool,
-    balances_shown: RwSignal<usize>,
-    bookings_shown: RwSignal<usize>,
-    reload: Callback<()>,
-) -> impl IntoView {
-    let nav = Nav::get();
+fn AccountValue(pid: Uuid, data: AccountData) -> impl IntoView {
     let AccountData {
         account: a,
         history,
         balances,
-        holdings,
-        plans,
-        accounts,
-        goals,
-        bookings,
-        interest,
+        ..
     } = data;
-    // Interest and bookings belong to cash accounts, or to any account that
-    // has some already.
-    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
-    // Automatic booking settles the last period itself: no offer to book it.
-    let suggest = interest
-        .as_ref()
-        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
-        .and_then(|i| i.previous.clone());
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
@@ -1026,7 +1018,86 @@ fn AccountView(
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
-    savings.replace(accounts, goals);
+    view! {
+        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
+            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
+            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
+            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
+            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
+        </DetailHeader>
+        {
+            let measure = RwSignal::new(Measure::Value);
+            let range = RwSignal::new(Range::Year);
+            move || {
+                if invested && measure.get() == Measure::Return {
+                    let pts = return_series(&series);
+                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
+                    return view! {
+                        <ValueCard
+                            title="Rendite des Depots"
+                            headline=percent_headline(&series)
+                            series=Signal::derive(move || pts.clone())
+                            unit="%"
+                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                            change_label=" Prozentpunkte im Zeitraum"
+                            gain_change=true
+                            toggle
+                            range
+                        />
+                    }
+                    .into_any();
+                }
+                let pts = series.clone();
+                let toggle = invested
+                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
+                view! {
+                    <ValueCard
+                        title=if brokerage { "Depotwert" } else { "Kontostand" }
+                        headline=headline.clone()
+                        series=Signal::derive(move || pts.clone())
+                        unit=unit.clone()
+                        note=note.clone()
+                        toggle=toggle.unwrap_or_else(|| ().into_any())
+                        gain_change=invested
+                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
+                        range
+                    />
+                }
+                .into_any()
+            }
+        }
+        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
+    }
+}
+
+#[component]
+fn AccountView(
+    pid: Uuid,
+    data: AccountData,
+    can_edit: bool,
+    balances_shown: RwSignal<usize>,
+    bookings_shown: RwSignal<usize>,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let nav = Nav::get();
+    let AccountData {
+        account: a,
+        balances,
+        holdings,
+        plans,
+        bookings,
+        interest,
+        ..
+    } = data;
+    // Interest and bookings belong to cash accounts, or to any account that
+    // has some already.
+    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
+    // Automatic booking settles the last period itself: no offer to book it.
+    let suggest = interest
+        .as_ref()
+        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
+        .and_then(|i| i.previous.clone());
+    let brokerage = a.kind == AccountKind::Brokerage;
     let meta = vec![
         ("Art", account_kind_label(a.kind).to_owned()),
         ("Bank", a.institution.clone().unwrap_or_default()),
@@ -1104,55 +1175,6 @@ fn AccountView(
     };
 
     view! {
-        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
-            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
-            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
-            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
-            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
-        </DetailHeader>
-        {
-            let measure = RwSignal::new(Measure::Value);
-            let range = RwSignal::new(Range::Year);
-            move || {
-                if invested && measure.get() == Measure::Return {
-                    let pts = return_series(&series);
-                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
-                    return view! {
-                        <ValueCard
-                            title="Rendite des Depots"
-                            headline=percent_headline(&series)
-                            series=Signal::derive(move || pts.clone())
-                            unit="%"
-                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
-                            change_label=" Prozentpunkte im Zeitraum"
-                            gain_change=true
-                            toggle
-                            range
-                        />
-                    }
-                    .into_any();
-                }
-                let pts = series.clone();
-                let toggle = invested
-                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
-                view! {
-                    <ValueCard
-                        title=if brokerage { "Depotwert" } else { "Kontostand" }
-                        headline=headline.clone()
-                        series=Signal::derive(move || pts.clone())
-                        unit=unit.clone()
-                        note=note.clone()
-                        toggle=toggle.unwrap_or_else(|| ().into_any())
-                        gain_change=invested
-                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
-                        range
-                    />
-                }
-                .into_any()
-            }
-        }
-        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
-        <AccountGoals savings account_id=a.id can_edit />
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 [&>*:last-child]:flex-1 lg:col-span-3">
                 {brokerage.then(|| {

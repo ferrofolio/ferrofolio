@@ -2,7 +2,7 @@
 //! goals share one account.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use ferrofolio_types::portfolio::{
@@ -100,21 +100,36 @@ impl State {
 struct Sync {
     stored: State,
     waiting: VecDeque<Write>,
+    /// The first waiting change is on its way.
     sending: bool,
-    /// How many changes the server has answered.
-    answered: u32,
+    /// A weighting still being dragged.
+    preview: Option<(Uuid, GoalWeighting)>,
 }
 
 impl Sync {
     fn shown(&self) -> State {
         let mut state = self.stored.clone();
         self.waiting.iter().for_each(|w| state.apply(w));
+        if let Some((account_id, weighting)) = self.preview.clone() {
+            state.apply(&Write::Weighting(account_id, weighting));
+        }
         state
+    }
+
+    fn push(&mut self, write: Write) {
+        // A key held on a slider makes many weightings; only the last matters.
+        let unsent = self.waiting.len() > usize::from(self.sending);
+        if let (Write::Weighting(new, _), Some(Write::Weighting(last, _))) = (&write, self.waiting.back())
+            && unsent
+            && new == last
+        {
+            self.waiting.pop_back();
+        }
+        self.waiting.push_back(write);
     }
 
     /// Takes in the answer to the oldest change.
     fn settle(&mut self, accepted: bool) {
-        self.answered += 1;
         if !accepted {
             // Later changes build on this one, so they go too.
             self.waiting.clear();
@@ -124,9 +139,25 @@ impl Sync {
     }
 
     fn add(&mut self, goal: SavingsGoal) {
-        self.answered += 1;
         self.stored.goals.retain(|g| g.id != goal.id);
         self.stored.goals.push(goal);
+    }
+}
+
+/// The savings of each portfolio opened so far. Kept above the pages, so a
+/// change still on its way is known to the next page as well.
+#[derive(Clone)]
+pub struct SavingsStores {
+    owner: Owner,
+    open: StoredValue<HashMap<Uuid, Savings>>,
+}
+
+impl SavingsStores {
+    pub fn new() -> Self {
+        Self {
+            owner: Owner::new(),
+            open: StoredValue::new(HashMap::new()),
+        }
     }
 }
 
@@ -139,11 +170,30 @@ pub struct Savings {
     goals: RwSignal<Vec<SavingsGoal>>,
     progress: Memo<Vec<SavingsGoalSummary>>,
     sync: StoredValue<Rc<RefCell<Sync>>, LocalStorage>,
+    /// How many changes the server has answered.
+    answered: RwSignal<u32>,
     error: RwSignal<Option<String>>,
 }
 
 impl Savings {
-    pub fn new(pid: Uuid) -> Self {
+    /// For the page being opened: an error it shows goes with it.
+    pub fn of(pid: Uuid) -> Self {
+        let SavingsStores { owner, open } = expect_context();
+        let known = open.with_value(|l| l.get(&pid).copied());
+        let savings = known.unwrap_or_else(|| {
+            let new = owner.with(|| Self::new(pid));
+            open.update_value(|l| {
+                l.insert(pid, new);
+            });
+            new
+        });
+        on_cleanup(move || {
+            let _ = savings.error.try_set(None);
+        });
+        savings
+    }
+
+    fn new(pid: Uuid) -> Self {
         let accounts = RwSignal::new(Vec::new());
         let goals = RwSignal::new(Vec::new());
         Self {
@@ -152,20 +202,27 @@ impl Savings {
             goals,
             progress: Memo::new(move |_| accounts.with(|a| goals.with(|g| progress(a, g)))),
             sync: StoredValue::new_local(Rc::default()),
+            answered: RwSignal::new(0),
             error: RwSignal::new(None),
         }
+    }
+
+    /// Reruns the caller once the server has answered a change.
+    pub fn track_answers(self) {
+        self.answered.track();
+    }
+
+    fn count_answer(self) {
+        let _ = self.answered.try_update(|n| *n += 1);
     }
 
     /// Runs `load` again if a change was saved in the meantime, since what it
     /// read may be older than the change.
     pub async fn latest<T>(self, load: impl AsyncFn() -> T) -> T {
-        let Some(sync) = self.sync.try_get_value() else {
-            return load().await;
-        };
         loop {
-            let before = sync.borrow().answered;
+            let before = self.answered.try_get_untracked();
             let data = load().await;
-            if sync.borrow().answered == before {
+            if self.answered.try_get_untracked() == before {
                 return data;
             }
         }
@@ -203,7 +260,7 @@ impl Savings {
     fn save(self, write: Write) {
         self.error.set(None);
         let sync = self.sync.get_value();
-        sync.borrow_mut().waiting.push_back(write);
+        sync.borrow_mut().push(write);
         self.show(&sync.borrow());
         if std::mem::replace(&mut sync.borrow_mut().sending, true) {
             return;
@@ -214,6 +271,7 @@ impl Savings {
                 let Some(write) = next else { break };
                 let result = write.send(self.pid).await;
                 sync.borrow_mut().settle(result.is_ok());
+                self.count_answer();
                 if let Err(e) = result {
                     self.show(&sync.borrow());
                     let _ = self.error.try_set(Some(e.message));
@@ -241,6 +299,7 @@ impl Savings {
     fn add_goal(self, goal: SavingsGoal) {
         if let Some(sync) = self.sync.try_get_value() {
             sync.borrow_mut().add(goal);
+            self.count_answer();
             self.show(&sync.borrow());
         }
     }
@@ -266,19 +325,17 @@ impl Savings {
         untrack(|| self.account(account_id)).map(|a| a.goal_weighting)
     }
 
-    /// Shows a weighting without saving it yet.
-    fn preview_weighting(self, account_id: Uuid, weighting: GoalWeighting) {
-        self.accounts.update(|l| {
-            if let Some(account) = l.iter_mut().find(|a| a.id == account_id) {
-                account.goal_weighting = weighting;
-            }
-        });
+    /// Shows a weighting without saving it yet, or ends that.
+    fn preview_weighting(self, preview: Option<(Uuid, GoalWeighting)>) {
+        if let Some(sync) = self.sync.try_get_value() {
+            sync.borrow_mut().preview = preview;
+            self.show(&sync.borrow());
+        }
     }
 
     fn save_weighting(self, account_id: Uuid, weighting: GoalWeighting) {
-        let saved = self.sync.get_value().borrow().shown();
-        let known = saved.accounts.iter().find(|a| a.id == account_id);
-        if known.is_some_and(|a| a.goal_weighting != weighting) {
+        self.preview_weighting(None);
+        if self.weighting(account_id).is_some_and(|w| w != weighting) {
             self.save(Write::Weighting(account_id, weighting));
         }
     }
@@ -711,17 +768,25 @@ impl GoalForm {
             priority: RwSignal::new(String::new()),
             error: RwSignal::new(None),
         };
-        Effect::new(move |_| {
+        // Only what has changed, so text being typed elsewhere stays.
+        Effect::new(move |last: Option<SavingsGoal>| {
             let goal = goal.get();
-            let amount = goal.target.amount;
-            form.name.set(goal.name);
-            form.target.set(if amount.is_zero() {
-                String::new()
-            } else {
-                short_amount(amount)
-            });
-            form.priority.set(goal.priority.to_string());
-            form.error.set(None);
+            let last = last.as_ref();
+            if last.is_none_or(|l| l.name != goal.name) {
+                form.name.set(goal.name.clone());
+            }
+            if last.is_none_or(|l| l.target != goal.target) {
+                let amount = goal.target.amount;
+                form.target.set(if amount.is_zero() {
+                    String::new()
+                } else {
+                    short_amount(amount)
+                });
+            }
+            if last.is_none_or(|l| l.priority != goal.priority) {
+                form.priority.set(goal.priority.to_string());
+            }
+            goal
         });
         form
     }
@@ -1251,7 +1316,7 @@ fn AccountLevel(
             .weights
             .retain(|w| new.iter().all(|n| n.goal_id != w.goal_id));
         weighting.weights.extend(new);
-        savings.preview_weighting(account_id, weighting);
+        savings.preview_weighting(Some((account_id, weighting)));
     };
     let settle = move || {
         before.set_value(None);
@@ -1259,6 +1324,11 @@ fn AccountLevel(
             savings.save_weighting(account_id, weighting);
         }
     };
+    on_cleanup(move || {
+        if before.try_get_value().flatten().is_some() {
+            savings.preview_weighting(None);
+        }
+    });
     ids.get_value()
         .into_iter()
         .enumerate()
@@ -1326,6 +1396,10 @@ pub fn GoalsGlance(goals: Vec<SavingsGoalSummary>, accounts: Vec<Account>) -> im
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
     use super::*;
 
     fn sync(linked: &[u128], weights: &[u8]) -> Sync {
@@ -1402,6 +1476,54 @@ mod tests {
         let mut open = sync(&[1, 2], &[60]);
         open.waiting.extend([link(&[2]), link(&[2, 1])]);
         assert_eq!(weights(&open.shown()), [None, Some(60)]);
+    }
+
+    #[test]
+    fn a_held_key_sends_the_last_weighting_only() {
+        let weight = |account, weight| {
+            let mut weighting = sync(&[1], &[weight]).stored.accounts[0].goal_weighting.clone();
+            weighting.weights[0].weight = weight;
+            Write::Weighting(Uuid::from_u128(account), weighting)
+        };
+        let mut open = sync(&[1, 2], &[60]);
+        open.push(weight(1, 61));
+        open.sending = true;
+        (62..70).for_each(|w| open.push(weight(1, w)));
+        open.push(weight(2, 10));
+        open.push(weight(1, 70));
+        assert_eq!(open.waiting.len(), 4);
+        open.settle(true);
+        assert_eq!(weights(&open.stored), [Some(61), Some(60)]);
+        open.settle(true);
+        assert_eq!(weights(&open.stored), [Some(69), Some(60)]);
+        assert_eq!(weights(&open.shown()), [Some(70), Some(10)]);
+    }
+
+    #[test]
+    fn a_reload_keeps_a_slider_that_is_being_dragged() {
+        let mut open = sync(&[1, 2], &[60]);
+        let dragged = sync(&[1, 2], &[80]).stored.accounts[0].goal_weighting.clone();
+        open.preview = Some((Uuid::from_u128(1), dragged));
+        open.stored = sync(&[1, 2], &[50]).stored;
+        assert_eq!(weights(&open.shown()), [Some(80), Some(50)]);
+    }
+
+    #[test]
+    fn loads_again_when_a_change_was_saved_meanwhile() {
+        let owner = Owner::new();
+        owner.set();
+        let savings = Savings::new(Uuid::nil());
+        let loads = Cell::new(0);
+        let load = async || {
+            loads.set(loads.get() + 1);
+            if loads.get() == 1 {
+                savings.count_answer();
+            }
+            loads.get()
+        };
+        let mut load = pin!(savings.latest(load));
+        let result = load.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert_eq!(result, Poll::Ready(2));
     }
 
     #[test]

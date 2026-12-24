@@ -87,7 +87,11 @@ pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
 #[component]
 pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
-    let data = LocalResource::new(move || load(pid));
+    let savings = Savings::of(pid);
+    let data = LocalResource::new(move || {
+        savings.track_answers();
+        load(pid)
+    });
     let history = LocalResource::new(move || async move {
         api::get::<History>(&format!("/api/v1/portfolios/{pid}/history")).await
     });

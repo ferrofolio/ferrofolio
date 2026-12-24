@@ -23,9 +23,7 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
     let session = crate::Session::get();
     let bank_sync = move || session.system.get().is_some_and(|(_, s)| s.bank_sync);
     let version = RwSignal::new(0u32);
-    // Outlives a reload and is shared by both tabs, so each shows at once
-    // what was changed in the other.
-    let savings = Savings::new(pid);
+    let savings = Savings::of(pid);
     let data = LocalResource::new(move || {
         version.track();
         savings.latest(async move || load(pid).await)

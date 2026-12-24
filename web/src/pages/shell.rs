@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use uuid::Uuid;
 
+use super::savings_goals::SavingsStores;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Logo,
@@ -232,6 +233,7 @@ pub fn Shell() -> impl IntoView {
         selected: RwSignal::new(None),
     };
     provide_context(portfolios);
+    provide_context(SavingsStores::new());
     // Typed addresses, bookmarks and the back button: a detail page brings
     // its portfolio along.
     let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
