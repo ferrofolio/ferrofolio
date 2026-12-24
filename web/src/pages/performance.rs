@@ -52,7 +52,7 @@ fn pct(p: Option<Decimal>) -> (String, &'static str) {
 
 fn tile(label: &'static str, hint: &'static str, (value, class): (String, &'static str)) -> impl IntoView {
     view! {
-        <div class="grid gap-1 rounded-lg border p-3" title=hint>
+        <div class="grid content-start gap-1 rounded-lg border p-3" title=hint>
             <div class="text-muted-foreground text-xs">{label}</div>
             <div class=format!("text-lg font-semibold tabular-nums {class}")>{value}</div>
         </div>
