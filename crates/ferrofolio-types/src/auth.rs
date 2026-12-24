@@ -31,7 +31,7 @@ pub struct UserRef {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct SignupRequest {
     pub username: String,
-    /// At least 14 characters and hard to guess.
+    /// At least 14 characters, of which the first 32 must be hard to guess.
     pub password: String,
     /// Defaults to the username.
     #[serde(default)]
@@ -62,7 +62,7 @@ pub struct Session {
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct ChangePasswordRequest {
     pub current_password: String,
-    /// At least 14 characters and hard to guess.
+    /// At least 14 characters, of which the first 32 must be hard to guess.
     pub new_password: String,
 }
 

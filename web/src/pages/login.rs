@@ -63,9 +63,11 @@ pub fn LoginPage() -> impl IntoView {
     let submitted = RwSignal::new(false);
     let long_enough = Memo::new(move |_| is_long_enough(&password.read()));
     let too_short = Signal::derive(move || submitted.get() && !long_enough.get());
-    // Only the server has the word lists; it answers for one exact password.
-    let rejected = RwSignal::new(None::<String>);
-    let guessable = Memo::new(move |_| rejected.read().as_deref() == Some(password.read().as_str()));
+    // Only the server has the word lists; it answers for one exact password
+    // and the names sent with it.
+    let judged = [password, username, display_name];
+    let rejected = RwSignal::new(None::<[String; 3]>);
+    let guessable = Memo::new(move |_| rejected.get() == Some(judged.map(|field| field.get())));
     let mismatch = Memo::new(move |_| repeat_mismatch(&password.read(), &repeat.read(), submitted.get()));
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
@@ -103,19 +105,16 @@ pub fn LoginPage() -> impl IntoView {
         // Browsers may remember what a visible text field held on submit.
         password_visible.set(false);
         repeat_visible.set(false);
-        let (u, p, d, i) = (
-            username.get_untracked(),
-            password.get_untracked(),
-            display_name.get_untracked(),
-            invite.get_untracked(),
-        );
+        let sent = judged.map(|field| field.get_untracked());
+        let i = invite.get_untracked();
         spawn_local(async move {
+            let [p, u, d] = sent.clone();
             let res = if signup {
                 api::post(
                     "/api/v1/auth/signup",
                     &SignupRequest {
                         username: u,
-                        password: p.clone(),
+                        password: p,
                         display_name: Some(d).filter(|d| !d.trim().is_empty()),
                         invitation: Some(i).filter(|i| !i.trim().is_empty()),
                     },
@@ -126,14 +125,14 @@ pub fn LoginPage() -> impl IntoView {
                     "/api/v1/auth/login",
                     &LoginRequest {
                         username: u,
-                        password: p.clone(),
+                        password: p,
                     },
                 )
                 .await
             };
             match res {
                 Err(e) if e.code == "weak_password" => {
-                    rejected.set(Some(p));
+                    rejected.set(Some(sent));
                     busy.set(false);
                     focus("new-password");
                 }

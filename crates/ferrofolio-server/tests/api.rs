@@ -271,6 +271,30 @@ async fn a_useless_invitation_is_reported_before_a_weak_password() {
 }
 
 #[tokio::test]
+async fn a_taken_username_is_reported_before_a_weak_password() {
+    let s = TestServer::new(&[("SIGNUP", "open")]).await;
+    s.user("bob", None).await;
+
+    for password in ["Passwort", "Passwort123456"] {
+        let body = json!({"username": "BOB", "password": password});
+        let res = s.post("/api/v1/auth/signup", None, body).await;
+        assert_eq!(res.status, 409, "{}", res.body);
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_current_password_is_reported_before_a_weak_new_one() {
+    let s = TestServer::new(&[]).await;
+    let token = s.user("alice", None).await;
+
+    for current in ["wrong password", &"x".repeat(1025)] {
+        let body = json!({"current_password": current, "new_password": "Passwort123456"});
+        let res = s.post("/api/v1/auth/password", Some(&token), body).await;
+        assert_eq!(res.status, 401, "{}", res.body);
+    }
+}
+
+#[tokio::test]
 async fn an_account_without_a_password_cannot_change_it_whatever_the_new_one() {
     let s = TestServer::new(&[]).await;
     let token = s.user("alice", None).await;

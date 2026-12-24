@@ -414,6 +414,22 @@ impl Admission {
     }
 }
 
+/// Only fails early, like [`admission`]; [`insert_user`] has the last word.
+pub async fn ensure_username_free(conn: &mut SqliteConnection, username: &str) -> ApiResult<()> {
+    let taken = sqlx::query("SELECT 1 FROM users WHERE username = ?")
+        .bind(username)
+        .fetch_optional(conn)
+        .await?;
+    if taken.is_some() {
+        return Err(username_taken());
+    }
+    Ok(())
+}
+
+fn username_taken() -> AppError {
+    AppError::Conflict("this username is taken".into())
+}
+
 /// Inserts a user row; the caller adds credentials in the same transaction.
 pub async fn insert_user(
     conn: &mut SqliteConnection,
@@ -430,7 +446,7 @@ pub async fn insert_user(
         .execute(conn)
         .await
         .map_err(|e| match AppError::from(e) {
-            AppError::Conflict(_) => AppError::Conflict("this username is taken".into()),
+            AppError::Conflict(_) => username_taken(),
             other => other,
         })?;
     Ok(id)
@@ -470,9 +486,10 @@ pub async fn signup(
     let username = validate_username(&req.username)?;
     let display_name =
         clean_optional("display name", req.display_name.as_deref(), 64)?.unwrap_or_else(|| username.clone());
-    // Fail early; the check runs again when the account is created.
+    // Fail early; the checks run again when the account is created.
     let mut conn = state.db.acquire().await?;
     admission(&mut conn, &state, &username, req.invitation.as_deref(), false).await?;
+    ensure_username_free(&mut conn, &username).await?;
     drop(conn);
     password::validate(&req.password)?;
     // The demo's password is public and only its seeder can sign up there.
@@ -636,13 +653,13 @@ pub async fn change_password(
         return Err(AppError::forbidden("this account has no password"));
     };
     password::validate(&req.new_password)?;
-    password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let verified_hash = stored.clone();
     if req.current_password.len() > password::MAX_LENGTH
         || !password::verify(Some(stored), req.current_password).await?
     {
         return Err(AppError::BadCredentials);
     }
+    password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let hash = password::hash(req.new_password).await?;
     let mut tx = state.db.begin().await?;
     // Only replace the password that was verified; a concurrent change wins.

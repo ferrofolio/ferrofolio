@@ -8,8 +8,10 @@ the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 
 A new password needs at least 14 characters (`422` with code `invalid`) and
 must be hard to guess (`422` with code `weak_password`): common passwords,
-simple patterns and the user's own names are refused. Clients can check the
-length themselves and should show both rules before the user submits.
+simple patterns and the user's own names are refused. Only the first 32
+characters are judged, so a longer password that starts with a simple pattern
+is refused too. Clients can check the length themselves and should show both
+rules before the user submits.
 
 | Area | Routes |
 | --- | --- |
