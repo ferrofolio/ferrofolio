@@ -692,11 +692,11 @@ async fn a_savings_goal_with_too_many_accounts_can_still_be_changed() {
     let reversed: Vec<_> = ids[..22].iter().rev().collect();
     let swapped: Vec<_> = ids[1..23].iter().collect();
     let fewer: Vec<_> = ids[..21].iter().collect();
-    for (accounts, status) in [(reversed, 200), (swapped, 422), (fewer, 200)] {
-        let change = json!({"account_ids": accounts});
+    for (linked, status) in [(reversed, 200), (swapped, 422), (fewer, 200)] {
+        let change = json!({"account_ids": linked});
         let uri = format!("{base}/savings-goals/{id}");
         let res = s.send(Method::PATCH, &uri, Some(&t), Some(change)).await;
-        assert_eq!(res.status, status, "{} accounts: {}", accounts.len(), res.body);
+        assert_eq!(res.status, status, "{} accounts: {}", linked.len(), res.body);
     }
 }
 
@@ -813,10 +813,10 @@ async fn savings_goals_reject_what_they_cannot_use() {
     assert_eq!(s.get(&goals, &carol).await.status, 404);
 
     // Carol cannot reach the goal through a portfolio of her own either.
-    let (hers, her_accounts) = portfolio_with(&s, &carol, &[("Giro", "checking", "100")]).await;
+    let (hers, her_ids) = portfolio_with(&s, &carol, &[("Giro", "checking", "100")]).await;
     let through = format!("{hers}/savings-goals/{}", id.as_str().unwrap());
     let weights = json!({"mode": "custom", "weights": [{"goal_id": id, "weight": 1}]});
-    let weighting = format!("{hers}/accounts/{}/goal-weighting", her_accounts[0]);
+    let weighting = format!("{hers}/accounts/{}/goal-weighting", her_ids[0]);
     for (method, uri, body) in [
         (Method::PATCH, through.clone(), Some(json!({"name": "Meins"}))),
         (Method::DELETE, through, None),
