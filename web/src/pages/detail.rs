@@ -5,7 +5,7 @@ use ferrofolio_types::portfolio::{
     Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
     Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
 };
-use ferrofolio_types::portfolio::{ImportTarget, PriceMode};
+use ferrofolio_types::portfolio::{ImportTarget, PriceMode, UpdateAccount};
 use ferrofolio_types::{AccountKind, Money, PortfolioRole};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -50,7 +50,7 @@ fn DetailHeader(
             >
                 {format!("← {back_label}")}
             </button>
-            <h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
+            <h1 class="text-2xl font-semibold tracking-tight wrap-anywhere">{title}</h1>
             <div class="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">{children()}</div>
         </div>
     }
@@ -574,7 +574,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             {account.as_ref().map(|a| {
                 let aid = a.id;
                 view! {
-                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account { portfolio: pid, id: aid })>
+                    <button type="button" class="hover:text-foreground text-left wrap-anywhere underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account { portfolio: pid, id: aid })>
                         {a.name.clone()}
                     </button>
                 }
@@ -1213,10 +1213,7 @@ fn AccountView(
                 })}
             </div>
             <div class="flex flex-col gap-6 lg:col-span-2">
-                <Card>
-                    <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
-                    <CardContent>{facts(meta)}</CardContent>
-                </Card>
+                <MasterData pid aid name=a.name.clone() rows=meta can_edit reload />
                 {interest.filter(|_| cash).map(|summary| view! {
                     <InterestCard pid aid summary can_edit reload />
                 })}
@@ -1255,5 +1252,118 @@ fn AccountView(
                 })}
             </div>
         </div>
+    }
+}
+
+#[component]
+fn MasterData(
+    pid: Uuid,
+    aid: Uuid,
+    name: String,
+    rows: Vec<(&'static str, String)>,
+    can_edit: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let form = expect_context::<AccountForms>().name;
+    let open = form.open;
+    let current = name.clone();
+    let edit = Callback::new(move |_| {
+        form.toggle();
+        form.field(0).set(current.clone());
+    });
+    let rows = [("Name", name)].into_iter().chain(rows).collect();
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <CardTitle>"Stammdaten"</CardTitle>
+                    <Show when=move || can_edit>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=form.pending on_click=edit>
+                            {move || if open.get() { "Abbrechen" } else { "Umbenennen" }}
+                        </Button>
+                    </Show>
+                </div>
+            </CardHeader>
+            <CardContent class="grid gap-4">
+                {move || open.get().then(|| view! {
+                    <RenameForm pid aid form done=form.done(reload) />
+                })}
+                {facts(rows)}
+            </CardContent>
+        </Card>
+    }
+}
+
+#[component]
+fn RenameForm(pid: Uuid, aid: Uuid, form: InlineForm, done: Callback<()>) -> impl IntoView {
+    let name = form.field(0);
+    let pending = form.pending;
+    let error = form.error;
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
+        let name = match account_name(&name.get_untracked()) {
+            Ok(name) => name,
+            Err(message) => {
+                error.set(Some(message.into()));
+                return;
+            }
+        };
+        let req = UpdateAccount {
+            name: Some(name),
+            ..Default::default()
+        };
+        error.set(None);
+        pending.set(true);
+        spawn_local(async move {
+            match api::patch::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}"), &req).await {
+                Ok(_) => {
+                    let _ = pending.try_set(false);
+                    let _ = done.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.into()));
+                    let _ = pending.try_set(false);
+                }
+            }
+        });
+    };
+    view! {
+        <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=submit>
+            <Field label="Name" r#for="acc_rename"><Input id="acc_rename" value=name required=true readonly=pending /></Field>
+            <ErrorAlert message=error.into() />
+            <div><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
+        </form>
+    }
+}
+
+/// The server's limits, checked here for a German message.
+fn account_name(input: &str) -> Result<String, &'static str> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err("Bitte gib einen Namen ein.");
+    }
+    if name.chars().count() > 100 {
+        return Err("Der Name darf höchstens 100 Zeichen lang sein.");
+    }
+    Ok(name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_name_is_trimmed_and_must_fit() {
+        assert_eq!(account_name("  Haushaltskonto "), Ok("Haushaltskonto".to_owned()));
+        assert_eq!(account_name(" \t "), Err("Bitte gib einen Namen ein."));
+        let longest = "ä".repeat(100);
+        assert_eq!(account_name(&longest), Ok(longest.clone()));
+        assert_eq!(
+            account_name(&format!("{longest}ä")),
+            Err("Der Name darf höchstens 100 Zeichen lang sein.")
+        );
     }
 }
