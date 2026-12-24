@@ -407,7 +407,7 @@ pub fn Holdings(
                                 .join(" · ")
                         };
                         if let Some(sum_key) = p.key.clone().filter(|_| p.parts.len() > 1) {
-                            let subtitle = subtitle(Some(format!("in {} Depots", p.parts.len())));
+                            let subtitle = subtitle(Some(format!("in {} Depots", p.depot_count())));
                             let parts = p.parts.iter().map(|h| (account_name(h.account_id), h.clone())).collect();
                             view! { <MergedRow pid position=p sum_key subtitle parts can_edit reload /> }.into_any()
                         } else {

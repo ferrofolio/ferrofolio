@@ -345,7 +345,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                     let class = asset_class_label(first.asset_class);
                     let several = p.parts.len() > 1;
                     let subtitle = if several {
-                        format!("{class} · {} Depots", p.parts.len())
+                        format!("{class} · {} Depots", p.depot_count())
                     } else {
                         class.to_owned()
                     };

@@ -149,7 +149,7 @@ pub struct Position {
     pub quantity: Decimal,
     /// Positions without a price count with their purchase cost.
     pub value: Option<Money>,
-    /// `value` in the base currency; none when no part has a price.
+    /// `value` in the base currency; none without a price or an exchange rate.
     pub value_base: Option<Money>,
     pub gain: Option<Money>,
     /// Every known purchase cost, as in the totals of the depots.
@@ -165,18 +165,25 @@ impl Position {
                 .filter_map(amount)
                 .reduce(|a, b| Money::new(a.amount + b.amount, a.currency))
         };
-        let (value, priced) = (sum(|h| h.value.or(h.cost_basis)), sum(|h| h.value));
+        let value = sum(|h| h.value.or(h.cost_basis));
         // The server converts only prices; the rate behind them also holds
         // for a part that counts at cost.
-        let at_cost = |base: Money| {
-            let (value, priced) = (value?.amount, priced?.amount);
-            let amount = base.amount.checked_div(priced)?.checked_mul(value)?;
-            (value != priced).then(|| Money::new(amount, base.currency))
-        };
+        let value_base = sum(|h| h.value_base).zip(value).map(|(priced, value)| {
+            let rate = |h: &Holding| h.value_base?.amount.checked_div(h.value?.amount);
+            let amount = if priced.currency == value.currency {
+                Some(value.amount)
+            } else {
+                parts
+                    .iter()
+                    .find_map(rate)
+                    .and_then(|r| value.amount.checked_mul(r))
+            };
+            Money::new(amount.unwrap_or(priced.amount), priced.currency)
+        });
         Self {
             quantity: parts.iter().map(|h| h.quantity).sum(),
             value,
-            value_base: sum(|h| h.value_base).map(|base| at_cost(base).unwrap_or(base)),
+            value_base,
             gain: sum(|h| h.gain),
             invested: sum(|h| h.cost_basis).map_or(Decimal::ZERO, |m| m.amount),
             key,
@@ -190,6 +197,14 @@ impl Position {
             .filter(|_| self.parts.iter().any(|h| h.value.is_some()))
     }
 
+    pub fn depot_count(&self) -> usize {
+        self.parts
+            .iter()
+            .map(|h| h.account_id)
+            .collect::<HashSet<_>>()
+            .len()
+    }
+
     pub fn ids(&self) -> Vec<Uuid> {
         self.parts.iter().map(|h| h.id).collect()
     }
@@ -200,7 +215,7 @@ pub type SumKey = (String, Currency);
 
 /// The positions in `depots`, by name. The same security in several of them
 /// is one position, unless their currencies differ: amounts cannot be added
-/// up then.
+/// up then. A symbol can be in one depot twice; only there, both stay apart.
 pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
     let mut groups: Vec<(Option<SumKey>, Vec<Holding>)> = Vec::new();
     for h in holdings {
@@ -208,10 +223,7 @@ pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
             continue;
         };
         let key = h.instrument.clone().map(|i| (i, depot.currency));
-        let same = groups.iter_mut().find(|(k, parts)| {
-            key.is_some() && *k == key && parts.iter().all(|p| p.account_id != h.account_id)
-        });
-        match same {
+        match groups.iter_mut().find(|(k, _)| key.is_some() && *k == key) {
             Some((_, parts)) => parts.push(h.clone()),
             None => groups.push((key, vec![h.clone()])),
         }
@@ -219,7 +231,14 @@ pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
     groups.sort_by_cached_key(|(_, parts)| parts[0].name.to_lowercase());
     groups
         .into_iter()
-        .map(|(key, parts)| Position::of(key, parts))
+        .flat_map(|(key, parts)| {
+            let sum = Position::of(key.clone(), parts);
+            if sum.depot_count() > 1 {
+                return vec![sum];
+            }
+            let alone = |h| Position::of(key.clone(), vec![h]);
+            sum.parts.into_iter().map(alone).collect()
+        })
         .collect()
 }
 
@@ -682,6 +701,31 @@ mod tests {
         let all = positions(&[priced, unpriced], &[a, b]);
         assert_eq!(all[0].value, Some(usd("150")));
         assert_eq!(all[0].value_base, Some(eur("135")));
+    }
+
+    #[test]
+    fn a_sold_out_part_does_not_hide_the_cost_of_an_unpriced_one() {
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let sold_out = holding(&a, "Apple", Some(1), "0", "0");
+        let mut unpriced = holding(&b, "Apple", Some(1), "4", "50");
+        (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
+        let all = positions(&[sold_out, unpriced], &[a, b]);
+        assert_eq!(all[0].value_base, Some(eur("50")));
+    }
+
+    #[test]
+    fn a_symbol_entered_twice_in_a_depot_counts_in_the_sum_of_several() {
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let holdings = [
+            holding(&a, "Bitcoin", Some(2), "1", "5"),
+            holding(&a, "Bitcoin", Some(2), "2", "5"),
+            holding(&b, "Bitcoin", Some(2), "4", "5"),
+            holding(&b, "Bitcoin", Some(2), "8", "5"),
+        ];
+        let all = positions(&holdings, &[a, b]);
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].quantity, dec("15"));
+        assert_eq!(all[0].depot_count(), 2);
     }
 
     #[test]

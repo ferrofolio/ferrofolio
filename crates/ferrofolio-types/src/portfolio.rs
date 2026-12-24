@@ -231,8 +231,9 @@ pub struct Holding {
     pub id: Uuid,
     pub account_id: Uuid,
     /// What the position holds: its ISIN, or `CRYPTO:<symbol>` or
-    /// `SYMBOL:<symbol>` without one. The same in every account where it was
-    /// entered with the same of these; none when neither is known.
+    /// `SYMBOL:<symbol>` without one. Equal in every account where the
+    /// position was entered with the same identifier; none when neither is
+    /// known.
     #[serde(default)]
     pub instrument: Option<String>,
     pub name: String,
