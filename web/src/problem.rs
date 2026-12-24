@@ -458,6 +458,10 @@ pub fn backend_message(message: &str) -> Problem {
             "Dieses Konto oder Depot gibt es nicht mehr. Lade die Seite neu.",
         ),
         (
+            "name or holding_id is required",
+            "Wähle eine Position oder gib einen Namen ein.",
+        ),
+        (
             "internal server error",
             "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache.",
         ),

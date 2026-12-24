@@ -51,8 +51,12 @@ pub fn suggested_account(form: InlineForm) -> RwSignal<String> {
     form.field(7)
 }
 
+/// Selected in a form instead of an account the user picked that is gone.
+const GONE: &str = "gone";
+
 /// The depots to offer in a form, one of them selected: the one the user
-/// picked, or else the first one shown.
+/// picked, or else the first one shown. If the picked one is gone, the user
+/// has to choose again: the draft must not end up in another depot unnoticed.
 pub fn draft_depots(
     form: InlineForm,
     accounts: &[Account],
@@ -61,11 +65,21 @@ pub fn draft_depots(
 ) -> Vec<(String, String)> {
     let (account, suggested) = (form.field(0), suggested_account(form));
     let current = account.get_untracked();
-    let picked = Some(&current)
-        .filter(|c| **c != suggested.get_untracked())
-        .and_then(|c| Uuid::parse_str(c).ok());
-    let options = depot_options(accounts, holdings, picked);
-    if !options.iter().any(|(id, _)| *id == current) {
+    let picked = !current.is_empty() && current != suggested.get_untracked();
+    let keep = Uuid::parse_str(&current).ok().filter(|_| picked);
+    let mut options = depot_options(accounts, holdings, keep);
+    if options.iter().any(|(id, _)| *id == current) {
+        return options;
+    }
+    if picked {
+        account.set(GONE.to_owned());
+        if !options.is_empty() {
+            options.insert(0, (GONE.to_owned(), "Bitte wählen".to_owned()));
+            form.error.set(Some(
+                "Das gewählte Depot steht nicht mehr zur Auswahl. Wähle ein anderes.".into(),
+            ));
+        }
+    } else {
         let shown: Vec<String> =
             shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
         let first = options
@@ -785,6 +799,35 @@ mod tests {
             assert_eq!(offer(form, &after), 2);
             assert_eq!(form.field(0).get_untracked(), id(picked));
         }
+    }
+
+    #[test]
+    fn a_draft_asks_again_when_its_picked_account_is_gone() {
+        let owner = Owner::new();
+        owner.set();
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let form = InlineForm::new();
+        let offer = |accounts: &[Account]| {
+            let shown = Shown::of(&depots(accounts, &[]), &HashSet::new());
+            draft_depots(form, accounts, &[], Signal::derive(move || shown.clone()))
+        };
+        let both = [a.clone(), b.clone()];
+        offer(&both);
+        form.field(0).set(b.id.to_string());
+        suggested_account(form).set(String::new());
+
+        for _reload in 0..2 {
+            let options = offer(std::slice::from_ref(&a));
+            let selected = form.field(0).get_untracked();
+            assert_eq!(options.len(), 2);
+            assert_eq!(options[0].0, selected);
+            assert!(Uuid::parse_str(&selected).is_err());
+            assert!(form.error.get_untracked().is_some());
+        }
+
+        form.field(0).set(a.id.to_string());
+        assert_eq!(offer(std::slice::from_ref(&a)).len(), 1);
+        assert_eq!(form.field(0).get_untracked(), a.id.to_string());
     }
 
     #[test]

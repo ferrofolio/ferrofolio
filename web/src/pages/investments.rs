@@ -721,6 +721,15 @@ fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback
     }
 }
 
+/// Why a form cannot be saved without an account.
+fn no_account(depots: &[(String, String)]) -> &'static str {
+    if depots.is_empty() {
+        "Lege zuerst ein Depot an."
+    } else {
+        "Bitte ein Depot wählen."
+    }
+}
+
 #[component]
 fn AddHolding(
     pid: Uuid,
@@ -741,6 +750,7 @@ fn AddHolding(
     let hits = RwSignal::new(Vec::<InstrumentHit>::new());
     let searching = RwSignal::new(false);
     let no_depot = depots.is_empty();
+    let no_account = no_account(&depots);
     let search = move |_| {
         let q = Some(isin.get_untracked())
             .filter(|s| !s.trim().is_empty())
@@ -796,7 +806,7 @@ fn AddHolding(
             return;
         }
         let Ok(aid) = Uuid::parse_str(&account.get_untracked()) else {
-            error.set(Some("Lege zuerst ein Depot an.".into()));
+            error.set(Some(no_account.into()));
             return;
         };
         let Some(qty) = parse_amount(&quantity.get_untracked()) else {
@@ -1055,14 +1065,20 @@ fn AddPlan(
     }
     let pending = form.pending;
     let error = form.error;
+    let no_account = no_account(&depots);
     let picked = holding.get_untracked();
     let depot = account.get_untracked();
     let offered = |h: &Holding| h.id.to_string() == picked && h.account_id.to_string() == depot;
     if !picked.is_empty() && !holdings.iter().any(offered) {
         holding.set(String::new());
-        error.set(Some(
-            "Die gewählte Position steht nicht mehr zur Auswahl. Wähle eine andere oder benenne den Sparplan.".into(),
-        ));
+        // A name typed before the position was picked would let the plan be
+        // saved without it.
+        name.set(String::new());
+        if Uuid::parse_str(&depot).is_ok() {
+            error.set(Some(
+                "Die gewählte Position steht nicht mehr zur Auswahl. Wähle eine andere oder benenne den Sparplan.".into(),
+            ));
+        }
     }
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
@@ -1095,7 +1111,7 @@ fn AddPlan(
             return;
         }
         let Ok(account_id) = Uuid::parse_str(&account.get_untracked()) else {
-            error.set(Some("Lege zuerst ein Depot an.".into()));
+            error.set(Some(no_account.into()));
             return;
         };
         let Some(value) = parse_amount(&amount_text.get_untracked()) else {
