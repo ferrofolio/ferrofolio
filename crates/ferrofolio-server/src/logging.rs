@@ -44,5 +44,5 @@ pub fn request_span<B>(req: &Request<B>) -> Span {
         .extensions()
         .get::<MatchedPath>()
         .map_or("unknown", MatchedPath::as_str);
-    tracing::debug_span!("request", method = %req.method(), route)
+    tracing::debug_span!(target: "tower_http::trace", "request", method = %req.method(), route)
 }

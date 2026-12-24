@@ -77,6 +77,24 @@ fn assert_not_logged(secrets: &[&str]) {
     assert!(leaks.is_empty(), "{}", leaks.join("\n"));
 }
 
+#[test]
+fn request_lines_name_the_route_when_only_they_are_verbose() {
+    let log = Log::default();
+    let writer = log.clone();
+    let config = config(&[("LOG", "info,tower_http=debug"), ("LOG_FORMAT", "json")]);
+    let subscriber = logging::subscriber(&config, move || writer.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        let span = logging::request_span(&Request::get("/x").body(Body::empty()).unwrap());
+        let _entered = span.entered();
+        tracing::debug!(target: "tower_http::trace::on_response", "finished");
+    });
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.contains(r#""method":"GET""#) && log.contains(r#""route":"unknown""#),
+        "{log}"
+    );
+}
+
 async fn wait_for(text: &str) {
     for _ in 0..200 {
         if logged().contains(text) {
@@ -294,11 +312,14 @@ async fn a_rejected_passkey_is_logged_without_its_bytes() {
 /// Which bank request fails, and with whom in the message.
 type Failing = Arc<Mutex<&'static str>>;
 
+fn bank_message() -> String {
+    format!("Konto {IBAN} von {HOLDER} ist gesperrt")
+}
+
 fn bank_refusal() -> axum::response::Response {
-    let message = format!("Konto {IBAN} von {HOLDER} ist gesperrt");
     (
         StatusCode::BAD_REQUEST,
-        Json(json!({"error": "ASPSP_ERROR", "message": message})),
+        Json(json!({"error": "ASPSP_ERROR", "message": bank_message()})),
     )
         .into_response()
 }
@@ -388,7 +409,8 @@ async fn bank_errors_are_logged_without_the_banks_words() {
             enable_banking::sync_all(&s.state).await.unwrap();
             assert_logged(&["\"bank sync failed\""]);
             let list = s.ok(Method::GET, &connections, &session, None).await;
-            assert!(list.to_string().contains(IBAN), "{list}");
+            let shown = list[0]["last_error"].as_str().unwrap();
+            assert!(shown.contains(&bank_message()), "{list}");
             let id = list[0]["id"].as_str().unwrap();
             s.ok(Method::DELETE, &format!("{connections}/{id}"), &session, None)
                 .await;
