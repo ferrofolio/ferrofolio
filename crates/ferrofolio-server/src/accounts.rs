@@ -98,6 +98,8 @@ async fn load_accounts_with(
     account_id: Option<Uuid>,
     holdings: &[Holding],
 ) -> ApiResult<Vec<Account>> {
+    // One read, so an account's weights belong to its mode.
+    let mut tx = db.begin().await?;
     let rows: Vec<AccountRow> = match account_id {
         None => {
             sqlx::query_as(concat!(
@@ -105,7 +107,7 @@ async fn load_accounts_with(
                 " WHERE a.portfolio_id = ? ORDER BY a.archived, a.name, a.id"
             ))
             .bind(portfolio_id.to_string())
-            .fetch_all(db)
+            .fetch_all(&mut *tx)
             .await?
         }
         Some(aid) => {
@@ -115,11 +117,12 @@ async fn load_accounts_with(
             ))
             .bind(portfolio_id.to_string())
             .bind(aid.to_string())
-            .fetch_all(db)
+            .fetch_all(&mut *tx)
             .await?
         }
     };
-    let mut weights = load_weights(db, portfolio_id).await?;
+    let mut weights = load_weights(&mut tx, portfolio_id).await?;
+    tx.commit().await?;
     // Accounts with positions are worth what their positions are worth.
     let mut positions: HashMap<Uuid, Decimal> = HashMap::new();
     for h in holdings {

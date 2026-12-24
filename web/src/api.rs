@@ -251,6 +251,14 @@ fn translate(message: &str) -> String {
             "the target must be positive",
             "Der Zielbetrag muss über 0 liegen und darf nicht zu groß sein.",
         ),
+        (
+            "a portfolio can have at most 50 savings goals",
+            "Mehr als 50 Sparziele sind nicht möglich.",
+        ),
+        (
+            "a savings goal can use at most 20 accounts",
+            "Ein Sparziel kann höchstens 20 Konten nutzen.",
+        ),
     ];
     if let Some((_, de)) = known.iter().find(|(en, _)| message.starts_with(en)) {
         return (*de).to_owned();

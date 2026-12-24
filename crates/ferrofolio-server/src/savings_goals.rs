@@ -24,6 +24,11 @@ use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
 use crate::util::{clean_name, from_db, parse_uuid, to_db};
 
+/// The split is worked out on every read, and many goals on many accounts take
+/// long.
+const MAX_GOALS: usize = 50;
+const MAX_ACCOUNTS: usize = 20;
+
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(list_savings_goals, create_savings_goal))
@@ -67,7 +72,7 @@ pub(crate) async fn load_goals(db: &mut SqliteConnection, portfolio_id: Uuid) ->
 
 /// The weights set on each account of a portfolio.
 pub(crate) async fn load_weights(
-    db: &sqlx::SqlitePool,
+    db: &mut SqliteConnection,
     portfolio_id: Uuid,
 ) -> ApiResult<HashMap<Uuid, Vec<GoalWeight>>> {
     let rows: Vec<(String, String, u8)> = sqlx::query_as(
@@ -111,6 +116,11 @@ async fn check_accounts(
     account_ids: &[Uuid],
     target_currency: Currency,
 ) -> ApiResult<()> {
+    if account_ids.len() > MAX_ACCOUNTS {
+        return Err(AppError::invalid(format!(
+            "a savings goal can use at most {MAX_ACCOUNTS} accounts"
+        )));
+    }
     let mut seen = HashSet::new();
     for id in account_ids {
         if !seen.insert(id) {
@@ -203,6 +213,11 @@ pub async fn create_savings_goal(
     let priority = check_priority(req.priority)?;
     let target = check_target(req.target)?;
     check_accounts(&mut tx, id, &req.account_ids, target.currency).await?;
+    if load_goals(&mut tx, id).await?.len() >= MAX_GOALS {
+        return Err(AppError::invalid(format!(
+            "a portfolio can have at most {MAX_GOALS} savings goals"
+        )));
+    }
     let goal = SavingsGoal {
         id: Uuid::now_v7(),
         name,

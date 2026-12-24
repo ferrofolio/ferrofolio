@@ -317,8 +317,8 @@ impl<'a> Plan<'a> {
 
     /// Frees money on a source that a goal of `level` is short on, by moving
     /// goals from priority `movable` on to other sources they are linked to,
-    /// and returns that source. Nobody loses anything. This follows the shortest chain of moves, like
-    /// an augmenting path of a maximum flow.
+    /// and returns that source. Nobody loses anything. This follows the
+    /// shortest chain of moves, like an augmenting path of a maximum flow.
     fn make_room(&mut self, level: &[usize], movable: u8) -> Option<usize> {
         // For each source reached: which goal can leave it, and where to.
         let mut moves: Vec<Option<(usize, usize)>> = vec![None; self.sources.len()];

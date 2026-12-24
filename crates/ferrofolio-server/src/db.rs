@@ -113,7 +113,8 @@ mod tests {
                  ('holiday', 'p', 'Holiday', 'instant_access', '5000', 'EUR', '4'),
                  ('car', 'p', 'Car', 'custom', '20000', 'EUR', '5'),
                  ('trip', 'p', 'Trip', 'custom', NULL, NULL, '6'),
-                 ('mixed', 'p', 'Mixed', 'custom', NULL, NULL, '7');
+                 ('mixed', 'p', 'Mixed', 'custom', NULL, NULL, '7'),
+                 ('huge', 'p', 'Huge', 'custom', NULL, NULL, '8');
              INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES
                  ('savings', 'emergency', 0, 'fixed', '6000'),
                  ('savings', 'holiday', 1, 'remainder', NULL),
@@ -123,7 +124,9 @@ mod tests {
                  ('dollars', 'holiday', 0, 'percent', '50'),
                  ('dollars', 'trip', 1, 'percent', '50'),
                  ('dollars', 'mixed', 2, 'fixed', '100'),
-                 ('depot', 'mixed', 2, 'fixed', '300');",
+                 ('depot', 'mixed', 2, 'fixed', '300'),
+                 ('savings', 'huge', 2, 'fixed', '50000000000000000000000000000'),
+                 ('depot', 'huge', 3, 'fixed', '50000000000000000000000000000');",
         )
         .execute(&pool)
         .await
@@ -151,6 +154,8 @@ mod tests {
                 goal("trip", 2, "0.00", "USD"),
                 // One currency per goal: the portfolio's, if any account has it.
                 goal("mixed", 1, "300.00", "EUR"),
+                // The sum would not fit a `Decimal`, and nothing could read it.
+                goal("huge", 1, "100000000000000.00", "EUR"),
             ]
         );
         let links: Vec<(String, String, i64)> = sqlx::query_as(
@@ -171,6 +176,8 @@ mod tests {
                 link("emergency", "depot", 0),
                 link("emergency", "savings", 1),
                 link("holiday", "savings", 0),
+                link("huge", "depot", 0),
+                link("huge", "savings", 1),
                 link("mixed", "depot", 0),
                 link("trip", "dollars", 0),
             ]

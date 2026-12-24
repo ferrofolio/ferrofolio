@@ -677,6 +677,23 @@ async fn savings_goals_reject_what_they_cannot_use() {
     }
     let list = s.get(&goals, &t).await;
     assert_eq!(list.body, json!([created.body]));
+    for _ in 1..50 {
+        let res = s.post(&goals, Some(&t), goal(json!({}))).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    assert_eq!(s.post(&goals, Some(&t), goal(json!({}))).await.status, 422);
+
+    let mut many = vec![json!(ids[0])];
+    for i in 1..21 {
+        let account = json!({"name": format!("Konto {i}"), "kind": "savings"});
+        let res = s.post(&format!("{base}/accounts"), Some(&t), account).await;
+        many.push(res.body["id"].clone());
+    }
+    for (accounts, status) in [(&many[..], 422), (&many[..20], 200), (&many[..1], 200)] {
+        let change = json!({"account_ids": accounts});
+        let res = s.send(Method::PATCH, &uri, Some(&t), Some(change)).await;
+        assert_eq!(res.status, status, "{} accounts: {}", accounts.len(), res.body);
+    }
 
     let id = &created.body["id"];
     for (weights, account, status) in [
