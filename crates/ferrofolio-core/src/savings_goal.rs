@@ -230,7 +230,7 @@ impl<'a> Plan<'a> {
                 self.give(source, &level);
             }
         }
-        while self.move_up() || self.trade() {}
+        self.settle();
     }
 
     /// Shares a source's free money among the goals of one priority.
@@ -266,59 +266,65 @@ impl<'a> Plan<'a> {
         amount
     }
 
-    /// Moves a goal's money to a source it prefers and that has money left.
-    fn move_up(&mut self) -> bool {
-        for (goal, links) in self.goals.iter().map(|g| &g.links).enumerate() {
-            for (at, from) in links.iter().map(|l| l.source).enumerate() {
-                for to in links[..at].iter().map(|l| l.source) {
-                    if self.free[to] > 0 && self.given[goal][from] > 0 {
-                        let moved = self.apply(&[Move { goal, from, to }], self.free[to]);
-                        self.free[to] -= moved;
-                        self.free[from] += moved;
-                        return true;
-                    }
+    /// Moves goals to the sources they prefer, into free money there or by
+    /// changing places with each other. Every goal keeps its amount. A goal
+    /// that is short stays: it needs all it can get anyway, and moving it
+    /// would override the weights.
+    ///
+    /// Works like top trading cycles: each source sends its first goal to the
+    /// best source that is still open, until that leads around in a circle or
+    /// to free money that nobody holds a place on. Each round finishes a
+    /// goal's part on a source or closes a source, so the number of rounds
+    /// does not depend on the amounts.
+    fn settle(&mut self) {
+        let mut order: Vec<usize> = (0..self.goals.len()).filter(|&g| self.need[g] == 0).collect();
+        order.sort_by_key(|&g| self.goals[g].priority);
+        // What may still move. `given` fills up again with what is final.
+        let mut open = vec![vec![0; self.sources.len()]; self.goals.len()];
+        for &goal in &order {
+            std::mem::swap(&mut open[goal], &mut self.given[goal]);
+        }
+        let first = |open: &[Vec<i128>], source: usize| order.iter().copied().find(|&g| open[g][source] > 0);
+        while let Some(start) = (0..self.sources.len()).find(|&s| first(&open, s).is_some()) {
+            let mut chain: Vec<Move> = Vec::new();
+            let mut at = start;
+            while let Some(goal) = first(&open, at) {
+                let best = self.goals[goal]
+                    .links
+                    .iter()
+                    .map(|l| l.source)
+                    .find(|&s| self.free[s] > 0 || first(&open, s).is_some());
+                let to = best.unwrap_or(at);
+                chain.push(Move { goal, from: at, to });
+                at = to;
+                if let Some(begin) = chain.iter().position(|m| m.from == at) {
+                    chain.drain(..begin);
+                    break;
                 }
             }
-        }
-        false
-    }
-
-    /// Lets goals that are on each other's preferred sources change places.
-    /// Every goal keeps its amount. A goal that is short stays: it needs all
-    /// it can get anyway, and trading would override the weights.
-    fn trade(&mut self) -> bool {
-        for start in 0..self.sources.len() {
-            let mut reached: Vec<Option<Move>> = vec![None; self.sources.len()];
-            let mut queue = VecDeque::from([start]);
-            while let Some(from) = queue.pop_front() {
-                for (goal, links) in self.goals.iter().map(|g| &g.links).enumerate() {
-                    if self.need[goal] > 0 || self.given[goal][from] == 0 {
-                        continue;
-                    }
-                    for to in links.iter().map(|l| l.source).take_while(|&s| s != from) {
-                        if reached[to].is_none() {
-                            reached[to] = Some(Move { goal, from, to });
-                            queue.push_back(to);
-                        }
-                    }
-                }
+            let is_circle = chain[0].from == at;
+            if !is_circle {
+                chain.drain(..chain.len() - 1);
             }
-            if let Some(last) = reached[start] {
-                let back = std::iter::successors(Some(last), |m| {
-                    (m.from != start).then(|| reached[m.from]).flatten()
-                });
-                let circle: Vec<Move> = back.collect();
-                self.apply(&circle, i128::MAX);
-                return true;
+            let limit = if is_circle { i128::MAX } else { self.free[at] };
+            let amount = chain.iter().map(|m| open[m.goal][m.from]).fold(limit, i128::min);
+            for m in &chain {
+                open[m.goal][m.from] -= amount;
+                self.given[m.goal][m.to] += amount;
+            }
+            if !is_circle {
+                self.free[at] -= amount;
+                self.free[chain[0].from] += amount;
             }
         }
-        false
     }
 
     /// Frees money on a source that a goal of `level` is short on, by moving
     /// goals from priority `movable` on to other sources they are linked to,
     /// and returns that source. Nobody loses anything. This follows the
-    /// shortest chain of moves, like an augmenting path of a maximum flow.
+    /// shortest chain of moves, like an augmenting path of a maximum flow, so
+    /// a goal can end up on a source it likes less than another one that a
+    /// goal of a lower priority is on.
     fn make_room(&mut self, level: &[usize], movable: u8) -> Option<usize> {
         // For each source reached: which goal can leave it, and where to.
         let mut moves: Vec<Option<(usize, usize)>> = vec![None; self.sources.len()];
@@ -524,6 +530,22 @@ mod tests {
             parts,
             [vec![dec!(200), dec!(0), dec!(400)], vec![dec!(200), dec!(700)]]
         );
+    }
+
+    /// Each goal prefers the account that the previous one is on, and only one
+    /// cent is free: moving cent by cent would never end.
+    #[test]
+    fn large_amounts_do_not_take_longer() {
+        let most = Decimal::from(MAX_AMOUNT) - Decimal::ONE;
+        let parts = distribute(
+            &[source(most), source(most), source(most + dec!(0.01))],
+            &[
+                goal(1, most, &[0, 1]),
+                goal(1, most, &[1, 2]),
+                goal(1, most, &[2, 0]),
+            ],
+        );
+        assert_eq!(parts, [[most, dec!(0)], [most, dec!(0)], [most, dec!(0)]]);
     }
 
     #[test]
