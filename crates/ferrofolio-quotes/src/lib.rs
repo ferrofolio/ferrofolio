@@ -100,7 +100,7 @@ pub enum Error {
     #[error("unexpected response: {0}")]
     Parse(String),
     #[error("implausible quote: {0}")]
-    Implausible(String),
+    Implausible(&'static str),
 }
 
 impl Error {
@@ -118,11 +118,30 @@ impl From<reqwest::Error> for Error {
         } else if e.status() == Some(reqwest::StatusCode::NOT_FOUND) {
             Self::NotFound
         } else if e.is_decode() {
-            Self::Parse(e.to_string())
+            Self::Parse(reason(e))
         } else {
-            Self::Http(e.to_string())
+            Self::Http(reason(e))
         }
     }
+}
+
+impl From<serde_json::Error> for Error {
+    /// serde quotes the offending value, which may be the instrument.
+    fn from(e: serde_json::Error) -> Self {
+        Self::Parse(format!("line {}, column {}", e.line(), e.column()))
+    }
+}
+
+/// The error and its causes, without the address: it names the instrument.
+fn reason(e: reqwest::Error) -> String {
+    let e = e.without_url();
+    let mut text = e.to_string();
+    let mut source = std::error::Error::source(&e);
+    while let Some(cause) = source {
+        text.push_str(&format!(": {cause}"));
+        source = cause.source();
+    }
+    text
 }
 
 #[async_trait]
@@ -147,18 +166,18 @@ pub trait Provider: Send + Sync {
 pub fn validate(q: &Quote) -> Result<(), Error> {
     let max = Decimal::from(1_000_000_000u64);
     if q.close <= Decimal::ZERO {
-        return Err(Error::Implausible(format!("close {} is not positive", q.close)));
+        return Err(Error::Implausible("close is not positive"));
     }
     if q.close > max {
-        return Err(Error::Implausible(format!("close {} is too large", q.close)));
+        return Err(Error::Implausible("close is too large"));
     }
     if let (Some(h), Some(l)) = (q.high, q.low)
         && h < l
     {
-        return Err(Error::Implausible(format!("high {h} below low {l}")));
+        return Err(Error::Implausible("high is below low"));
     }
     if q.currency.len() != 3 || !q.currency.chars().all(|c| c.is_ascii_uppercase()) {
-        return Err(Error::Implausible(format!("currency {:?}", q.currency)));
+        return Err(Error::Implausible("no currency code"));
     }
     Ok(())
 }
@@ -252,10 +271,34 @@ mod tests {
         assert!(validate(&quote(dec!(0))).is_err());
         let mut q = quote(dec!(9.5));
         q.high = Some(dec!(8));
-        assert!(validate(&q).is_err());
+        assert_eq!(
+            validate(&q).unwrap_err().to_string(),
+            "implausible quote: high is below low"
+        );
         q = quote(dec!(9.5));
         q.currency = "eur".into();
         assert!(validate(&q).is_err());
+    }
+
+    #[tokio::test]
+    async fn errors_name_the_reason_but_not_the_instrument() {
+        let refused = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get("http://127.0.0.1:1/chart/AAPL?isin=US0378331005")
+            .send()
+            .await
+            .unwrap_err();
+        let text = Error::from(refused).to_string();
+        assert!(text.contains("refused"), "{text}");
+        assert!(!text.contains("AAPL") && !text.contains("US0378331005"), "{text}");
+
+        let quoting = serde_json::from_str::<Vec<f64>>(r#"["US0378331005"]"#).unwrap_err();
+        assert_eq!(
+            Error::from(quoting).to_string(),
+            "unexpected response: line 1, column 15"
+        );
     }
 
     #[test]

@@ -46,7 +46,7 @@ use uuid::Uuid;
 use self::client::{Banking, Client, EbError, EbTransaction, Psu};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, new_token};
-use crate::error::{ApiResult, AppError, JsonBody};
+use crate::error::{ApiResult, AppError, JsonBody, Quoted};
 use crate::portfolios::{authorize, base_currency};
 use crate::util::{from_db, now, parse_uuid, to_db};
 
@@ -60,6 +60,8 @@ const RECENT_DAYS: u64 = 90;
 const WHOLE_HISTORY_SECS: i64 = 3600;
 /// Oldest day a balance is worked out for, against nonsense dates.
 const MAX_HISTORY_DAYS: usize = 20 * 366;
+/// Within this time after a balance, a read stores the bookings.
+const BOOKINGS_FOLLOW_SECS: i64 = 120;
 /// Overlap of later syncs, for bookings that arrive late.
 const OVERLAP_DAYS: u64 = 7;
 /// Longest consent asked for; most banks grant 180 days.
@@ -119,10 +121,19 @@ async fn connection_client(state: &AppState, connection_id: &str) -> ApiResult<C
     })
 }
 
+impl From<&EbError> for Quoted {
+    fn from(e: &EbError) -> Self {
+        Self {
+            message: e.to_string(),
+            log: e.for_log(),
+        }
+    }
+}
+
 fn upstream(e: EbError) -> AppError {
     match e {
-        EbError::Api { status, .. } if (400..500).contains(&status) => AppError::invalid(e.to_string()),
-        other => AppError::Upstream(other.to_string()),
+        EbError::Api { status, .. } if (400..500).contains(&status) => AppError::Refused((&e).into()),
+        other => AppError::Upstream((&other).into()),
     }
 }
 
@@ -688,13 +699,13 @@ pub async fn callback(
             let psu = psu(&headers);
             tokio::spawn(async move {
                 if let Err(e) = sync_connection(&state, &connection_id, Some(&psu)).await {
-                    tracing::warn!(connection = %connection_id, error = %e, "first bank sync failed");
+                    tracing::warn!(connection = %connection_id, error = %e.for_log(), "first bank sync failed");
                 }
             });
             Ok(redirect(&back))
         }
         Err(e) => {
-            tracing::warn!(error = %e, "connecting a bank failed");
+            tracing::warn!(error = %e.for_log(), "connecting a bank failed");
             sqlx::query("DELETE FROM bank_connections WHERE id = ?")
                 .bind(&connection_id)
                 .execute(&state.db)
@@ -722,14 +733,14 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
         Ok(superseded) => {
             for (id, session_id) in superseded {
                 if let Err(e) = eb.delete_session(&session_id).await {
-                    tracing::warn!(connection = %id, error = %e, "ending a renewed bank session failed");
+                    tracing::warn!(connection = %id, error = %e.for_log(), "ending a renewed bank session failed");
                 }
             }
             Ok(())
         }
         Err(e) => {
             if let Err(end) = eb.delete_session(&session.session_id).await {
-                tracing::warn!(error = %end, "ending an unlinked bank session failed");
+                tracing::warn!(error = %end.for_log(), "ending an unlinked bank session failed");
             }
             Err(e)
         }
@@ -1017,12 +1028,13 @@ async fn end_consent(state: &AppState, consent: &Consent) -> ApiResult<bool> {
     match eb.delete_session(&consent.session_id).await {
         Ok(()) | Err(EbError::Expired) => Ok(true),
         Err(e @ EbError::Api { status, .. }) if (400..500).contains(&status) && status != 429 => {
-            tracing::info!(error = %e, "Enable Banking refused to end the bank session");
+            tracing::info!(error = %e.for_log(), "Enable Banking refused to end the bank session");
             Ok(false)
         }
-        Err(e) => Err(AppError::Upstream(format!(
-            "the bank consent could not be ended, try again later: {e}"
-        ))),
+        Err(e) => Err(AppError::Upstream(Quoted {
+            message: format!("the bank consent could not be ended, try again later: {e}"),
+            log: e.for_log(),
+        })),
     }
 }
 
@@ -1354,7 +1366,7 @@ pub async fn sync_connection(
             }
             Err(match e {
                 EbError::Expired => AppError::Conflict(message),
-                other => AppError::Upstream(other.to_string()),
+                other => AppError::Upstream((&other).into()),
             })
         }
         Err(SyncError::App(e)) => Err(e),
@@ -1484,7 +1496,7 @@ async fn read(
                 Ok(all) => Some(all),
                 Err(e @ (EbError::RateLimited | EbError::Expired)) => return Err(e.into()),
                 Err(e) => {
-                    tracing::warn!(error = %e, "reading a bank's whole history failed, reading recent bookings");
+                    tracing::warn!(error = %e.for_log(), "reading a bank's whole history failed, reading recent bookings");
                     None
                 }
             }
@@ -1578,6 +1590,91 @@ async fn read(
     Ok(report)
 }
 
+/// When a row was stored, in seconds, by the time in its id.
+fn stored_at(id: &str) -> ApiResult<Option<i64>> {
+    let timestamp = parse_uuid(id)?.get_timestamp();
+    Ok(timestamp.and_then(|t| i64::try_from(t.to_unix().0).ok()))
+}
+
+/// Works out earlier balances of accounts connected by a version that did
+/// not, from what is stored. The next read of the bank can be half a day
+/// away: after a rate limit a connection pauses.
+pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
+    type Row = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        String,
+        String,
+        String,
+        bool,
+    );
+    let mut tx = db.begin().await?;
+    let balances: Vec<Row> = sqlx::query_as(
+        "SELECT ba.account_id, ba.not_before, ba.synced_until, bc.last_sync_at, b.id, b.as_of, b.amount,
+                b.as_of = (SELECT MAX(as_of) FROM balances WHERE account_id = ba.account_id)
+         FROM bank_accounts ba
+         JOIN bank_connections bc ON bc.id = ba.connection_id
+         JOIN balances b ON b.account_id = ba.account_id AND b.source = 'enable_banking'
+         WHERE ba.history_done = 0
+           AND NOT EXISTS (SELECT 1 FROM balances
+                           WHERE account_id = ba.account_id AND source = 'calculated')
+         ORDER BY b.as_of DESC",
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let today = Utc::now().date_naive();
+    let recent = today - Days::new(RECENT_DAYS);
+    let mut done = HashSet::new();
+    for (account_id, not_before, synced_until, last_sync_at, balance_id, day, amount, newest) in balances {
+        if done.contains(&account_id) {
+            continue;
+        }
+        let (last_booking, last_until_then): (Option<String>, Option<String>) = sqlx::query_as(
+            "SELECT MAX(id), MAX(CASE WHEN day <= ? THEN id END) FROM bookings
+             WHERE account_id = ? AND source = 'enable_banking'",
+        )
+        .bind(&day)
+        .bind(&account_id)
+        .fetch_one(&mut *tx)
+        .await?;
+        let Some(read_at) = stored_at(&balance_id)? else {
+            continue;
+        };
+        // Until a read after it stored the bookings, some that the balance
+        // contains can be missing.
+        let bookings_read =
+            last_sync_at.is_some_and(|at| read_at <= at) || last_booking.is_some_and(|id| id > balance_id);
+        // Bookings stored much later were not part of the balance yet.
+        let outdated = match last_until_then {
+            Some(id) => stored_at(&id)?.is_none_or(|at| at > read_at + BOOKINGS_FOLLOW_SECS),
+            None => false,
+        };
+        if !bookings_read || outdated {
+            continue;
+        }
+        done.insert(account_id.clone());
+        let day = NaiveDate::parse_from_str(&day, "%Y-%m-%d").map_err(anyhow::Error::from)?;
+        let amount = Decimal::from_str(&amount).map_err(anyhow::Error::from)?;
+        let recent = parse_day(not_before.as_deref()).map_or(recent, |n| recent.max(n.min(today)));
+        let stored = stored_changes(&mut tx, &account_id).await?;
+        let earlier = earlier_balances(day, amount, &stored, recent);
+        record_history(&mut tx, &account_id, &earlier).await?;
+        // Otherwise the next read has to fill more days than it usually does.
+        let up_to_date =
+            newest && parse_day(synced_until.as_deref()).is_none_or(|s| s - Days::new(OVERLAP_DAYS) <= day);
+        if up_to_date {
+            sqlx::query("UPDATE bank_accounts SET history_done = 1 WHERE account_id = ?")
+                .bind(&account_id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Syncs every active connection that is not paused. Returns how many
 /// succeeded.
 pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {
@@ -1593,7 +1690,7 @@ pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {
     for (id,) in ids {
         match sync_connection(state, &id, None).await {
             Ok(_) => ok += 1,
-            Err(e) => tracing::warn!(connection = %id, error = %e, "bank sync failed"),
+            Err(e) => tracing::warn!(connection = %id, error = %e.for_log(), "bank sync failed"),
         }
     }
     Ok(ok)

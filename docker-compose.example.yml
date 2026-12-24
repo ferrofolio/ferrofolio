@@ -82,6 +82,9 @@ services:
       FERROFOLIO_ENCRYPTION_IDLE_LOCK: 30m
       FERROFOLIO_MASTER_KEY_FILE: /run/secrets/master_key
 
+      # error | warn | info | debug | trace. At every level the log leaves out
+      # names, account data, positions and login secrets; libraries therefore
+      # write nothing below info.
       FERROFOLIO_LOG: info
       FERROFOLIO_LOG_FORMAT: text   # text | json
 

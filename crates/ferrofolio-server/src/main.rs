@@ -1,8 +1,8 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use tracing_subscriber::EnvFilter;
+use tracing_subscriber::util::SubscriberInitExt;
 
-use ferrofolio_server::{Config, app, db};
+use ferrofolio_server::{Config, app, db, logging};
 
 /// ferrofolio backend. Configured through FERROFOLIO_* environment variables.
 #[derive(Parser)]
@@ -50,7 +50,7 @@ enum Command {
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let config = Config::from_env().context("invalid configuration")?;
-    init_tracing(&config);
+    logging::subscriber(&config, std::io::stdout).init();
 
     match cli.command.unwrap_or(Command::Serve) {
         Command::Serve => serve(config).await,
@@ -120,6 +120,9 @@ async fn serve(config: Config) -> anyhow::Result<()> {
             .context("cannot seed the demo data")?;
         ferrofolio_server::demo::spawn_resets(state.clone());
     }
+    if let Err(e) = ferrofolio_server::enable_banking::backfill_history(&state.db).await {
+        tracing::error!(error = %e, "working out earlier bank balances failed");
+    }
     ferrofolio_server::market::spawn_scheduler(state.clone());
     ferrofolio_server::update::spawn_checker(state.clone());
     ferrofolio_server::bookings::spawn_scheduler(state.clone());
@@ -128,16 +131,6 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         .with_graceful_shutdown(shutdown_signal())
         .await?;
     Ok(())
-}
-
-fn init_tracing(config: &Config) {
-    let filter = EnvFilter::try_new(&config.log).unwrap_or_else(|_| EnvFilter::new("info"));
-    let builder = tracing_subscriber::fmt().with_env_filter(filter);
-    if config.log_json {
-        builder.json().init();
-    } else {
-        builder.init();
-    }
 }
 
 async fn shutdown_signal() {
