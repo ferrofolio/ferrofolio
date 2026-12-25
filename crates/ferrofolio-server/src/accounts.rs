@@ -214,6 +214,28 @@ pub(crate) async fn ensure_account(
     currency(&row.ok_or(AppError::NotFound("account"))?.0)
 }
 
+/// A savings goal cannot use a credit card.
+async fn ensure_kind(
+    db: impl SqliteExecutor<'_>,
+    account_id: Uuid,
+    kind: Option<AccountKind>,
+) -> ApiResult<()> {
+    if kind.is_none_or(|k| k.can_save()) {
+        return Ok(());
+    }
+    let used: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM savings_goal_accounts WHERE account_id = ?)")
+            .bind(account_id.to_string())
+            .fetch_one(db)
+            .await?;
+    if used {
+        return Err(AppError::Conflict(
+            "a savings goal uses this account; remove it from the goal first".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn clean_iban(iban: Option<&str>) -> ApiResult<Option<String>> {
     let Some(iban) = iban else { return Ok(None) };
     let compact: String = iban
@@ -374,6 +396,8 @@ pub async fn update_account(
         let mut db = state.db.acquire().await?;
         authorize(&mut *db, id, &user, Action::EditData).await?;
         ensure_account(&mut *db, id, account_id).await?;
+        // Again below: a goal may start to use the account in between.
+        ensure_kind(&mut *db, account_id, req.kind).await?;
         drop(db);
         let today = chrono::Utc::now().date_naive();
         // Fails rather than replacing the terms a period still needs.
@@ -397,18 +421,7 @@ pub async fn update_account(
         .interest
         .map(|i| i.map(check_interest).transpose())
         .transpose()?;
-    if req.kind.is_some_and(|k| !k.can_save()) {
-        let used: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM savings_goal_accounts WHERE account_id = ?)")
-                .bind(account_id.to_string())
-                .fetch_one(&mut *tx)
-                .await?;
-        if used {
-            return Err(AppError::Conflict(
-                "a savings goal uses this account; remove it from the goal first".into(),
-            ));
-        }
-    }
+    ensure_kind(&mut *tx, account_id, req.kind).await?;
     // COALESCE keeps fields that were not sent; an empty string clears
     // institution and IBAN.
     sqlx::query(

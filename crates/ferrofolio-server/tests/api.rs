@@ -738,6 +738,39 @@ async fn a_savings_goal_can_change_its_currency() {
 }
 
 #[tokio::test]
+async fn a_refused_account_change_books_no_interest() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(&s, &t, &[("Tagesgeld", "savings", "1000")]).await;
+    let goal = json!({"name": "Trip", "priority": 1, "target": eur("100"), "account_ids": ids});
+    s.post(&format!("{base}/savings-goals"), Some(&t), goal).await;
+    let account = format!("{base}/accounts/{}", ids[0]);
+    let patch = async |change: Value| {
+        s.send(Method::PATCH, &account, Some(&t), Some(change))
+            .await
+            .status
+    };
+    let bookings = async || {
+        let list = s.get(&format!("{account}/bookings"), &t).await.body;
+        list.as_array().unwrap().len()
+    };
+    let interest = json!({"rate": "3", "interval": "monthly", "auto_book": true});
+    assert_eq!(patch(json!({"interest": interest})).await, 200);
+    for due in [
+        "UPDATE accounts SET interest_booked_until = '2025-01-31'",
+        "UPDATE balances SET as_of = '2025-01-01'",
+    ] {
+        sqlx::query(due).execute(&s.db).await.unwrap();
+    }
+
+    let change = json!({"interest": interest, "kind": "credit_card"});
+    assert_eq!(patch(change).await, 409);
+    assert_eq!(bookings().await, 0);
+    assert_eq!(patch(json!({"interest": interest})).await, 200);
+    assert!(bookings().await > 0);
+}
+
+#[tokio::test]
 async fn savings_goals_reject_what_they_cannot_use() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;

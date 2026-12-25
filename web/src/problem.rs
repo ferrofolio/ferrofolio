@@ -961,12 +961,9 @@ mod tests {
             body: r#"{"code":"unauthorized","message":"sign in required"}"#.into(),
             ..Answer::default()
         });
-        assert!(own.is_unauthorized());
-        assert!(
-            !system()
-                .failure(&html(401, "<title>401</title>"))
-                .is_unauthorized()
-        );
+        assert!(own.is_unauthorized() && own.is_out_of_reach());
+        let proxy = system().failure(&html(401, "<title>401</title>"));
+        assert!(!proxy.is_unauthorized() && !proxy.is_out_of_reach());
     }
 
     #[test]

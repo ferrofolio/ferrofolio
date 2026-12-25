@@ -19,6 +19,7 @@ use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 use wasm_bindgen::JsCast;
 
+use super::banking::sleep;
 use super::detail::segmented_with;
 use crate::api;
 use crate::format::{parse_amount, short_amount, short_money, short_totals};
@@ -30,6 +31,9 @@ use crate::ui::{
 
 const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
 const GOALS_CHANGED: &str = "Die Sparziele dieses Kontos haben sich inzwischen geändert. Bitte stelle die Gewichtung noch einmal ein.";
+
+/// Between two tries to read the goals after a change failed.
+const RETRY_MS: i32 = 5000;
 
 /// The goals on an account, with all that their shares depend on.
 type Sharing = Vec<(Uuid, u8, Money)>;
@@ -129,10 +133,10 @@ impl State {
 #[derive(Default)]
 struct Sync {
     stored: State,
-    /// `stored` may be wrong: a change failed, and so did reading it again.
+    /// A change failed, and `stored` was not read again since.
     stale: bool,
     waiting: VecDeque<Write>,
-    /// The first waiting change is on its way.
+    /// The first waiting change may be on its way.
     sending: bool,
     /// A weighting still being dragged.
     preview: Option<(Uuid, GoalWeighting)>,
@@ -288,74 +292,108 @@ impl Savings {
             .with(|l| l.iter().find(|s| s.goal.id == id).cloned())
     }
 
-    /// Sends changes one after the other, so quick changes to the same goal
-    /// arrive in order.
     fn save(self, write: Write) {
-        self.error.set(None);
         let sync = self.sync.get_value();
+        if !sync.borrow().stale {
+            self.error.set(None);
+        }
         sync.borrow_mut().push(write);
         self.show(&sync.borrow());
+        self.send_waiting();
+    }
+
+    /// Sends changes one after the other, so quick changes to the same goal
+    /// arrive in order.
+    fn send_waiting(self) {
+        let Some(sync) = self.sync.try_get_value() else {
+            return;
+        };
         if std::mem::replace(&mut sync.borrow_mut().sending, true) {
             return;
         }
         spawn_local(async move {
-            loop {
+            while self.recover(&sync).await {
                 let next = sync.borrow().waiting.front().cloned();
                 let Some(write) = next else { break };
-                if let Err(problem) = self.check(&sync, &write).await {
+                if !sync.borrow().stored.fits(&write) {
                     sync.borrow_mut().settle(false);
                     self.show(&sync.borrow());
-                    if self.error.try_get_untracked().flatten().is_none() {
-                        let _ = self.error.try_set(Some((self.pid, problem)));
-                    }
+                    self.explain(GOALS_CHANGED.into());
                     continue;
                 }
                 let result = write.send(self.pid).await;
                 sync.borrow_mut().settle(result.is_ok());
                 self.count_answer();
                 if let Err(e) = result {
+                    sync.borrow_mut().stale = true;
                     self.show(&sync.borrow());
                     let _ = self.error.try_set(Some((self.pid, e.into())));
-                    let _ = self.refresh().await;
                 }
             }
             sync.borrow_mut().sending = false;
         });
     }
 
-    /// Whether a change can be sent.
-    async fn check(self, sync: &RefCell<Sync>, write: &Write) -> Result<(), Problem> {
-        self.catch_up().await?;
-        if sync.borrow().stored.fits(write) {
-            Ok(())
-        } else {
-            Err(GOALS_CHANGED.into())
+    /// Shows a problem unless there is one already, which is then its cause.
+    fn explain(self, problem: Problem) {
+        if self.error.try_get_untracked().flatten().is_none() {
+            let _ = self.error.try_set(Some((self.pid, problem)));
         }
     }
 
-    /// Nothing is sent before the page knows again what the server has.
-    async fn catch_up(self) -> Result<(), api::Error> {
-        let stale = self.sync.try_get_value().is_some_and(|s| s.borrow().stale);
-        if stale { self.refresh().await } else { Ok(()) }
+    /// After a change failed, waits until the goals could be read again:
+    /// someone else may have changed them, or only the answer got lost. False
+    /// if nothing can be saved any more.
+    async fn recover(self, sync: &RefCell<Sync>) -> bool {
+        let mut told = None;
+        while sync.borrow().stale {
+            let Err(e) = self.refresh().await else { break };
+            if e.is_out_of_reach() || self.sync.try_get_value().is_none() {
+                sync.borrow_mut().waiting.clear();
+                self.show(&sync.borrow());
+                self.explain(e.into());
+                return false;
+            }
+            let waiting = !sync.borrow().waiting.is_empty();
+            if waiting && self.error.try_get_untracked().flatten().is_none() {
+                told = Some((self.pid, Problem::from(e)));
+                let _ = self.error.try_set(told.clone());
+            }
+            sleep(RETRY_MS).await;
+        }
+        if told.is_some() && self.error.try_get_untracked() == Some(told) {
+            let _ = self.error.try_set(None);
+        }
+        true
     }
 
-    /// Reads again what the server has after a change failed: someone else may
-    /// have changed the same goal, or only the answer got lost.
+    /// Reads what the server has, once.
     async fn refresh(self) -> Result<(), api::Error> {
         let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
-        let read = self.latest(async || api::get(&uri).await).await;
-        if let (Err(_), Some(sync)) = (&read, self.sync.try_get_value()) {
-            sync.borrow_mut().stale = true;
-        }
-        self.replace(read?);
+        self.replace(self.latest(async || api::get(&uri).await).await?);
         Ok(())
     }
 
-    fn add_goal(self, goal: SavingsGoal) {
-        if let Some(sync) = self.sync.try_get_value() {
-            sync.borrow_mut().add(goal);
-            self.count_answer();
-            self.show(&sync.borrow());
+    /// Not one of the waiting changes: the form stays open until it is saved.
+    async fn create(self, new: &CreateSavingsGoal) -> Result<(), api::Error> {
+        let sync = self.sync.get_value();
+        let stale = sync.borrow().stale;
+        if stale {
+            self.refresh().await?;
+        }
+        let uri = format!("/api/v1/portfolios/{}/savings-goals", self.pid);
+        let created = api::post::<_, SavingsGoal>(&uri, new).await;
+        self.count_answer();
+        match created {
+            Ok(goal) => {
+                sync.borrow_mut().add(goal);
+                self.show(&sync.borrow());
+                Ok(())
+            }
+            Err(e) => {
+                sync.borrow_mut().stale = true;
+                Err(e)
+            }
         }
     }
 
@@ -811,20 +849,14 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
         pending.set(true);
         savings.error.set(None);
         spawn_local(async move {
-            let uri = format!("/api/v1/portfolios/{}/savings-goals", savings.pid);
             let new = CreateSavingsGoal {
                 name: goal.name,
                 priority: goal.priority,
                 target: goal.target,
                 account_ids: goal.account_ids,
             };
-            let result = match savings.catch_up().await {
-                Ok(()) => api::post::<_, SavingsGoal>(&uri, &new).await,
-                Err(e) => Err(e),
-            };
-            match result {
-                Ok(created) => {
-                    savings.add_goal(created);
+            match savings.create(&new).await {
+                Ok(()) => {
                     let _ = close.try_run(());
                 }
                 Err(e) => {
@@ -832,8 +864,8 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                     if let Some(unseen) = form.error.try_set(Some(e.into())) {
                         let _ = savings.error.try_set(unseen.map(|e| (savings.pid, e)));
                     }
-                    savings.count_answer();
                     let _ = savings.refresh().await;
+                    savings.send_waiting();
                     if pending.try_set(false).is_none() {
                         refocus([CREATE_BUTTON.to_owned()]);
                     }

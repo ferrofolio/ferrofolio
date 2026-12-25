@@ -84,6 +84,11 @@ impl Error {
     pub fn is_unauthorized(&self) -> bool {
         self.status == 401 && self.code != FOREIGN
     }
+
+    /// The backend says that this login cannot see what was asked for.
+    pub fn is_out_of_reach(&self) -> bool {
+        matches!(self.status, 401 | 403 | 404) && self.code != FOREIGN
+    }
 }
 
 fn sent(method: &str, url: &str) -> Sent {
