@@ -1519,6 +1519,47 @@ async fn a_newer_manual_price_ends_the_quote_history() {
     assert_eq!(last["value"], "1500", "{last}");
 }
 
+/// The web UI saves changes in the background, so another one can come at any
+/// time.
+#[tokio::test]
+async fn a_change_waits_for_another_one_to_finish() {
+    let s = TestServer::new(&[]).await;
+    let alice = s.user("alice", None).await;
+    let bob = s.user("bob", Some(&s.invite(&alice).await)).await;
+    let (base, ids) = portfolio_with(&s, &alice, &[("Tagesgeld", "savings", "100")]).await;
+    let account = format!("{base}/accounts/{}", ids[0]);
+    let meanwhile = async |method: Method, uri: String, body: Value| {
+        let other = s.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+        let finish = async {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            other.commit().await.unwrap();
+        };
+        let (res, ()) = tokio::join!(s.send(method.clone(), &uri, Some(&alice), Some(body)), finish);
+        assert!(res.status < 300, "{method} {uri}: {}", res.body);
+        res.body
+    };
+
+    for (list, new) in [
+        ("balances", json!({"amount": "200", "as_of": "2026-01-01"})),
+        ("bookings", json!({"kind": "deposit", "amount": "5"})),
+    ] {
+        let list = format!("{account}/{list}");
+        let new = meanwhile(Method::POST, list.clone(), new).await;
+        let uri = format!("{list}/{}", new["id"].as_str().unwrap());
+        meanwhile(Method::DELETE, uri, Value::Null).await;
+    }
+    let interest = json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}});
+    meanwhile(Method::PATCH, account, interest).await;
+
+    let bob = s.get("/api/v1/auth/me", &bob).await.body["id"].clone();
+    let share = json!({"username": "bob", "role": "editor"});
+    meanwhile(Method::PUT, format!("{base}/members"), share).await;
+    meanwhile(Method::POST, format!("{base}/transfer"), json!({"user_id": bob})).await;
+    let alice = s.get("/api/v1/auth/me", &alice).await.body["id"].clone();
+    let leave = format!("{base}/members/{}", alice.as_str().unwrap());
+    meanwhile(Method::DELETE, leave, Value::Null).await;
+}
+
 #[tokio::test]
 async fn interest_on_a_savings_account() {
     use chrono::{Datelike, Days, NaiveDate, Utc};

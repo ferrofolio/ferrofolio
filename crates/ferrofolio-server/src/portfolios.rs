@@ -16,7 +16,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::util::{clean_name, from_db, parse_uuid, to_db};
 
@@ -299,7 +299,7 @@ pub async fn share(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<ShareRequest>,
 ) -> ApiResult<Json<Vec<Member>>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::ManageMembers).await?;
     let target: Option<(String,)> =
         sqlx::query_as("SELECT id FROM users WHERE username = ? AND status = 'active'")
@@ -346,7 +346,7 @@ pub async fn remove_member(
     user: CurrentUser,
     Path((id, member)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     let action = if member == user.id {
         Action::Read
     } else {
@@ -392,7 +392,7 @@ pub async fn transfer_ownership(
     Path(id): Path<Uuid>,
     JsonBody(req): JsonBody<TransferOwnership>,
 ) -> ApiResult<Json<Vec<Member>>> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     // Authorize first: non-members get 404, not a hint that the portfolio exists.
     authorize(&mut *tx, id, &user, Action::TransferOwnership).await?;
     if req.user_id == user.id {

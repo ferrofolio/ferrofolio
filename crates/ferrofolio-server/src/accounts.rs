@@ -547,7 +547,7 @@ pub async fn record_balance(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<RecordBalance>,
 ) -> ApiResult<(StatusCode, Json<Balance>)> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let currency = ensure_account(&mut *tx, id, account_id).await?;
     let as_of = req.as_of.unwrap_or_else(|| chrono::Utc::now().date_naive());
@@ -595,7 +595,7 @@ pub async fn delete_balance(
     user: CurrentUser,
     Path((id, account_id, balance_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
     let as_of: Option<String> =

@@ -21,7 +21,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
 use crate::util::{clean_optional, from_db, parse_uuid, to_db};
@@ -217,7 +217,7 @@ pub async fn create_booking(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<CreateBooking>,
 ) -> ApiResult<(StatusCode, Json<Booking>)> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let (currency, _) = account_terms(&mut tx, id, account_id).await?;
     if req.amount <= Decimal::ZERO {
@@ -306,7 +306,7 @@ pub async fn delete_booking(
     user: CurrentUser,
     Path((id, account_id, booking_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     account_terms(&mut tx, id, account_id).await?;
     type Row = (String, String, String, Option<String>, bool);
@@ -503,7 +503,7 @@ pub async fn book_due(db: &SqlitePool, today: NaiveDate) -> anyhow::Result<usize
     let mut booked = 0;
     for (id,) in accounts {
         let result = async {
-            let mut tx = db.begin().await?;
+            let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
             let n = book_account(&mut tx, &id, today).await?;
             tx.commit().await?;
             ApiResult::Ok(n)
