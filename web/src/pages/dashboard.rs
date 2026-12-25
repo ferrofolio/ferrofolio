@@ -3,8 +3,7 @@
 //! and Konten pages, which the cards here link to.
 
 use ferrofolio_types::portfolio::{
-    Account, Balance, CreateAccount, History, Holding, Portfolio, RecordBalance, SavingsGoal, SavingsPlan,
-    Summary,
+    Account, Balance, CreateAccount, History, Holding, Portfolio, RecordBalance, SavingsPlan, Summary,
 };
 use ferrofolio_types::{AccountKind, Money};
 use leptos::prelude::*;
@@ -16,7 +15,7 @@ use super::chart::{Point, Range};
 use super::depot::error_view;
 use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
-use super::savings_goals::{AccountSplit, GoalsGlance, Savings, load_savings};
+use super::savings_goals::{AccountSplit, GoalsGlance, Savings};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
 use crate::format::{money, parse_amount, totals};
@@ -29,8 +28,6 @@ use crate::ui::{
 #[derive(Clone)]
 pub struct Data {
     pub summary: Summary,
-    pub accounts: Vec<Account>,
-    pub goals: Vec<SavingsGoal>,
     pub holdings: Vec<Holding>,
     pub plans: Vec<SavingsPlan>,
 }
@@ -72,13 +69,10 @@ pub fn from_key<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
 pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
     let summary = api::get(&format!("{base}/summary")).await?;
-    let (accounts, goals) = load_savings(pid).await?;
     let holdings = api::get(&format!("{base}/holdings")).await?;
     let plans = api::get(&format!("{base}/savings-plans")).await?;
     Ok(Data {
         summary,
-        accounts,
-        goals,
         holdings,
         plans,
     })
@@ -91,7 +85,7 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     let data = LocalResource::new(move || savings.latest(async move || load(pid).await));
     Effect::new(move |_| {
         if let Some(Ok(d)) = data.get() {
-            savings.replace(d.accounts, d.goals);
+            savings.replace(d.summary);
         }
     });
     let history = LocalResource::new(move || async move {

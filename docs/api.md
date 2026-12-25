@@ -31,18 +31,18 @@ look at the login (such as `system`) and demo servers get the `error_id` alone.
 
 A savings goal has a `target`, a `priority` from 1 to 5 and the accounts it
 draws on (`account_ids`, in the target's currency, no credit cards). An account
-whose kind is changed to credit card is left out of its goals until that is
-undone, unless the goal has another currency by then. Nothing is booked: the
-`summary` works out from the current account values what each goal has
-(`saved`), what it lacks (`missing`) and which account holds it. Goals of
-priority 1 are filled up to their target first, across all accounts, then those
-of priority 2, and so on. A goal uses its first account first. When the money on
-an account is not enough for all goals of the same priority, they share it by
-target, or by the weights set with `goal-weighting` (`mode: custom`); a goal
-that has reached its target leaves its share to the others. When money would be
-left on one account while a goal that cannot use it is short, goals that can use
-it move there. Cash that no goal uses is `unallocated_cash`; an overdrawn
-account counts as zero. A portfolio can have 50 goals, and a goal 20 accounts.
+that a goal uses cannot become a credit card. Nothing is booked: the `summary`
+works out from the current account values what each goal has (`saved`), what it
+lacks (`missing`) and which account holds it, and returns the accounts as well,
+so that both belong together. Goals of priority 1 are filled up to their target
+first, across all accounts, then those of priority 2, and so on. A goal uses its
+first account first. When the money on an account is not enough for all goals of
+the same priority, they share it by target, or by the weights set with
+`goal-weighting` (`mode: custom`); a goal that has reached its target leaves its
+share to the others. When money would be left on one account while a goal that
+cannot use it is short, goals that can use it move there. Cash that no goal uses
+is `unallocated_cash`; an overdrawn account counts as zero. A portfolio can have
+50 goals, and a goal 20 accounts.
 
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,

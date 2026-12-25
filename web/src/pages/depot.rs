@@ -53,11 +53,11 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => match nav.0.get() {
                 Page::Plans => view! {
-                    <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.accounts can_edit reload />
+                    <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.summary.accounts can_edit reload />
                 }.into_any(),
                 _ => view! {
                     <PerformanceCard pid />
-                    <Holdings pid holdings=d.holdings accounts=d.accounts can_edit reload />
+                    <Holdings pid holdings=d.holdings accounts=d.summary.accounts can_edit reload />
                 }.into_any(),
             },
         }}

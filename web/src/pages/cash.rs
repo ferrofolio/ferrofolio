@@ -32,7 +32,7 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
     let loaded = RwSignal::new(false);
     Effect::new(move |_| {
         if let Some(Ok(d)) = data.get() {
-            savings.replace(d.accounts, d.goals);
+            savings.replace(d.summary);
             if !loaded.get_untracked() {
                 loaded.set(true);
             }
@@ -78,7 +78,7 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => (!on_goals.get()).then(|| view! {
-                <Accounts pid accounts=d.accounts.clone() savings can_edit reload />
+                <Accounts pid accounts=d.summary.accounts.clone() savings can_edit reload />
             }).into_any(),
         }}
         {move || (bank_sync() && on_accounts()).then(|| view! {

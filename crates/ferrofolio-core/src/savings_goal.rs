@@ -68,7 +68,7 @@ pub fn distribute(sources: &[Source], goals: &[Goal]) -> Vec<Vec<Decimal>> {
 /// The shares of goals with these targets and weights in whole percent, which
 /// add up to 100.
 pub fn percentages(mode: WeightingMode, goals: &[(Decimal, Option<u8>)]) -> Vec<u8> {
-    let goals: Vec<_> = goals.iter().map(|&(t, w)| (to_cents(t), w)).collect();
+    let goals: Vec<_> = goals.iter().map(|&(t, w)| (to_cents(t, MAX_AMOUNT), w)).collect();
     let shares = apportion(100, &relative_weights(mode, &goals));
     shares.into_iter().map(|p| p as u8).collect()
 }
@@ -87,14 +87,17 @@ pub fn rebalance(shares: &[u8], changed: usize, value: u8) -> Vec<u8> {
     out.into_iter().map(|p| p as u8).collect()
 }
 
-/// Larger amounts are cut off here. It is far above any real amount, yet the
-/// product of two such amounts in cents, summed over many goals, still fits
+/// Larger targets are cut off here. It is far above any real amount, yet the
+/// product of target and account in cents, summed over many goals, still fits
 /// an `i128`.
 pub const MAX_AMOUNT: i64 = 100_000_000_000_000;
 
+/// The same for an account, which may have to fill many goals.
+const MAX_ON_ACCOUNT: i64 = 100 * MAX_AMOUNT;
+
 /// Whole cents, rounded down.
-fn to_cents(amount: Decimal) -> i128 {
-    let amount = amount.clamp(Decimal::ZERO, Decimal::from(MAX_AMOUNT));
+fn to_cents(amount: Decimal, most: i64) -> i128 {
+    let amount = amount.clamp(Decimal::ZERO, Decimal::from(most));
     (amount * Decimal::ONE_HUNDRED).trunc().mantissa()
 }
 
@@ -192,8 +195,11 @@ impl<'a> Plan<'a> {
         Self {
             sources,
             goals,
-            free: sources.iter().map(|s| to_cents(s.amount)).collect(),
-            need: goals.iter().map(|g| to_cents(g.target)).collect(),
+            free: sources
+                .iter()
+                .map(|s| to_cents(s.amount, MAX_ON_ACCOUNT))
+                .collect(),
+            need: goals.iter().map(|g| to_cents(g.target, MAX_AMOUNT)).collect(),
             given: vec![vec![0; sources.len()]; goals.len()],
         }
     }
@@ -238,7 +244,7 @@ impl<'a> Plan<'a> {
         let (goals, shares): (Vec<usize>, Vec<_>) = level
             .iter()
             .filter_map(|&g| {
-                let target = to_cents(self.goals[g].target);
+                let target = to_cents(self.goals[g].target, MAX_AMOUNT);
                 Some((g, (target, self.link(g, source)?.weight)))
             })
             .unzip();
@@ -559,8 +565,8 @@ mod tests {
         plan.free[1] = 0;
         plan.need[0] = 0;
         plan.settle();
-        assert_eq!(plan.given, [[to_cents(most), 0]]);
-        assert_eq!(plan.free, [0, to_cents(most)]);
+        assert_eq!(plan.given, [[to_cents(most, MAX_AMOUNT), 0]]);
+        assert_eq!(plan.free, [0, to_cents(most, MAX_AMOUNT)]);
     }
 
     #[test]
@@ -658,6 +664,14 @@ mod tests {
         let goals: Vec<Goal> = (0..60).map(|_| goal(1, Decimal::MAX, &[0, 1])).collect();
         let parts = distribute(&[source(Decimal::MAX), source(Decimal::MAX)], &goals);
         assert!(totals(&parts).iter().all(|t| *t > Decimal::ZERO));
+    }
+
+    #[test]
+    fn an_account_can_fill_several_goals_of_the_largest_target() {
+        let most = Decimal::from(MAX_AMOUNT);
+        let goals: Vec<Goal> = (0..50).map(|_| goal(1, most, &[0])).collect();
+        let parts = distribute(&[source(most * dec!(50))], &goals);
+        assert!(totals(&parts).iter().all(|t| *t == most));
     }
 
     #[test]

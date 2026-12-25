@@ -3,7 +3,7 @@
 
 use ferrofolio_types::portfolio::{
     Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
-    Portfolio, SavingsGoal, SavingsPlan, Transaction, TransactionKind, TransactionLedger,
+    Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
 };
 use ferrofolio_types::portfolio::{ImportTarget, PriceMode, UpdateAccount};
 use ferrofolio_types::{AccountKind, Money, PortfolioRole};
@@ -19,7 +19,7 @@ use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
 use super::performance::EntityPerformance;
-use super::savings_goals::{AccountGoals, Savings, load_savings};
+use super::savings_goals::{AccountGoals, Savings};
 use super::shell::{Nav, Page};
 use crate::api;
 use crate::format::{amount, money, parse_amount};
@@ -913,10 +913,9 @@ struct AccountData {
     balances: Vec<Balance>,
     holdings: Vec<Holding>,
     plans: Vec<SavingsPlan>,
-    /// All accounts and goals: how much a goal takes from this account
+    /// With all accounts and goals: how much a goal takes from this account
     /// depends on the others too.
-    accounts: Vec<Account>,
-    goals: Vec<SavingsGoal>,
+    summary: Summary,
     bookings: Vec<Booking>,
     /// None when the summary failed: the rest of the page still shows.
     interest: Option<InterestSummary>,
@@ -924,8 +923,8 @@ struct AccountData {
 
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
-    let (accounts, goals) = load_savings(pid).await?;
-    let Some(account) = accounts.iter().find(|a| a.id == id).cloned() else {
+    let summary: Summary = api::get(&format!("{base}/summary")).await?;
+    let Some(account) = summary.accounts.iter().find(|a| a.id == id).cloned() else {
         return Ok(None);
     };
     let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
@@ -935,11 +934,10 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         balances: api::get(&format!("{base}/accounts/{id}/balances")).await?,
         holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
-        goals,
         bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
         interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
-        accounts,
+        summary,
     }))
 }
 
@@ -957,7 +955,7 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     let found = move || data.get().and_then(Result::ok).flatten();
     Effect::new(move |_| {
         if let Some(d) = found() {
-            savings.replace(d.accounts, d.goals);
+            savings.replace(d.summary);
         }
     });
     let shown = Memo::new(move |_| found().is_some());

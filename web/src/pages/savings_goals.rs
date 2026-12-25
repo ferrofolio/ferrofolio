@@ -6,7 +6,8 @@ use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
 
 use ferrofolio_types::portfolio::{
-    Account, CreateSavingsGoal, GoalWeight, GoalWeighting, SavingsGoal, SavingsGoalSummary, UpdateSavingsGoal,
+    Account, CreateSavingsGoal, GoalWeight, GoalWeighting, SavingsGoal, SavingsGoalSummary, Summary,
+    UpdateSavingsGoal,
 };
 use ferrofolio_types::savings::{LOWEST_PRIORITY, free, percentages, progress, rebalance};
 use ferrofolio_types::{Currency, Money, WeightingMode};
@@ -28,12 +29,17 @@ use crate::ui::{
 };
 
 const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
+const GOALS_CHANGED: &str = "Die Sparziele dieses Kontos haben sich inzwischen geändert. Bitte stelle die Gewichtung noch einmal ein.";
+
+/// The goals on an account, with all that their shares depend on.
+type Sharing = Vec<(Uuid, u8, Money)>;
 
 #[derive(Clone)]
 enum Write {
     Goal(Uuid, UpdateSavingsGoal),
     Delete(Uuid),
-    Weighting(Uuid, GoalWeighting),
+    /// Of an account, with the goals it was made for.
+    Weighting(Uuid, GoalWeighting, Sharing),
 }
 
 impl Write {
@@ -44,7 +50,7 @@ impl Write {
                 api::patch::<_, SavingsGoal>(&format!("{base}/savings-goals/{id}"), &change).await?;
             }
             Write::Delete(id) => api::delete(&format!("{base}/savings-goals/{id}")).await?,
-            Write::Weighting(id, weighting) => {
+            Write::Weighting(id, weighting, _) => {
                 api::put::<_, Account>(&format!("{base}/accounts/{id}/goal-weighting"), &weighting).await?;
             }
         }
@@ -59,10 +65,25 @@ struct State {
 }
 
 impl State {
-    /// The priority of a goal on an account it uses.
-    fn rank(&self, goal: Uuid, account: Uuid) -> Option<u8> {
-        let goal = self.goals.iter().find(|g| g.id == goal)?;
-        goal.account_ids.contains(&account).then_some(goal.priority)
+    fn sharing(&self, account_id: Uuid) -> Sharing {
+        self.goals
+            .iter()
+            .filter(|g| g.account_ids.contains(&account_id))
+            .map(|g| (g.id, g.priority, g.target))
+            .collect()
+    }
+
+    /// Whether a write still means what the user saw. A weighting replaces all
+    /// weights of an account, so it must find the goals it was made for; only
+    /// one without a weight may have joined them.
+    fn fits(&self, write: &Write) -> bool {
+        let Write::Weighting(account_id, _, goals) = write else {
+            return true;
+        };
+        let account = self.accounts.iter().find(|a| a.id == *account_id);
+        let weighted = |goal| account.is_some_and(|a| a.goal_weighting.weight(goal).is_some());
+        let now = self.sharing(*account_id);
+        goals.iter().all(|g| now.contains(g)) && now.iter().all(|g| goals.contains(g) || !weighted(g.0))
     }
 
     /// Does what the server does with a write.
@@ -86,11 +107,13 @@ impl State {
                 self.goals.retain(|g| g.id != *id);
                 self.forget_weights(*id, &[]);
             }
-            Write::Weighting(id, weighting) => {
-                if let Some(account) = self.accounts.iter_mut().find(|a| a.id == *id) {
-                    account.goal_weighting = weighting.clone();
-                }
-            }
+            Write::Weighting(id, weighting, _) => self.set_weighting(*id, weighting),
+        }
+    }
+
+    fn set_weighting(&mut self, account_id: Uuid, weighting: &GoalWeighting) {
+        if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account_id) {
+            account.goal_weighting = weighting.clone();
         }
     }
 
@@ -100,32 +123,6 @@ impl State {
             account.goal_weighting.weights.retain(|w| w.goal_id != goal);
         }
     }
-}
-
-/// Reads until the goals are the same before and after the accounts, so that a
-/// change by someone else does not leave a link on one side only.
-async fn read_together<A, G: PartialEq, E>(
-    accounts: impl AsyncFn() -> Result<A, E>,
-    goals: impl AsyncFn() -> Result<G, E>,
-) -> Result<(A, G), E> {
-    let mut before = goals().await?;
-    loop {
-        let accounts = accounts().await?;
-        let after = goals().await?;
-        if before == after {
-            return Ok((accounts, after));
-        }
-        before = after;
-    }
-}
-
-pub async fn load_savings(pid: Uuid) -> Result<(Vec<Account>, Vec<SavingsGoal>), api::Error> {
-    let base = format!("/api/v1/portfolios/{pid}");
-    read_together(
-        async || api::get(&format!("{base}/accounts")).await,
-        async || api::get(&format!("{base}/savings-goals")).await,
-    )
-    .await
 }
 
 /// What the server has, and the changes it does not have yet, oldest first.
@@ -143,8 +140,8 @@ impl Sync {
     fn shown(&self) -> State {
         let mut state = self.stored.clone();
         self.waiting.iter().for_each(|w| state.apply(w));
-        if let Some((account_id, weighting)) = self.preview.clone() {
-            state.apply(&Write::Weighting(account_id, weighting));
+        if let Some((account_id, weighting)) = &self.preview {
+            state.set_weighting(*account_id, weighting);
         }
         state
     }
@@ -152,7 +149,7 @@ impl Sync {
     fn push(&mut self, write: Write) {
         // A key held on a slider makes many weightings; only the last matters.
         let unsent = self.waiting.len() > usize::from(self.sending);
-        if let (Write::Weighting(new, _), Some(Write::Weighting(last, _))) = (&write, self.waiting.back())
+        if let (Write::Weighting(new, ..), Some(Write::Weighting(last, ..))) = (&write, self.waiting.back())
             && unsent
             && new == last
         {
@@ -163,25 +160,10 @@ impl Sync {
 
     /// Takes in the answer to the oldest change.
     fn settle(&mut self, accepted: bool) {
-        let Some(write) = self.waiting.pop_front() else {
-            return;
-        };
-        let mut changed = self.stored.clone();
-        changed.apply(&write);
-        if accepted {
-            self.stored = changed;
-        } else if let Write::Goal(goal, _) | Write::Delete(goal) = write {
-            // A weighting replaces all weights of an account, so it only fits
-            // the goals as they were when it was made.
-            let mut kept = self.stored.clone();
-            self.waiting.retain(|w| {
-                changed.apply(w);
-                kept.apply(w);
-                match w {
-                    Write::Weighting(account, _) => kept.rank(goal, *account) == changed.rank(goal, *account),
-                    _ => true,
-                }
-            });
+        if let Some(write) = self.waiting.pop_front()
+            && accepted
+        {
+            self.stored.apply(&write);
         }
     }
 
@@ -269,9 +251,12 @@ impl Savings {
     }
 
     /// Takes over what the server has. Changes on their way stay visible.
-    pub fn replace(self, accounts: Vec<Account>, goals: Vec<SavingsGoal>) {
+    pub fn replace(self, summary: Summary) {
         if let Some(sync) = self.sync.try_get_value() {
-            sync.borrow_mut().stored = State { accounts, goals };
+            sync.borrow_mut().stored = State {
+                accounts: summary.accounts,
+                goals: summary.savings_goals.into_iter().map(|s| s.goal).collect(),
+            };
             self.show(&sync.borrow());
         }
     }
@@ -309,6 +294,14 @@ impl Savings {
             loop {
                 let next = sync.borrow().waiting.front().cloned();
                 let Some(write) = next else { break };
+                if !sync.borrow().stored.fits(&write) {
+                    sync.borrow_mut().settle(false);
+                    self.show(&sync.borrow());
+                    if self.error.try_get_untracked().flatten().is_none() {
+                        let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
+                    }
+                    continue;
+                }
                 let result = write.send(self.pid).await;
                 sync.borrow_mut().settle(result.is_ok());
                 self.count_answer();
@@ -325,8 +318,9 @@ impl Savings {
     /// A change may have been refused because someone else changed the same
     /// goal. Without a connection, what was stored last stays.
     async fn refresh(self) {
-        if let Ok((accounts, goals)) = self.latest(async || load_savings(self.pid).await).await {
-            self.replace(accounts, goals);
+        let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
+        if let Ok(summary) = self.latest(async || api::get(&uri).await).await {
+            self.replace(summary);
         }
     }
 
@@ -370,7 +364,8 @@ impl Savings {
     fn save_weighting(self, account_id: Uuid, weighting: GoalWeighting) {
         self.preview_weighting(None);
         if self.weighting(account_id).is_some_and(|w| w != weighting) {
-            self.save(Write::Weighting(account_id, weighting));
+            let goals = self.sync.get_value().borrow().shown().sharing(account_id);
+            self.save(Write::Weighting(account_id, weighting, goals));
         }
     }
 
@@ -1670,61 +1665,75 @@ mod tests {
         assert_eq!(shown.goals[0].name, "Reise");
     }
 
-    #[test]
-    fn a_weighting_goes_with_the_change_of_goals_it_was_made_for() {
-        let goal = Uuid::from_u128(9);
-        let priority = |priority| {
-            let change = UpdateSavingsGoal {
-                priority: Some(priority),
-                ..UpdateSavingsGoal::default()
-            };
-            Write::Goal(goal, change)
-        };
-        // The accounts whose later weighting is left once `refused` is.
-        let left = |refused: Write| -> Vec<u128> {
-            let mut open = sync(&[1], &[60]);
-            open.waiting.push_back(refused);
-            for account in [1, 2] {
-                let weighting = GoalWeighting::default();
-                open.waiting
-                    .push_back(Write::Weighting(Uuid::from_u128(account), weighting));
-            }
-            open.settle(false);
-            let account = |w: &Write| match w {
-                Write::Weighting(id, _) => id.as_u128(),
-                _ => unreachable!(),
-            };
-            open.waiting.iter().map(account).collect()
-        };
-        assert_eq!(left(Write::Delete(goal)), [2]);
-        assert_eq!(left(priority(1)), [2]);
-        assert_eq!(left(link(&[])), [2]);
-        assert_eq!(left(link(&[1, 2])), [1]);
-        assert_eq!(left(priority(2)), [1, 2]);
-        assert_eq!(
-            left(Write::Weighting(Uuid::from_u128(1), GoalWeighting::default())),
-            [1, 2]
-        );
+    /// A weighting for the goals as they are shown now.
+    fn weigh(open: &Sync, account: u128) -> Write {
+        let id = Uuid::from_u128(account);
+        Write::Weighting(id, GoalWeighting::default(), open.shown().sharing(id))
     }
 
     #[test]
-    fn a_weighting_is_judged_by_the_goals_when_it_was_made() {
-        let weigh = |account| Write::Weighting(Uuid::from_u128(account), GoalWeighting::default());
-        // The second change of the list links account 2 as well.
-        let mut open = sync(&[1], &[60]);
-        open.waiting.extend([link(&[1, 2]), link(&[2, 1]), weigh(2)]);
-        open.settle(false);
-        assert_eq!(open.waiting.len(), 2);
-        // The goal gets the account, but not the priority it was weighed in.
-        let mut open = sync(&[], &[]);
-        let first = UpdateSavingsGoal {
-            priority: Some(1),
-            ..UpdateSavingsGoal::default()
+    fn a_weighting_only_fits_the_goals_it_was_made_for() {
+        let goal = Uuid::from_u128(9);
+        let change = UpdateSavingsGoal::default;
+        let fits_without = |refused: Write, account| {
+            let mut open = sync(&[1], &[60]);
+            open.push(refused);
+            open.push(weigh(&open, account));
+            open.settle(false);
+            open.stored.fits(&open.waiting[0])
         };
-        open.waiting
-            .extend([Write::Goal(Uuid::from_u128(9), first), link(&[1]), weigh(1)]);
+        let priority = UpdateSavingsGoal {
+            priority: Some(1),
+            ..change()
+        };
+        let target = UpdateSavingsGoal {
+            target: Some(Money::zero(Currency::EUR)),
+            ..change()
+        };
+        let name = UpdateSavingsGoal {
+            name: Some("Reise".into()),
+            ..change()
+        };
+        assert!(!fits_without(Write::Delete(goal), 1));
+        assert!(!fits_without(Write::Goal(goal, priority), 1));
+        assert!(!fits_without(Write::Goal(goal, target), 1));
+        assert!(!fits_without(link(&[]), 1));
+        assert!(!fits_without(link(&[1, 2]), 2));
+        assert!(fits_without(link(&[1, 2]), 1));
+        assert!(fits_without(Write::Goal(goal, name), 1));
+        assert!(fits_without(Write::Delete(goal), 2));
+    }
+
+    #[test]
+    fn a_weighting_fits_if_its_goals_got_there_in_another_way() {
+        let refused = || {
+            let mut open = sync(&[1], &[]);
+            open.push(link(&[1, 2]));
+            open
+        };
+        // A later change linked the account as well.
+        let mut open = refused();
+        open.push(link(&[2, 1]));
+        open.push(weigh(&open, 2));
         open.settle(false);
-        assert_eq!(open.waiting.len(), 1);
+        open.settle(true);
+        assert!(open.stored.fits(&open.waiting[0]));
+        // The server had saved the change, only its answer got lost.
+        let mut open = refused();
+        open.push(weigh(&open, 2));
+        open.settle(false);
+        open.stored = sync(&[1, 2], &[]).stored;
+        assert!(open.stored.fits(&open.waiting[0]));
+    }
+
+    #[test]
+    fn a_new_goal_leaves_a_weighting_as_it_is() {
+        let mut open = sync(&[1], &[60]);
+        open.push(weigh(&open, 1));
+        let mut new = open.stored.goals[0].clone();
+        new.id = Uuid::from_u128(10);
+        open.add(new);
+        assert!(open.stored.fits(&open.waiting[0]));
     }
 
     #[test]
@@ -1739,7 +1748,7 @@ mod tests {
         let weight = |account, weight| {
             let mut weighting = sync(&[1], &[weight]).stored.accounts[0].goal_weighting.clone();
             weighting.weights[0].weight = weight;
-            Write::Weighting(Uuid::from_u128(account), weighting)
+            Write::Weighting(Uuid::from_u128(account), weighting, Vec::new())
         };
         let mut open = sync(&[1, 2], &[60]);
         open.push(weight(1, 61));
@@ -1800,25 +1809,6 @@ mod tests {
         let mut load = pin!(savings.latest(load));
         let result = load.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         assert_eq!(result, Poll::Ready(2));
-    }
-
-    #[test]
-    fn accounts_are_read_again_when_the_goals_changed_meanwhile() {
-        let versions = Cell::new([1, 2, 2].into_iter());
-        let goals = async || {
-            let mut left = versions.take();
-            let goals = left.next();
-            versions.set(left);
-            goals.ok_or(())
-        };
-        let reads = Cell::new(0);
-        let accounts = async || {
-            reads.set(reads.get() + 1);
-            Ok(reads.get())
-        };
-        let mut read = pin!(read_together(accounts, goals));
-        let result = read.as_mut().poll(&mut Context::from_waker(Waker::noop()));
-        assert_eq!(result, Poll::Ready(Ok((2, 2))));
     }
 
     #[test]

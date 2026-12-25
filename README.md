@@ -201,9 +201,12 @@ Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 
 Backend and web are released together under one version, and the floating tags
 move only when both images are published. Run both on the same tag; "Über
-ferrofolio" in the settings warns when the two do not match. An `edge` build may
-contain database migrations that the latest release does not know, so going back
-from `edge` to `latest` can fail until the next release; keep a backup.
+ferrofolio" in the settings warns when the two do not match.
+
+An update may change the database so that older versions cannot read it any more.
+Going back, also from `edge` to `latest`, then takes the older images and a
+backup of the database from before the update; what was entered since is lost. So
+back up the database first, and check the new version before entering new data.
 
 Pull requests are not published as images; they can be tried out in the
 Cloudflare demo preview.

@@ -456,6 +456,8 @@ impl From<AssetClass> for AllocationGroup {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct Summary {
+    /// The accounts the figures below are worked out from.
+    pub accounts: Vec<Account>,
     /// Net worth: the value of every account that is not archived.
     pub net_worth: Vec<Money>,
     /// Value of the securities accounts.

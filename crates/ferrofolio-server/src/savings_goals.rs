@@ -36,23 +36,13 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(set_goal_weighting))
 }
 
-/// The links a goal can use. An account that became a credit card keeps its
-/// links in the table, so that nothing is lost when that is undone.
-macro_rules! usable_links {
-    () => {
-        "savings_goal_accounts l
-         JOIN savings_goals g ON g.id = l.goal_id
-         JOIN accounts a ON a.id = l.account_id AND a.kind <> 'credit_card'"
-    };
-}
-
 /// Goals of a portfolio, oldest first.
 pub(crate) async fn load_goals(db: &mut SqliteConnection, portfolio_id: Uuid) -> ApiResult<Vec<SavingsGoal>> {
-    let links: Vec<(String, String)> = sqlx::query_as(concat!(
-        "SELECT l.goal_id, l.account_id FROM ",
-        usable_links!(),
-        " WHERE g.portfolio_id = ? ORDER BY l.goal_id, l.position, l.account_id"
-    ))
+    let links: Vec<(String, String)> = sqlx::query_as(
+        "SELECT l.goal_id, l.account_id
+         FROM savings_goal_accounts l JOIN savings_goals g ON g.id = l.goal_id
+         WHERE g.portfolio_id = ? ORDER BY l.goal_id, l.position",
+    )
     .bind(portfolio_id.to_string())
     .fetch_all(&mut *db)
     .await?;
@@ -85,11 +75,11 @@ pub(crate) async fn load_weights(
     db: &mut SqliteConnection,
     portfolio_id: Uuid,
 ) -> ApiResult<HashMap<Uuid, Vec<GoalWeight>>> {
-    let rows: Vec<(String, String, u8)> = sqlx::query_as(concat!(
-        "SELECT l.account_id, l.goal_id, l.weight FROM ",
-        usable_links!(),
-        " WHERE g.portfolio_id = ? AND l.weight IS NOT NULL ORDER BY g.created_at, g.id"
-    ))
+    let rows: Vec<(String, String, u8)> = sqlx::query_as(
+        "SELECT l.account_id, l.goal_id, l.weight
+         FROM savings_goal_accounts l JOIN savings_goals g ON g.id = l.goal_id
+         WHERE g.portfolio_id = ? AND l.weight IS NOT NULL ORDER BY g.created_at, g.id",
+    )
     .bind(portfolio_id.to_string())
     .fetch_all(db)
     .await?;
@@ -156,28 +146,26 @@ async fn check_accounts(
     Ok(())
 }
 
-/// Replaces the accounts `linked` so far; those that stay keep their weight.
-async fn link_accounts(
-    db: &mut SqliteConnection,
-    goal_id: Uuid,
-    linked: &[Uuid],
-    account_ids: &[Uuid],
-) -> ApiResult<()> {
-    for id in linked.iter().filter(|id| !account_ids.contains(id)) {
-        sqlx::query("DELETE FROM savings_goal_accounts WHERE goal_id = ? AND account_id = ?")
+/// Replaces the accounts of a goal; those that stay keep their weight.
+async fn link_accounts(db: &mut SqliteConnection, goal_id: Uuid, account_ids: &[Uuid]) -> ApiResult<()> {
+    let old: Vec<(String, Option<u8>)> =
+        sqlx::query_as("SELECT account_id, weight FROM savings_goal_accounts WHERE goal_id = ?")
             .bind(goal_id.to_string())
-            .bind(id.to_string())
-            .execute(&mut *db)
+            .fetch_all(&mut *db)
             .await?;
-    }
-    for (position, id) in account_ids.iter().enumerate() {
+    let weights: HashMap<String, Option<u8>> = old.into_iter().collect();
+    sqlx::query("DELETE FROM savings_goal_accounts WHERE goal_id = ?")
+        .bind(goal_id.to_string())
+        .execute(&mut *db)
+        .await?;
+    for (position, id) in account_ids.iter().map(Uuid::to_string).enumerate() {
         sqlx::query(
-            "INSERT INTO savings_goal_accounts (goal_id, account_id, position) VALUES (?, ?, ?)
-             ON CONFLICT (goal_id, account_id) DO UPDATE SET position = excluded.position",
+            "INSERT INTO savings_goal_accounts (goal_id, account_id, position, weight) VALUES (?, ?, ?, ?)",
         )
         .bind(goal_id.to_string())
-        .bind(id.to_string())
+        .bind(&id)
         .bind(position as i64)
+        .bind(weights.get(&id).copied().flatten())
         .execute(&mut *db)
         .await?;
     }
@@ -253,7 +241,7 @@ pub async fn create_savings_goal(
     .bind(goal.target.currency.as_str())
     .execute(&mut *tx)
     .await?;
-    link_accounts(&mut tx, goal.id, &[], &goal.account_ids).await?;
+    link_accounts(&mut tx, goal.id, &goal.account_ids).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(goal)))
 }
@@ -315,17 +303,7 @@ pub async fn update_savings_goal(
     .execute(&mut *tx)
     .await?;
     if relink {
-        link_accounts(&mut tx, goal_id, &linked, &goal.account_ids).await?;
-    }
-    if goal.target.currency != old_currency {
-        sqlx::query(
-            "DELETE FROM savings_goal_accounts
-             WHERE goal_id = ? AND account_id IN (SELECT id FROM accounts WHERE currency <> ?)",
-        )
-        .bind(goal_id.to_string())
-        .bind(goal.target.currency.as_str())
-        .execute(&mut *tx)
-        .await?;
+        link_accounts(&mut tx, goal_id, &goal.account_ids).await?;
     }
     tx.commit().await?;
     Ok(Json(goal))

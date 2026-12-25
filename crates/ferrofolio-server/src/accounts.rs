@@ -399,6 +399,18 @@ pub async fn update_account(
         .interest
         .map(|i| i.map(check_interest).transpose())
         .transpose()?;
+    if req.kind.is_some_and(|k| !k.can_save()) {
+        let used: bool =
+            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM savings_goal_accounts WHERE account_id = ?)")
+                .bind(account_id.to_string())
+                .fetch_one(&mut *tx)
+                .await?;
+        if used {
+            return Err(AppError::Conflict(
+                "a savings goal uses this account; remove it from the goal first".into(),
+            ));
+        }
+    }
     // COALESCE keeps fields that were not sent; an empty string clears
     // institution and IBAN.
     sqlx::query(
@@ -738,6 +750,7 @@ pub fn summarize(
     allocation.sort_by_key(|s| std::cmp::Reverse(s.value.amount));
 
     Ok(Summary {
+        accounts: accounts.to_vec(),
         net_worth: net_worth.into_vec(),
         investments: investments.into_vec(),
         invested: invested.into_vec(),
