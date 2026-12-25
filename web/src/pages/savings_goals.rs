@@ -10,7 +10,7 @@ use ferrofolio_types::portfolio::{
 };
 use ferrofolio_types::savings::{LOWEST_PRIORITY, free, percentages, progress, rebalance};
 use ferrofolio_types::{Currency, Money, WeightingMode};
-use leptos::ev::{KeyboardEvent, PointerEvent};
+use leptos::ev::{Event, KeyboardEvent, PointerEvent};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use rust_decimal::Decimal;
@@ -50,20 +50,6 @@ impl Write {
         }
         Ok(())
     }
-
-    /// Whether this change makes no sense if an earlier one was refused.
-    fn builds_on(&self, earlier: &Write) -> bool {
-        match (earlier, self) {
-            (Write::Goal(old, _) | Write::Delete(old), Write::Goal(new, _) | Write::Delete(new))
-            | (Write::Weighting(old, _), Write::Weighting(new, _)) => old == new,
-            // Goals weigh against those of the same priority on the account.
-            (Write::Goal(id, change), Write::Weighting(_, weighting)) => {
-                (change.account_ids.is_some() || change.priority.is_some())
-                    && weighting.weights.iter().any(|w| w.goal_id == *id)
-            }
-            _ => false,
-        }
-    }
 }
 
 #[derive(Clone, Default)]
@@ -73,6 +59,12 @@ struct State {
 }
 
 impl State {
+    /// The priority of a goal on an account it uses.
+    fn rank(&self, goal: Uuid, account: Uuid) -> Option<u8> {
+        let goal = self.goals.iter().find(|g| g.id == goal)?;
+        goal.account_ids.contains(&account).then_some(goal.priority)
+    }
+
     /// Does what the server does with a write.
     fn apply(&mut self, write: &Write) {
         match write {
@@ -174,17 +166,19 @@ impl Sync {
         let Some(write) = self.waiting.pop_front() else {
             return;
         };
+        let mut changed = self.stored.clone();
+        changed.apply(&write);
         if accepted {
-            self.stored.apply(&write);
-            return;
-        }
-        let mut dropped = vec![write];
-        for write in std::mem::take(&mut self.waiting) {
-            if dropped.iter().any(|d| write.builds_on(d)) {
-                dropped.push(write);
-            } else {
-                self.waiting.push_back(write);
-            }
+            self.stored = changed;
+        } else if let Write::Goal(goal, _) | Write::Delete(goal) = write {
+            // A weighting replaces all weights of an account, so it only fits
+            // the goals it was made for.
+            self.waiting.retain(|w| match w {
+                Write::Weighting(account, _) => {
+                    self.stored.rank(goal, *account) == changed.rank(goal, *account)
+                }
+                _ => true,
+            });
         }
     }
 
@@ -871,13 +865,15 @@ impl GoalForm {
             if last.is_none_or(|l| l.name != goal.name) {
                 form.name.set(goal.name.clone());
             }
-            if last.is_none_or(|l| l.target != goal.target) {
+            if last.is_none_or(|l| l.target.amount != goal.target.amount) {
                 let amount = goal.target.amount;
                 form.target.set(if amount.is_zero() {
                     String::new()
                 } else {
                     short_amount(amount)
                 });
+            }
+            if last.is_none_or(|l| l.target.currency != goal.target.currency) {
                 form.currency.set(goal.target.currency.to_string());
             }
             if last.is_none_or(|l| l.priority != goal.priority) {
@@ -886,6 +882,17 @@ impl GoalForm {
             goal
         });
         form
+    }
+
+    /// The goal in the currency just chosen, without accounts in the old one.
+    fn in_other_currency(&self) -> Option<SavingsGoal> {
+        let mut goal = self.goal.get_untracked();
+        let currency = self.currency.get_untracked().parse().ok()?;
+        (currency != goal.target.currency).then(|| {
+            goal.target.currency = currency;
+            goal.account_ids.clear();
+            goal
+        })
     }
 
     /// The goal with what the fields say. An empty field is fine as long as
@@ -903,12 +910,6 @@ impl GoalForm {
                 .map(|v| v.round_dp(2).normalize())
                 .filter(|v| *v > Decimal::ZERO)
                 .ok_or(TARGET_HINT)?;
-        }
-        if let Ok(currency) = self.currency.get_untracked().parse()
-            && currency != goal.target.currency
-        {
-            goal.target.currency = currency;
-            goal.account_ids.clear();
         }
         if let Ok(priority) = self.priority.get_untracked().parse() {
             goal.priority = priority;
@@ -999,10 +1000,20 @@ fn GoalEditor(
                 {move || choice().then(|| {
                     let options: Vec<(String, String)> =
                         currencies.get().iter().map(|c| (c.to_string(), c.to_string())).collect();
+                    // Applied on its own: the list of accounts depends on it,
+                    // even while another field holds something invalid.
+                    let choose = move |ev: Event| {
+                        ev.stop_propagation();
+                        if let Some(goal) = form.in_other_currency() {
+                            change.run(goal);
+                        }
+                    };
                     view! {
-                        <Field label="Währung" r#for=field_id("currency", id)>
-                            <Select id=field_id("currency", id) value=form.currency options />
-                        </Field>
+                        <div on:change=choose>
+                            <Field label="Währung" r#for=field_id("currency", id)>
+                                <Select id=field_id("currency", id) value=form.currency options />
+                            </Field>
+                        </div>
                     }
                 })}
                 <Field label="Priorität" r#for=field_id("priority", id)>
@@ -1640,61 +1651,57 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_change_takes_the_later_ones_with_it() {
+    fn a_refused_change_is_undone_alone() {
         let mut open = sync(&[1, 2], &[60]);
+        let rename = UpdateSavingsGoal {
+            name: Some("Reise".into()),
+            ..UpdateSavingsGoal::default()
+        };
         open.waiting
-            .extend([link(&[1]), link(&[2]), Write::Delete(Uuid::from_u128(9))]);
+            .extend([link(&[1]), link(&[2]), Write::Goal(Uuid::from_u128(9), rename)]);
         open.settle(true);
-        assert!(open.shown().goals.is_empty());
+        assert_eq!(linked(&open.shown()), [2]);
         open.settle(false);
         let shown = open.shown();
         assert_eq!((linked(&shown), weights(&shown)), (vec![1], [Some(60), None]));
+        assert_eq!(shown.goals[0].name, "Reise");
     }
 
     #[test]
-    fn a_refused_change_keeps_those_that_do_not_build_on_it() {
-        let (goal, other) = (Uuid::from_u128(9), Uuid::from_u128(8));
-        let rename = |goal| {
+    fn a_weighting_goes_with_the_change_of_goals_it_was_made_for() {
+        let goal = Uuid::from_u128(9);
+        let priority = |priority| {
             let change = UpdateSavingsGoal {
-                name: Some("Auto".into()),
+                priority: Some(priority),
                 ..UpdateSavingsGoal::default()
             };
             Write::Goal(goal, change)
         };
-        let weigh = |account, goal_id| {
-            let weights = vec![GoalWeight { goal_id, weight: 5 }];
-            let weighting = GoalWeighting {
-                mode: WeightingMode::Custom,
-                weights,
-            };
-            Write::Weighting(Uuid::from_u128(account), weighting)
-        };
-        let left = |refused: Write, later: Vec<Write>| -> Vec<String> {
-            let mut open = sync(&[1, 2], &[60]);
+        // The accounts whose later weighting is left once `refused` is.
+        let left = |refused: Write| -> Vec<u128> {
+            let mut open = sync(&[1], &[60]);
             open.waiting.push_back(refused);
-            open.waiting.extend(later);
+            for account in [1, 2] {
+                let weighting = GoalWeighting::default();
+                open.waiting
+                    .push_back(Write::Weighting(Uuid::from_u128(account), weighting));
+            }
             open.settle(false);
-            let name = |w: &Write| match w {
-                Write::Goal(id, _) => format!("goal {}", id.as_u128()),
-                Write::Delete(id) => format!("delete {}", id.as_u128()),
-                Write::Weighting(id, _) => format!("weighting {}", id.as_u128()),
+            let account = |w: &Write| match w {
+                Write::Weighting(id, _) => id.as_u128(),
+                _ => unreachable!(),
             };
-            open.waiting.iter().map(name).collect()
+            open.waiting.iter().map(account).collect()
         };
-        let later = || vec![rename(other), rename(goal), weigh(1, goal), weigh(2, other)];
-        // A weight needs the link to the account, but not the goal's name.
-        assert_eq!(left(link(&[1]), later()), ["goal 8", "weighting 2"]);
+        assert_eq!(left(Write::Delete(goal)), [2]);
+        assert_eq!(left(priority(1)), [2]);
+        assert_eq!(left(link(&[])), [2]);
+        assert_eq!(left(link(&[1, 2])), [1]);
+        assert_eq!(left(priority(2)), [1, 2]);
         assert_eq!(
-            left(rename(goal), later()),
-            ["goal 8", "weighting 1", "weighting 2"]
+            left(Write::Weighting(Uuid::from_u128(1), GoalWeighting::default())),
+            [1, 2]
         );
-        assert_eq!(
-            left(weigh(1, other), later()),
-            ["goal 8", "goal 9", "weighting 2"]
-        );
-        // What goes takes along what builds on it in turn.
-        let chain = vec![link(&[2]), weigh(2, goal), Write::Delete(other)];
-        assert_eq!(left(rename(goal), chain), ["delete 8"]);
     }
 
     #[test]
@@ -1814,16 +1821,21 @@ mod tests {
         let form = GoalForm {
             goal: Signal::stored(goal.clone()),
             name: RwSignal::new(goal.name.clone()),
-            target: RwSignal::new("100".into()),
+            target: RwSignal::new("100 $".into()),
             currency: RwSignal::new("EUR".into()),
             priority: RwSignal::new("2".into()),
             error: RwSignal::new(None),
         };
-        assert_eq!(form.read(), Ok(goal));
+        assert_eq!(form.in_other_currency(), None);
         form.currency.set("USD".into());
-        let changed = form.read().unwrap();
+        let changed = form.in_other_currency().unwrap();
         assert_eq!(changed.target.to_string(), "100 USD");
         assert!(changed.account_ids.is_empty());
+        // Until that is applied, the other fields belong to the old currency.
+        form.target.set("200".into());
+        let read = form.read().unwrap();
+        assert_eq!(read.target.to_string(), "200 EUR");
+        assert_eq!(read.account_ids, goal.account_ids);
     }
 
     #[test]

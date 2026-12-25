@@ -461,6 +461,14 @@ pub fn backend_message(message: &str) -> Problem {
             "a savings goal can use at most 20 accounts",
             "Ein Sparziel kann höchstens 20 Konten nutzen.",
         ),
+        (
+            "the accounts must be in the target's currency",
+            "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
+        ),
+        (
+            "a credit card cannot hold savings",
+            "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
+        ),
         ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
         ("account not found", "Dieses Konto gibt es nicht mehr."),
         (
@@ -789,6 +797,14 @@ mod tests {
             (
                 "name is longer than 100 characters",
                 "Der Name darf höchstens 100 Zeichen lang sein.",
+            ),
+            (
+                "the accounts must be in the target's currency",
+                "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
+            ),
+            (
+                "a credit card cannot hold savings",
+                "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
             ),
         ] {
             assert_eq!(backend_message(message).message, text);

@@ -626,30 +626,22 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
             .await;
         assert_eq!(res.status, 200, "{}", res.body);
         let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
-        let account = s.get(&uri, &t).await.body;
-        (
-            list[1]["account_ids"].clone(),
-            account["goal_weighting"]["weights"].clone(),
-        )
+        let split = s.get(&uri, &t).await.body["goal_weighting"].clone();
+        (list[1]["account_ids"].clone(), split["weights"].clone())
     };
     assert_eq!(kind("credit_card").await, (json!([tagesgeld]), json!([])));
     let goal = format!("{base}/savings-goals/{car}");
     let change = json!({"account_ids": [tagesgeld, cash]});
     let res = s.send(Method::PATCH, &goal, Some(&t), Some(change)).await;
     assert_eq!(res.status, 200, "{}", res.body);
-    let (accounts, weights) = kind("checking").await;
+    let (order, weights) = kind("checking").await;
     assert_eq!(weights, json!([{"goal_id": car, "weight": 40}]));
-    let mut accounts: Vec<&str> = accounts
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|a| a.as_str().unwrap())
-        .collect();
-    assert_eq!(accounts.remove(0), tagesgeld);
-    accounts.sort_unstable();
+    let mut order: Vec<&str> = order.as_array().unwrap().iter().flat_map(Value::as_str).collect();
+    assert_eq!(order.remove(0), tagesgeld);
+    order.sort_unstable();
     let mut rest = [giro.as_str(), cash.as_str()];
     rest.sort_unstable();
-    assert_eq!(accounts, rest);
+    assert_eq!(order, rest);
 }
 
 #[tokio::test]
@@ -719,6 +711,48 @@ async fn a_savings_goal_with_too_many_accounts_can_still_be_changed() {
         let res = s.send(Method::PATCH, &uri, Some(&t), Some(change)).await;
         assert_eq!(res.status, status, "{} accounts: {}", linked.len(), res.body);
     }
+}
+
+#[tokio::test]
+async fn a_savings_goal_can_change_its_currency() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(&s, &t, &[("Giro", "checking", "500")]).await;
+    let new = json!({"name": "Trip", "priority": 1, "target": eur("100"), "account_ids": ids});
+    let goals = format!("{base}/savings-goals");
+    let id = s.post(&goals, Some(&t), new).await.body["id"].clone();
+    let goal = format!("{goals}/{}", id.as_str().unwrap());
+    let giro = format!("{base}/accounts/{}", ids[0]);
+    let patch = async |uri: &str, change: Value| s.send(Method::PATCH, uri, Some(&t), Some(change)).await;
+    let target = |amount: &str, currency: &str| json!({"target": {"amount": amount, "currency": currency}});
+
+    // An account left out as a credit card stays out once the goal has moved
+    // to another currency and back.
+    assert_eq!(patch(&goal, target("100", "USD")).await.status, 422);
+    let changes = [
+        (&giro, json!({"kind": "credit_card"})),
+        (&goal, target("100", "USD")),
+        (&giro, json!({"kind": "checking"})),
+        (&goal, target("100", "EUR")),
+    ];
+    for (uri, change) in changes {
+        let res = patch(uri, change).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+    }
+    assert_eq!(s.get(&goals, &t).await.body[0]["account_ids"], json!([]));
+
+    // A goal that was a reserve without a target has none yet.
+    sqlx::query("UPDATE savings_goals SET target_amount = '0.00'")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let res = patch(&goal, target("0", "USD")).await;
+    assert_eq!(
+        (res.status, &res.body["target"]["currency"]),
+        (200, &json!("USD"))
+    );
+    assert_eq!(patch(&goal, target("5", "USD")).await.status, 200);
+    assert_eq!(patch(&goal, target("0", "USD")).await.status, 422);
 }
 
 #[tokio::test]

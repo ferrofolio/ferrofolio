@@ -42,8 +42,7 @@ macro_rules! usable_links {
     () => {
         "savings_goal_accounts l
          JOIN savings_goals g ON g.id = l.goal_id
-         JOIN accounts a ON a.id = l.account_id
-             AND a.kind <> 'credit_card' AND a.currency = g.target_currency"
+         JOIN accounts a ON a.id = l.account_id AND a.kind <> 'credit_card'"
     };
 }
 
@@ -294,7 +293,9 @@ pub async fn update_savings_goal(
         goal.priority = check_priority(priority)?;
     }
     if let Some(target) = req.target {
-        goal.target = check_target(target)?;
+        // A goal that was a reserve without a target may still have none.
+        let unset = target.amount.is_zero() && goal.target.amount.is_zero();
+        goal.target = if unset { target } else { check_target(target)? };
     }
     let relink = req.account_ids.is_some();
     if let Some(ids) = req.account_ids {
@@ -315,6 +316,16 @@ pub async fn update_savings_goal(
     .await?;
     if relink {
         link_accounts(&mut tx, goal_id, &linked, &goal.account_ids).await?;
+    }
+    if goal.target.currency != old_currency {
+        sqlx::query(
+            "DELETE FROM savings_goal_accounts
+             WHERE goal_id = ? AND account_id IN (SELECT id FROM accounts WHERE currency <> ?)",
+        )
+        .bind(goal_id.to_string())
+        .bind(goal.target.currency.as_str())
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(Json(goal))
