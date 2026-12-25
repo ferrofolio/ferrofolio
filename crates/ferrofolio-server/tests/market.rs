@@ -160,7 +160,7 @@ impl Server {
             .call(
                 Method::POST,
                 "/api/v1/auth/signup",
-                Some(json!({"username": "alice", "password": "a long password"})),
+                Some(json!({"username": "alice", "password": "correct horse battery"})),
             )
             .await;
         s.token = res.1["token"].as_str().unwrap().to_owned();

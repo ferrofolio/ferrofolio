@@ -11,13 +11,14 @@ use utoipa::ToSchema;
 pub mod auth;
 pub mod banking;
 pub mod market;
+pub mod password;
 pub mod portfolio;
+pub mod savings;
 pub mod version;
 
 pub use chrono::{DateTime, NaiveDate, Utc};
 pub use ferrofolio_core::{
-    AccountKind, Allocation, AssetClass, Currency, InterestInterval, Money, PortfolioRole, ReserveKind,
-    SavingsInterval,
+    AccountKind, AssetClass, Currency, InterestInterval, Money, PortfolioRole, SavingsInterval, WeightingMode,
 };
 
 /// Response of `GET /healthz`.

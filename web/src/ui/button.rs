@@ -55,6 +55,7 @@ pub fn Button(
     #[prop(optional)] variant: ButtonVariant,
     #[prop(optional)] size: ButtonSize,
     #[prop(optional, into)] class: String,
+    #[prop(optional, into)] id: Option<&'static str>,
     #[prop(optional, into)] disabled: Signal<bool>,
     /// Submit button of a form instead of a plain button.
     #[prop(optional)]
@@ -65,6 +66,7 @@ pub fn Button(
     let classes = cn(&[BASE, variant.classes(), size.classes(), &class]);
     view! {
         <button
+            id=id
             type=if submit { "submit" } else { "button" }
             class=classes
             disabled=move || disabled.get()

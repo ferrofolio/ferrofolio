@@ -19,9 +19,10 @@ use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
 use super::performance::EntityPerformance;
+use super::savings_goals::{AccountGoals, Savings};
 use super::shell::{Nav, Page};
 use crate::api;
-use crate::format::{amount, money, parse_amount, totals};
+use crate::format::{amount, money, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -163,8 +164,18 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
     selected: RwSignal<T>,
     options: Vec<(T, &'static str)>,
 ) -> AnyView {
+    segmented_with(selected.into(), move |v| selected.set(v), options, "Ansicht")
+}
+
+/// Like [`segmented`], for a choice that is stored elsewhere.
+pub fn segmented_with<T: Copy + PartialEq + Send + Sync + 'static>(
+    selected: Signal<T>,
+    select: impl Fn(T) + Copy + Send + 'static,
+    options: Vec<(T, &'static str)>,
+    label: &'static str,
+) -> AnyView {
     view! {
-        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Ansicht">
+        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label=label>
             {options.into_iter().map(|(m, label)| view! {
                 <button
                     type="button"
@@ -173,7 +184,7 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
                         "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
                         if selected.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
                     )
-                    on:click=move |_| selected.set(m)
+                    on:click=move |_| select(m)
                 >{label}</button>
             }).collect_view()}
         </div>
@@ -902,6 +913,8 @@ struct AccountData {
     balances: Vec<Balance>,
     holdings: Vec<Holding>,
     plans: Vec<SavingsPlan>,
+    /// With all accounts and goals: how much a goal takes from this account
+    /// depends on the others too.
     summary: Summary,
     bookings: Vec<Booking>,
     /// None when the summary failed: the rest of the page still shows.
@@ -910,8 +923,8 @@ struct AccountData {
 
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
-    let accounts: Vec<Account> = api::get(&format!("{base}/accounts")).await?;
-    let Some(account) = accounts.into_iter().find(|a| a.id == id) else {
+    let summary: Summary = api::get(&format!("{base}/summary")).await?;
+    let Some(account) = summary.accounts.iter().find(|a| a.id == id).cloned() else {
         return Ok(None);
     };
     let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
@@ -921,10 +934,10 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         balances: api::get(&format!("{base}/accounts/{id}/balances")).await?,
         holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
-        summary: api::get(&format!("{base}/summary")).await?,
         bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
         interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
+        summary,
     }))
 }
 
@@ -933,11 +946,19 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     let pid = portfolio.id;
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let version = RwSignal::new(0u32);
+    let savings = Savings::of(pid);
     let data = LocalResource::new(move || {
         version.track();
-        load_account(pid, id)
+        savings.latest(async move || load_account(pid, id).await)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    let found = move || data.get().and_then(Result::ok).flatten();
+    Effect::new(move |_| {
+        if let Some(d) = found() {
+            savings.replace(d.summary);
+        }
+    });
+    let shown = Memo::new(move |_| found().is_some());
     let balances_shown = RwSignal::new(10);
     let bookings_shown = RwSignal::new(20);
     provide_context(InlineForm::new());
@@ -952,39 +973,26 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountValue pid data=d /> }.into_any(),
         }}
+        // Outside the data branches, so a reload does not take away a slider
+        // that is being dragged.
+        <Show when=move || shown.get()>
+            <AccountGoals savings account_id=id can_edit />
+        </Show>
+        {move || found().map(|d| view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> })}
     }
 }
 
+/// The account's header and what it is worth over time.
 #[component]
-fn AccountView(
-    pid: Uuid,
-    data: AccountData,
-    can_edit: bool,
-    balances_shown: RwSignal<usize>,
-    bookings_shown: RwSignal<usize>,
-    reload: Callback<()>,
-) -> impl IntoView {
-    let nav = Nav::get();
+fn AccountValue(pid: Uuid, data: AccountData) -> impl IntoView {
     let AccountData {
         account: a,
         history,
         balances,
-        holdings,
-        plans,
-        summary,
-        bookings,
-        interest,
+        ..
     } = data;
-    // Interest and bookings belong to cash accounts, or to any account that
-    // has some already.
-    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
-    // Automatic booking settles the last period itself: no offer to book it.
-    let suggest = interest
-        .as_ref()
-        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
-        .and_then(|i| i.previous.clone());
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
@@ -1009,19 +1017,86 @@ fn AccountView(
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
-    let reserves: Vec<(String, Vec<Money>)> = summary
-        .reserves
-        .iter()
-        .filter_map(|r| {
-            let share: Vec<Money> = r
-                .accounts
-                .iter()
-                .filter(|s| s.account_id == a.id)
-                .map(|s| s.amount)
-                .collect();
-            (!share.is_empty()).then(|| (r.reserve.name.clone(), share))
-        })
-        .collect();
+    view! {
+        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
+            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
+            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
+            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
+            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
+        </DetailHeader>
+        {
+            let measure = RwSignal::new(Measure::Value);
+            let range = RwSignal::new(Range::Year);
+            move || {
+                if invested && measure.get() == Measure::Return {
+                    let pts = return_series(&series);
+                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
+                    return view! {
+                        <ValueCard
+                            title="Rendite des Depots"
+                            headline=percent_headline(&series)
+                            series=Signal::derive(move || pts.clone())
+                            unit="%"
+                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                            change_label=" Prozentpunkte im Zeitraum"
+                            gain_change=true
+                            toggle
+                            range
+                        />
+                    }
+                    .into_any();
+                }
+                let pts = series.clone();
+                let toggle = invested
+                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
+                view! {
+                    <ValueCard
+                        title=if brokerage { "Depotwert" } else { "Kontostand" }
+                        headline=headline.clone()
+                        series=Signal::derive(move || pts.clone())
+                        unit=unit.clone()
+                        note=note.clone()
+                        toggle=toggle.unwrap_or_else(|| ().into_any())
+                        gain_change=invested
+                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
+                        range
+                    />
+                }
+                .into_any()
+            }
+        }
+        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
+    }
+}
+
+#[component]
+fn AccountView(
+    pid: Uuid,
+    data: AccountData,
+    can_edit: bool,
+    balances_shown: RwSignal<usize>,
+    bookings_shown: RwSignal<usize>,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let nav = Nav::get();
+    let AccountData {
+        account: a,
+        balances,
+        holdings,
+        plans,
+        bookings,
+        interest,
+        ..
+    } = data;
+    // Interest and bookings belong to cash accounts, or to any account that
+    // has some already.
+    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
+    // Automatic booking settles the last period itself: no offer to book it.
+    let suggest = interest
+        .as_ref()
+        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
+        .and_then(|i| i.previous.clone());
+    let brokerage = a.kind == AccountKind::Brokerage;
     let meta = vec![
         ("Art", account_kind_label(a.kind).to_owned()),
         ("Bank", a.institution.clone().unwrap_or_default()),
@@ -1099,54 +1174,6 @@ fn AccountView(
     };
 
     view! {
-        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
-            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
-            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
-            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
-            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
-        </DetailHeader>
-        {
-            let measure = RwSignal::new(Measure::Value);
-            let range = RwSignal::new(Range::Year);
-            move || {
-                if invested && measure.get() == Measure::Return {
-                    let pts = return_series(&series);
-                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
-                    return view! {
-                        <ValueCard
-                            title="Rendite des Depots"
-                            headline=percent_headline(&series)
-                            series=Signal::derive(move || pts.clone())
-                            unit="%"
-                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
-                            change_label=" Prozentpunkte im Zeitraum"
-                            gain_change=true
-                            toggle
-                            range
-                        />
-                    }
-                    .into_any();
-                }
-                let pts = series.clone();
-                let toggle = invested
-                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
-                view! {
-                    <ValueCard
-                        title=if brokerage { "Depotwert" } else { "Kontostand" }
-                        headline=headline.clone()
-                        series=Signal::derive(move || pts.clone())
-                        unit=unit.clone()
-                        note=note.clone()
-                        toggle=toggle.unwrap_or_else(|| ().into_any())
-                        gain_change=invested
-                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
-                        range
-                    />
-                }
-                .into_any()
-            }
-        }
-        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 lg:col-span-3">
                 {brokerage.then(|| {
@@ -1226,17 +1253,6 @@ fn AccountView(
                     can_edit
                     reload
                 />
-                {(!reserves.is_empty()).then(|| view! {
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>"Rücklagen"</CardTitle>
-                            <CardDescription>"Wofür das Geld auf diesem Konto gedacht ist"</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            {facts(reserves.iter().map(|(n, m)| (n.clone(), totals(m))).collect())}
-                        </CardContent>
-                    </Card>
-                })}
                 {(!plans.is_empty()).then(|| view! {
                     <Card>
                         <CardHeader><CardTitle>"Sparpläne"</CardTitle></CardHeader>

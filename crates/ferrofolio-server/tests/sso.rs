@@ -299,7 +299,7 @@ async fn oidc_login_creates_the_account_and_signs_in() {
     let res = s
         .send(
             Request::post("/api/v1/auth/signup"),
-            Some(json!({"username": "eve", "password": "a long password"})),
+            Some(json!({"username": "eve", "password": "correct horse battery"})),
         )
         .await;
     assert_eq!(res.status, 403);
@@ -362,7 +362,7 @@ async fn signed_in_users_can_link_their_provider_identity() {
     let res = s
         .send(
             Request::post("/api/v1/auth/signup"),
-            Some(json!({"username": "alice", "password": "a long password"})),
+            Some(json!({"username": "alice", "password": "correct horse battery"})),
         )
         .await;
     let cookie = format!("ferrofolio_session={}", res.body["token"].as_str().unwrap());
@@ -482,7 +482,7 @@ async fn a_link_started_before_logout_is_refused() {
     let res = s
         .send(
             Request::post("/api/v1/auth/signup"),
-            Some(json!({"username": "alice", "password": "a long password"})),
+            Some(json!({"username": "alice", "password": "correct horse battery"})),
         )
         .await;
     let cookie = format!("ferrofolio_session={}", res.body["token"].as_str().unwrap());
@@ -602,7 +602,7 @@ async fn repeated_wrong_passwords_are_throttled() {
     let s = server(&[]).await;
     s.send(
         Request::post("/api/v1/auth/signup"),
-        Some(json!({"username": "alice", "password": "a long password"})),
+        Some(json!({"username": "alice", "password": "correct horse battery"})),
     )
     .await;
     let attempt = |pw: &str| json!({"username": "alice", "password": pw});
@@ -618,7 +618,7 @@ async fn repeated_wrong_passwords_are_throttled() {
     let res = s
         .send(
             Request::post("/api/v1/auth/login"),
-            Some(attempt("a long password")),
+            Some(attempt("correct horse battery")),
         )
         .await;
     assert_eq!(res.status, 429);

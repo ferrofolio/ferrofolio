@@ -1,36 +1,33 @@
 //! Start page of one portfolio: only the totals, the allocation, the largest
-//! positions and the reserves at a glance. Everything else lives on the Depot
+//! positions and the savings goals at a glance. Everything else lives on the Depot
 //! and Konten pages, which the cards here link to.
 
 use ferrofolio_types::portfolio::{
-    Account, AccountAllocation, Balance, CreateAccount, CreateReserve, History, Holding, Portfolio,
-    RecordBalance, Reserve, SavingsPlan, Summary,
+    Account, Balance, CreateAccount, History, Holding, Portfolio, RecordBalance, SavingsPlan, Summary,
 };
-use ferrofolio_types::{AccountKind, Allocation, Money, ReserveKind};
+use ferrofolio_types::{AccountKind, Money};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use rust_decimal::Decimal;
-use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use super::chart::{Point, Range};
 use super::depot::error_view;
 use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
+use super::savings_goals::{AccountSplit, GoalsGlance, Savings};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
 use crate::format::{money, parse_amount, totals};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Progress, Select,
+    CardTitle, ErrorAlert, Field, Input, Select,
 };
 
 #[derive(Clone)]
 pub struct Data {
     pub summary: Summary,
-    pub accounts: Vec<Account>,
-    pub reserves: Vec<Reserve>,
     pub holdings: Vec<Holding>,
     pub plans: Vec<SavingsPlan>,
 }
@@ -47,16 +44,6 @@ pub fn account_kind_label(kind: AccountKind) -> &'static str {
     }
 }
 
-fn reserve_kind_label(kind: ReserveKind) -> &'static str {
-    match kind {
-        ReserveKind::InstantAccess => "Tagesgeld",
-        ReserveKind::FixedTerm => "Festgeld",
-        ReserveKind::Cashflow => "Cashflow (Girokonto)",
-        ReserveKind::Emergency => "Notgroschen",
-        ReserveKind::Custom => "Eigene Rücklage",
-    }
-}
-
 const ACCOUNT_KINDS: [AccountKind; 7] = [
     AccountKind::Checking,
     AccountKind::Savings,
@@ -65,14 +52,6 @@ const ACCOUNT_KINDS: [AccountKind; 7] = [
     AccountKind::CreditCard,
     AccountKind::Cash,
     AccountKind::Other,
-];
-
-const RESERVE_KINDS: [ReserveKind; 5] = [
-    ReserveKind::InstantAccess,
-    ReserveKind::FixedTerm,
-    ReserveKind::Cashflow,
-    ReserveKind::Emergency,
-    ReserveKind::Custom,
 ];
 
 /// The snake_case name serde uses, for <select> values.
@@ -90,14 +69,10 @@ pub fn from_key<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
 pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
     let summary = api::get(&format!("{base}/summary")).await?;
-    let accounts = api::get(&format!("{base}/accounts")).await?;
-    let reserves = api::get(&format!("{base}/reserves")).await?;
     let holdings = api::get(&format!("{base}/holdings")).await?;
     let plans = api::get(&format!("{base}/savings-plans")).await?;
     Ok(Data {
         summary,
-        accounts,
-        reserves,
         holdings,
         plans,
     })
@@ -106,7 +81,13 @@ pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
 #[component]
 pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
-    let data = LocalResource::new(move || load(pid));
+    let savings = Savings::of(pid);
+    let data = LocalResource::new(move || savings.latest(async move || load(pid).await));
+    Effect::new(move |_| {
+        if let Some(Ok(d)) = data.get() {
+            savings.replace(d.summary);
+        }
+    });
     let history = LocalResource::new(move || async move {
         api::get::<History>(&format!("/api/v1/portfolios/{pid}/history")).await
     });
@@ -125,12 +106,12 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
-                <Kpis summary=d.summary.clone() plans=d.plans.clone() />
+                <Kpis summary=d.summary.clone() plans=d.plans.clone() savings />
                 <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
                     <div class="flex flex-col gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
-                        <ReservesGlance summary=d.summary.clone() />
+                        <SavingsGoalsCard savings />
                     </div>
                     <div class="flex flex-col gap-6 lg:col-span-3">
                         <TopHoldings pid holdings=d.holdings.clone() />
@@ -224,7 +205,7 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
 }
 
 #[component]
-fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
+fn Kpis(summary: Summary, plans: Vec<SavingsPlan>, savings: Savings) -> impl IntoView {
     let nav = Nav::get();
     let tile = move |label: &'static str, value: String, hint: AnyView, target: Option<Page>| {
         let card = view! {
@@ -277,16 +258,14 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
         1 => format!("1 aktiver Sparplan{next}"),
         n => format!("{n} aktive Sparpläne{next}"),
     };
-    let unallocated = summary
-        .unallocated_cash
-        .iter()
-        .filter(|m| !m.amount.is_zero())
-        .cloned()
-        .collect::<Vec<_>>();
-    let cash_hint = if unallocated.is_empty() {
-        "Vollständig auf Rücklagen verteilt".to_owned()
-    } else {
-        format!("{} ohne Rücklage", totals(&unallocated))
+    let cash_hint = move || {
+        let mut free = savings.free_cash();
+        free.retain(|m| !m.amount.is_zero());
+        if free.is_empty() && savings.is_planned() {
+            "Vollständig für Sparziele verplant".to_owned()
+        } else {
+            format!("{} frei", totals(&free))
+        }
     };
     view! {
         <div class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -369,86 +348,22 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
     }
 }
 
-/// Reserves in one line each, with a link to the Konten page.
+/// The savings goals, with a link to where they can be changed.
 #[component]
-fn ReservesGlance(summary: Summary) -> impl IntoView {
+fn SavingsGoalsCard(savings: Savings) -> impl IntoView {
     let nav = Nav::get();
-    let empty = summary.reserves.is_empty();
     view! {
         <Card>
             <CardHeader>
-                <div class="flex flex-wrap items-start justify-between gap-3">
-                    <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Rücklagen"</CardTitle>
-                        <CardDescription>"Wofür dein Cash gedacht ist"</CardDescription>
-                    </div>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| nav.go(Page::Reserves))>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <CardTitle>"Sparziele"</CardTitle>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| nav.go(Page::SavingsGoals))>
                         "Details →"
                     </Button>
                 </div>
             </CardHeader>
-            <CardContent class="grid gap-3">
-                <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">"Noch keine Rücklagen."</p>
-                </Show>
-                {summary.reserves.into_iter().map(|r| {
-                    let progress = r.reserve.target.and_then(|t| {
-                        let have = r.total.iter().find(|m| m.currency == t.currency).map_or(Decimal::ZERO, |m| m.amount);
-                        (t.amount > Decimal::ZERO).then(|| (have / t.amount * Decimal::ONE_HUNDRED).to_f64().unwrap_or(0.0))
-                    });
-                    view! {
-                        <div class="grid gap-1.5">
-                            <div class="flex items-baseline justify-between gap-2 text-sm">
-                                <span class="truncate">{r.reserve.name.clone()}</span>
-                                <span class="tabular-nums font-medium">{totals(&r.total)}</span>
-                            </div>
-                            {progress.map(|p| view! { <Progress value=p /> })}
-                        </div>
-                    }
-                }).collect_view()}
-            </CardContent>
-        </Card>
-    }
-}
-
-#[component]
-pub fn Reserves(summary: Summary) -> impl IntoView {
-    let empty = summary.reserves.is_empty();
-    view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Rücklagen"</CardTitle>
-                <CardDescription>"Wofür dein Cash gedacht ist."</CardDescription>
-            </CardHeader>
-            <CardContent class="grid gap-5">
-                <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">
-                        "Noch keine Rücklagen. Lege z. B. Tagesgeld, Festgeld und Cashflow an; Konten landen dann automatisch in der passenden Rücklage."
-                    </p>
-                </Show>
-                {summary.reserves.into_iter().map(|r| {
-                    let total = totals(&r.total);
-                    let progress = r.reserve.target.and_then(|t| {
-                        let have = r.total.iter().find(|m| m.currency == t.currency).map_or(Decimal::ZERO, |m| m.amount);
-                        (t.amount > Decimal::ZERO).then(|| (have / t.amount * Decimal::ONE_HUNDRED).to_f64().unwrap_or(0.0))
-                            .map(|p| (p, money(&t)))
-                    });
-                    view! {
-                        <div class="grid gap-2">
-                            <div class="flex items-baseline justify-between gap-2">
-                                <div>
-                                    <div class="font-medium">{r.reserve.name.clone()}</div>
-                                    <div class="text-muted-foreground text-xs">{reserve_kind_label(r.reserve.kind)}</div>
-                                </div>
-                                <div class="tabular-nums font-medium">{total}</div>
-                            </div>
-                            {progress.map(|(p, target)| view! {
-                                <Progress value=p />
-                                <div class="text-muted-foreground text-xs">{format!("{:.0} % von {target}", p)}</div>
-                            })}
-                        </div>
-                    }
-                }).collect_view()}
+            <CardContent class="grid gap-4">
+                <GoalsGlance savings />
             </CardContent>
         </Card>
     }
@@ -458,7 +373,7 @@ pub fn Reserves(summary: Summary) -> impl IntoView {
 pub fn Accounts(
     pid: Uuid,
     accounts: Vec<Account>,
-    reserves: Vec<Reserve>,
+    savings: Savings,
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
@@ -474,7 +389,7 @@ pub fn Accounts(
                     <p class="text-muted-foreground text-sm">"Noch keine Konten."</p>
                 </Show>
                 {accounts.into_iter().map(|a| view! {
-                    <AccountRow pid account=a reserves=reserves.clone() can_edit reload />
+                    <AccountRow pid account=a savings can_edit reload />
                 }).collect_view()}
             </CardContent>
         </Card>
@@ -485,11 +400,11 @@ pub fn Accounts(
 fn AccountRow(
     pid: Uuid,
     account: Account,
-    reserves: Vec<Reserve>,
+    savings: Savings,
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let open = RwSignal::new(None::<Panel>);
+    let open = RwSignal::new(false);
     let balance_text = account.value.as_ref().map(money).unwrap_or_else(|| "–".into());
     let as_of = account
         .balance
@@ -508,18 +423,16 @@ fn AccountRow(
     let archived = account.archived;
     let nav = Nav::get();
     let account_id = account.id;
-    let toggle = move |p: Panel| open.update(|o| *o = if *o == Some(p) { None } else { Some(p) });
-    let account_for_panel = account.clone();
+    let account_for_form = account.clone();
 
     view! {
         <div class="hover:bg-muted/50 -mx-2 grid gap-3 rounded-md px-2 py-3">
-            // On a phone the buttons get a line of their own below name and balance.
             <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
                 <div class="min-w-0 flex-1">
                     <div class="flex items-center gap-2 font-medium">
                         <button
                             type="button"
-                            class="truncate text-left underline-offset-4 hover:underline"
+                            class="min-w-0 text-left break-words underline-offset-4 hover:underline"
                             on:click=move |_| nav.go(Page::Account { portfolio: pid, id: account_id })
                         >
                             {account.name.clone()}
@@ -532,33 +445,17 @@ fn AccountRow(
                 </div>
                 <span class="shrink-0 tabular-nums font-medium">{balance_text}</span>
                 <Show when=move || can_edit>
-                    <div class="flex w-full justify-end gap-2 sm:w-auto">
-                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| toggle(Panel::Balance))>
-                            "Stand"
-                        </Button>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| toggle(Panel::Allocation))>
-                            "Rücklagen"
-                        </Button>
-                    </div>
+                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| open.update(|o| *o = !*o))>
+                        "Stand"
+                    </Button>
                 </Show>
             </div>
-            {move || match open.get() {
-                Some(Panel::Balance) => view! {
-                    <BalanceForm pid account=account_for_panel.clone() done=Callback::new(move |_| { open.set(None); let _ = reload.try_run(()); }) />
-                }.into_any(),
-                Some(Panel::Allocation) => view! {
-                    <AllocationForm pid account=account_for_panel.clone() reserves=reserves.clone() done=Callback::new(move |_| { open.set(None); let _ = reload.try_run(()); }) />
-                }.into_any(),
-                None => ().into_any(),
-            }}
+            <AccountSplit savings account_id />
+            {move || open.get().then(|| view! {
+                <BalanceForm pid account=account_for_form.clone() done=Callback::new(move |_| { open.set(false); let _ = reload.try_run(()); }) />
+            })}
         </div>
     }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Panel {
-    Balance,
-    Allocation,
 }
 
 #[component]
@@ -629,150 +526,6 @@ pub fn chrono_date(s: &str) -> Option<ferrofolio_types::NaiveDate> {
     ferrofolio_types::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()
 }
 
-fn next_row_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
-/// One editable allocation row: reserve, rule, value.
-#[derive(Clone)]
-struct Row {
-    /// Stable identity for the list, so removing a row never rebinds the
-    /// controls of another one.
-    id: u64,
-    reserve: RwSignal<String>,
-    rule: RwSignal<String>,
-    value: RwSignal<String>,
-}
-
-#[component]
-fn AllocationForm(pid: Uuid, account: Account, reserves: Vec<Reserve>, done: Callback<()>) -> impl IntoView {
-    let aid = account.id;
-    let rows = RwSignal::new(
-        account
-            .allocations
-            .iter()
-            .map(|a| {
-                let (rule, value) = match a.allocation {
-                    Allocation::Fixed(v) => ("fixed", crate::format::amount(v)),
-                    Allocation::Percent(p) => ("percent", crate::format::edit_amount(p)),
-                    Allocation::Remainder => ("remainder", String::new()),
-                };
-                Row {
-                    id: next_row_id(),
-                    reserve: RwSignal::new(a.reserve_id.to_string()),
-                    rule: RwSignal::new(rule.into()),
-                    value: RwSignal::new(value),
-                }
-            })
-            .collect::<Vec<_>>(),
-    );
-    let error = RwSignal::new(None::<Problem>);
-    let reserve_options: Vec<(String, String)> = reserves
-        .iter()
-        .map(|r| (r.id.to_string(), r.name.clone()))
-        .collect();
-    let first_reserve = reserves.first().map(|r| r.id.to_string());
-    let no_reserves = reserves.is_empty();
-    let rule_options = vec![
-        ("remainder".to_owned(), "Rest".to_owned()),
-        ("fixed".to_owned(), "Fester Betrag".to_owned()),
-        ("percent".to_owned(), "Prozent".to_owned()),
-    ];
-
-    let add = move |_| {
-        if let Some(r) = first_reserve.clone() {
-            rows.update(|rows| {
-                rows.push(Row {
-                    id: next_row_id(),
-                    reserve: RwSignal::new(r),
-                    rule: RwSignal::new("remainder".into()),
-                    value: RwSignal::new(String::new()),
-                })
-            });
-        }
-    };
-    let save = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let mut list = Vec::new();
-        for row in rows.get_untracked() {
-            let Ok(reserve_id) = Uuid::parse_str(&row.reserve.get_untracked()) else {
-                continue;
-            };
-            let allocation = match row.rule.get_untracked().as_str() {
-                "fixed" | "percent" => {
-                    let Some(v) = parse_amount(&row.value.get_untracked()) else {
-                        error.set(Some("Bitte bei Betrag und Prozent eine Zahl eintragen.".into()));
-                        return;
-                    };
-                    if row.rule.get_untracked() == "fixed" {
-                        Allocation::Fixed(v)
-                    } else {
-                        Allocation::Percent(v)
-                    }
-                }
-                _ => Allocation::Remainder,
-            };
-            list.push(AccountAllocation {
-                reserve_id,
-                allocation,
-            });
-        }
-        spawn_local(async move {
-            match api::put::<_, Account>(
-                &format!("/api/v1/portfolios/{pid}/accounts/{aid}/allocations"),
-                &list,
-            )
-            .await
-            {
-                Ok(_) => {
-                    let _ = done.try_run(());
-                }
-                Err(e) => error.set(Some(e.into())),
-            }
-        });
-    };
-
-    view! {
-        <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=save>
-            <p class="text-muted-foreground text-xs">
-                "Erst feste Beträge, dann Prozente, dann der Rest. Ohne Regeln landet das Konto in der Rücklage, die zu seiner Art passt."
-            </p>
-            <Show when=move || no_reserves>
-                <p class="text-sm">"Lege zuerst rechts eine Rücklage an."</p>
-            </Show>
-            <For each=move || rows.get() key=|r| r.id let:row>
-                {
-                    let id = row.id;
-                    let show_value = move || row.rule.get() != "remainder";
-                    view! {
-                        <div class="grid gap-2 sm:grid-cols-[1fr_9rem_8rem_auto] sm:items-center">
-                            <Select value=row.reserve options=reserve_options.clone() />
-                            <Select value=row.rule options=rule_options.clone() />
-                            <div>
-                                <Show when=show_value>
-                                    <Input value=row.value placeholder=if row.rule.get_untracked() == "percent" { "10" } else { "500,00" } />
-                                </Show>
-                            </div>
-                            <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| rows.update(|r| r.retain(|x| x.id != id)))>
-                                "Entfernen"
-                            </Button>
-                        </div>
-                    }
-                }
-            </For>
-            <ErrorAlert message=error.into() />
-            <div class="flex gap-2">
-                <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=Signal::derive(move || no_reserves) on_click=Callback::new(add)>
-                    "Regel hinzufügen"
-                </Button>
-                <Button submit=true size=ButtonSize::Sm>"Speichern"</Button>
-            </div>
-        </form>
-    }
-}
-
 #[component]
 pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
     let name = RwSignal::new(String::new());
@@ -823,74 +576,6 @@ pub fn AddAccount(pid: Uuid, reload: Callback<()>) -> impl IntoView {
                     <Field label="IBAN (optional)" r#for="acc_iban"><Input id="acc_iban" value=iban /></Field>
                     <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
                     <div class="sm:col-span-2"><Button submit=true>"Konto anlegen"</Button></div>
-                </form>
-            </CardContent>
-        </Card>
-    }
-}
-
-#[component]
-pub fn AddReserve(
-    pid: Uuid,
-    base_currency: ferrofolio_types::Currency,
-    reload: Callback<()>,
-) -> impl IntoView {
-    let name = RwSignal::new(String::new());
-    let kind = RwSignal::new("instant_access".to_owned());
-    let target = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<Problem>);
-    let options: Vec<(String, String)> = RESERVE_KINDS
-        .iter()
-        .map(|k| (key(k), reserve_kind_label(*k).to_owned()))
-        .collect();
-    let submit = move |ev: leptos::ev::SubmitEvent| {
-        ev.prevent_default();
-        let Some(kind_value) = from_key::<ReserveKind>(&kind.get_untracked()) else {
-            return;
-        };
-        let target_text = target.get_untracked();
-        let target_money = if target_text.trim().is_empty() {
-            None
-        } else {
-            match parse_amount(&target_text) {
-                Some(v) => Some(Money::new(v, base_currency)),
-                None => {
-                    error.set(Some("Das Ziel muss eine Zahl sein.".into()));
-                    return;
-                }
-            }
-        };
-        let req = CreateReserve {
-            name: Some(name.get_untracked())
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| reserve_kind_label(kind_value).to_owned()),
-            kind: kind_value,
-            target: target_money,
-        };
-        spawn_local(async move {
-            match api::post::<_, Reserve>(&format!("/api/v1/portfolios/{pid}/reserves"), &req).await {
-                Ok(_) => {
-                    name.set(String::new());
-                    target.set(String::new());
-                    error.set(None);
-                    let _ = reload.try_run(());
-                }
-                Err(e) => error.set(Some(e.into())),
-            }
-        });
-    };
-    view! {
-        <Card>
-            <CardHeader>
-                <CardTitle>"Rücklage hinzufügen"</CardTitle>
-            </CardHeader>
-            <CardContent>
-                <form class="grid gap-4" on:submit=submit>
-                    <Field label="Art" r#for="res_kind"><Select id="res_kind" value=kind options=options /></Field>
-                    <Field label="Name (optional)" r#for="res_name"><Input id="res_name" value=name placeholder="wie die Art" /></Field>
-                    <Field label=format!("Ziel in {base_currency} (optional)") r#for="res_target"><Input id="res_target" value=target placeholder="10.000" /></Field>
-                    <ErrorAlert message=error.into() />
-                    <Button submit=true>"Rücklage anlegen"</Button>
                 </form>
             </CardContent>
         </Card>

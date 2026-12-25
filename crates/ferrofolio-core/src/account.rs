@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
-/// What kind of account an account is. Drives defaults (e.g. which reserve
-/// it belongs to) and which fields the UI asks for.
+/// What kind of account an account is. Drives what its balance counts as and
+/// which fields the UI asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(utoipa::ToSchema))]
 #[serde(rename_all = "snake_case")]
@@ -27,5 +27,11 @@ impl AccountKind {
             self,
             Self::Checking | Self::Savings | Self::FixedTerm | Self::Cash
         )
+    }
+
+    /// Whether savings goals can draw on this account. The balance of a
+    /// credit card is money already spent.
+    pub fn can_save(self) -> bool {
+        self != Self::CreditCard
     }
 }

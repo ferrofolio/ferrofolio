@@ -30,6 +30,24 @@ pub fn money(m: &Money) -> String {
     format!("{} {symbol}", amount(m.amount))
 }
 
+/// Like [`amount`], but whole amounts go without decimals: `2.500`.
+pub fn short_amount(value: Decimal) -> String {
+    amount(value).trim_end_matches(",00").to_owned()
+}
+
+/// Like [`money`], but whole amounts go without decimals: `2.500 €`.
+pub fn short_money(m: &Money) -> String {
+    money(m).replace(",00 ", " ")
+}
+
+/// [`short_money`] in several currencies on one line; empty means zero.
+pub fn short_totals(list: &[Money]) -> String {
+    if list.is_empty() {
+        return "0 €".into();
+    }
+    list.iter().map(short_money).collect::<Vec<_>>().join(" · ")
+}
+
 /// Several currencies on one line; empty means zero.
 pub fn totals(list: &[Money]) -> String {
     if list.is_empty() {
@@ -79,6 +97,19 @@ fn is_grouped(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_amounts_can_go_without_decimals() {
+        let eur = |s: &str| Money::new(s.parse().unwrap(), ferrofolio_types::Currency::EUR);
+        assert_eq!(short_money(&eur("2500")), "2.500 €");
+        assert_eq!(short_money(&eur("100.10")), "100,10 €");
+        assert_eq!(short_totals(&[]), "0 €");
+        for (text, value) in [("2.500", "2500"), ("100,10", "100.1"), ("0,50", "0.5")] {
+            let value: Decimal = value.parse().unwrap();
+            assert_eq!(short_amount(value), text);
+            assert_eq!(parse_amount(text), Some(value));
+        }
+    }
 
     #[test]
     fn parses_german_and_plain_amounts() {

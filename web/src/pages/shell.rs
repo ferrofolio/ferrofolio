@@ -5,6 +5,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use uuid::Uuid;
 
+use super::savings_goals::SavingsStores;
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -20,7 +21,7 @@ pub enum Page {
     Holdings,
     Plans,
     Accounts,
-    Reserves,
+    SavingsGoals,
     Settings,
     /// Detail page of one position. The portfolio is part of the address,
     /// so a bookmark opens the right one whatever is selected.
@@ -50,7 +51,7 @@ impl Page {
         Page::Holdings,
         Page::Plans,
         Page::Accounts,
-        Page::Reserves,
+        Page::SavingsGoals,
         Page::Settings,
     ];
 
@@ -60,7 +61,7 @@ impl Page {
             Page::Holdings => "#/depot".into(),
             Page::Plans => "#/depot/sparplaene".into(),
             Page::Accounts => "#/konten".into(),
-            Page::Reserves => "#/konten/ruecklagen".into(),
+            Page::SavingsGoals => "#/konten/sparziele".into(),
             Page::Settings => "#/einstellungen".into(),
             Page::Holding { portfolio, id } => format!("#/portfolio/{portfolio}/depot/position/{id}"),
             Page::Account { portfolio, id } => format!("#/portfolio/{portfolio}/konten/konto/{id}"),
@@ -110,7 +111,7 @@ impl Page {
         match self {
             Page::Overview => Section::Overview,
             Page::Holdings | Page::Plans | Page::Holding { .. } => Section::Depot,
-            Page::Accounts | Page::Reserves | Page::Account { .. } => Section::Cash,
+            Page::Accounts | Page::SavingsGoals | Page::Account { .. } => Section::Cash,
             Page::Settings => Section::Settings,
         }
     }
@@ -121,7 +122,7 @@ impl Page {
             Page::Holdings => "Positionen",
             Page::Plans => "Sparpläne",
             Page::Accounts => "Konten",
-            Page::Reserves => "Rücklagen",
+            Page::SavingsGoals => "Sparziele",
             Page::Settings => "Einstellungen",
             Page::Holding { .. } => "Position",
             Page::Account { .. } => "Konto",
@@ -160,7 +161,7 @@ impl Section {
         match self {
             Section::Overview => &[Page::Overview],
             Section::Depot => &[Page::Holdings, Page::Plans],
-            Section::Cash => &[Page::Accounts, Page::Reserves],
+            Section::Cash => &[Page::Accounts, Page::SavingsGoals],
             Section::Settings => &[Page::Settings],
         }
     }
@@ -233,6 +234,31 @@ pub fn Shell() -> impl IntoView {
         selected: RwSignal::new(None),
     };
     provide_context(portfolios);
+    let savings = SavingsStores::new();
+    let savings_error = savings.error;
+    provide_context(savings.clone());
+    let unload_listener = window_event_listener(leptos::ev::beforeunload, {
+        let savings = savings.clone();
+        move |ev| {
+            if savings.unsaved() {
+                ev.prevent_default();
+            }
+        }
+    });
+    on_cleanup(move || unload_listener.remove());
+    Effect::new(move |_| {
+        page.track();
+        portfolios.selected.track();
+        savings_error.set(None);
+    });
+    let refused = Signal::derive(move || {
+        let (pid, problem) = savings_error.get()?;
+        let elsewhere = portfolios.selected.get() != Some(pid);
+        Some(match portfolios.find(pid).filter(|_| elsewhere) {
+            Some(portfolio) => problem.prefixed(&portfolio.name),
+            None => problem,
+        })
+    });
     // Typed addresses, bookmarks and the back button: a detail page brings
     // its portfolio along.
     let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {
@@ -272,6 +298,10 @@ pub fn Shell() -> impl IntoView {
 
     let logout_error = RwSignal::new(None::<Problem>);
     let logout = move |_| {
+        let ask = "Einige Änderungen sind noch nicht gespeichert. Trotzdem abmelden?";
+        if savings.unsaved() && !window().confirm_with_message(ask).unwrap_or(true) {
+            return;
+        }
         spawn_local(async move {
             // Only show the login page once the server has ended the session
             // (or it had already expired); otherwise the cookie still works.
@@ -335,6 +365,21 @@ pub fn Shell() -> impl IntoView {
                     </Button>
                 </div>
             </div>
+            // Up here it is seen wherever the page is scrolled to, and also if
+            // the user has left the page the change was made on.
+            <Show when=move || refused.with(Option::is_some)>
+                <div class="mx-auto flex max-w-6xl items-start gap-1 px-4 pb-2">
+                    <div class="max-h-[40dvh] min-w-0 flex-1 overflow-y-auto">
+                        <ErrorAlert message=refused />
+                    </div>
+                    <button
+                        type="button"
+                        class="hover:bg-accent size-11 shrink-0 rounded-md"
+                        aria-label="Meldung schließen"
+                        on:click=move |_| savings_error.set(None)
+                    >"✕"</button>
+                </div>
+            </Show>
         </header>
         // One column that may shrink below its content, so a wide row never
         // makes the whole page wider than the screen.
@@ -441,7 +486,7 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
                 <CardTitle>{if first { "Willkommen bei ferrofolio" } else { "Neues Portfolio" }}</CardTitle>
                 <CardDescription>
                     {if first {
-                        "Lege dein erstes Portfolio an. Konten, Rücklagen und Freigaben hängen daran."
+                        "Lege dein erstes Portfolio an. Konten, Sparziele und Freigaben hängen daran."
                     } else {
                         "Zum Beispiel für den Haushalt oder ein Kind. Du kannst es später freigeben."
                     }}
@@ -510,7 +555,7 @@ pub fn SectionHeader(
                     }).collect_view()}
                 </nav>
                 </Show>
-                {actions.map(|a| a.run())}
+                {actions.map(|a| move || a.run())}
             </div>
         </div>
     }

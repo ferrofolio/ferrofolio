@@ -45,7 +45,7 @@ use uuid::Uuid;
 
 use self::client::{Banking, Client, EbError, EbTransaction, Psu};
 use crate::app::AppState;
-use crate::auth::{CurrentUser, new_token};
+use crate::auth::{CurrentUser, begin_immediate, new_token};
 use crate::error::{ApiResult, AppError, JsonBody, Quoted};
 use crate::portfolios::{authorize, base_currency};
 use crate::util::{from_db, now, parse_uuid, to_db};
@@ -752,7 +752,9 @@ async fn link(
 ) -> ApiResult<Vec<(String, String)>> {
     let pid = parse_uuid(portfolio_id)?;
     let base = base_currency(&state.db, pid).await?;
-    let mut tx = state.db.begin().await?;
+    // Reads before it writes: without the write lock up front, SQLite refuses
+    // the write when anything else, such as a bank sync, writes meanwhile.
+    let mut tx = begin_immediate(state).await?;
     let (bank_name, created_by): (String, String) =
         sqlx::query_as("SELECT bank_name, created_by FROM bank_connections WHERE id = ?")
             .bind(connection_id)
@@ -760,6 +762,8 @@ async fn link(
             .await?;
     // Membership may have changed while the user was at the bank.
     if !can_edit(&mut *tx, portfolio_id, &created_by).await? {
+        // A dropped transaction keeps the write lock until its rollback runs.
+        tx.rollback().await?;
         return Err(AppError::forbidden("you can no longer edit this portfolio"));
     }
     let valid_until = session

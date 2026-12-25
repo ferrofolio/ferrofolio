@@ -64,7 +64,7 @@ fn outcome_from_hash() -> Option<Result<Option<Uuid>, Problem>> {
     None
 }
 
-async fn sleep(ms: i32) {
+pub async fn sleep(ms: i32) {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
     });

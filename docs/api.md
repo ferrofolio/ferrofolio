@@ -6,19 +6,26 @@ Everything lives under `/api/v1` and is described in
 `Authorization: Bearer <token>`, browsers get it as an HttpOnly cookie and add
 the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 
+A new password needs at least 14 characters and at most 1024 bytes (`422` with
+code `invalid`) and must be hard to guess (`422` with code `weak_password`):
+common passwords, simple patterns and the user's own names are refused. Only
+the first 32 characters are judged, so a longer password is refused if those
+alone are easy to guess. Clients can check the length themselves and should
+show both rules before the user submits.
+
 | Area | Routes |
 | --- | --- |
 | Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |
 | Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…`, `auth/passkeys/login/…` (each `start` and `finish`) |
 | Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
-| Accounts | `…/accounts`, `…/accounts/{account_id}/balances`, `…/accounts/{account_id}/allocations` |
+| Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE`), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
 | CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=de\|en` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
-| Reserves | `…/reserves`, `…/reserves/{reserve_id}` |
+| Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
 | Admin | `admin/invitations` |
 
 Portfolios that are not shared with a user answer 404, admins included.
@@ -28,6 +35,28 @@ errors (500) also carry an `error_id`, under which the backend's log names the
 cause. The answer itself has it as `cause` only if the backend checked the
 login for this request and it is an admin's. Everyone else, routes that never
 look at the login (such as `system`) and demo servers get the `error_id` alone.
+
+A savings goal has a `target`, a `priority` from 1 to 5 and the accounts it
+draws on (`account_ids`, in the target's currency, no credit cards). An account
+that a goal uses cannot become a credit card. Nothing is booked: the `summary`
+works out from the current account values what each goal has (`saved`), what it
+lacks (`missing`) and which account holds it, and returns the accounts as well,
+so that both belong together. Goals of priority 1 are filled up to their target
+first, across all accounts, then those of priority 2, and so on. A goal uses its
+first account first. When the money on an account is not enough for all goals of
+the same priority, they share it by target, or by the weights set with
+`goal-weighting` (`mode: custom`); a goal that has reached its target leaves its
+share to the others. When money would be left on one account while a goal that
+cannot use it is short, goals that can use it move there. Cash that no goal uses
+is `unallocated_cash`; an overdrawn account counts as zero. A portfolio can have
+50 goals, and a goal 20 accounts. Reserves that became goals keep all of theirs,
+even if that is more; only further accounts are refused. A reserve with accounts
+in several currencies became one goal per currency.
+
+A new goal can bring its own `id`, a random UUID. If the answer to a `POST` was
+lost, send it again with the same `id`: the goal is not created twice, and the
+answer is the existing one, unchanged, with status 200 instead of 201. An `id`
+that is in use elsewhere, or whose goal was deleted, gets a 409.
 
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,
