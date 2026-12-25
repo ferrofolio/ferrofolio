@@ -1394,8 +1394,10 @@ pub async fn sync_connection(
     match read(state, &eb, connection_id, psu, just_connected).await {
         Ok(report) => {
             sqlx::query(
-                "UPDATE bank_connections SET status = 'active', last_sync_at = ?, last_error = NULL, paused_until = NULL
-                 WHERE id = ? AND status <> 'expired'",
+                "UPDATE bank_connections SET last_sync_at = ?, paused_until = NULL,
+                     status = CASE status WHEN 'expired' THEN status ELSE 'active' END,
+                     last_error = CASE status WHEN 'expired' THEN last_error END
+                 WHERE id = ?",
             )
             .bind(now())
             .bind(connection_id)
@@ -1438,12 +1440,13 @@ async fn mark(
     sqlx::query(
         "UPDATE bank_connections SET status = COALESCE(?, status), last_error = ?,
              paused_until = COALESCE(?, paused_until)
-         WHERE id = ?",
+         WHERE id = ? AND (status <> 'expired' OR ? = 'expired')",
     )
     .bind(status)
     .bind(error)
     .bind(paused_until)
     .bind(connection_id)
+    .bind(status)
     .execute(&state.db)
     .await?;
     Ok(())

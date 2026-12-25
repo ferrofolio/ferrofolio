@@ -1567,30 +1567,38 @@ async fn an_application_can_be_added_again_once_it_is_removed() {
 
 #[tokio::test]
 async fn a_running_sync_does_not_revive_a_consent_that_was_ended() {
-    let m: Shared = Arc::default();
-    let s = Server::new(&mock(m.clone()).await).await;
-    let c = s.customer().await;
-    let t = Some(c.token.as_str());
-    let connection = s.connect_bank(&m, &c).await;
+    for fails in [false, true] {
+        let m: Shared = Arc::default();
+        let s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let connection = s.connect_bank(&m, &c).await;
 
-    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
-    m.lock().unwrap().hold_read = Some(hold.clone());
-    let uri = format!("{}/connections/{connection}/sync", c.base);
-    let sync = s.ok(Method::POST, &uri, t, None);
-    let ended = async {
-        hold.0.notified().await;
-        // As a removal leaves it that fails at another bank.
-        sqlx::query("UPDATE bank_connections SET status = 'expired'")
+        let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        m.lock().unwrap().hold_read = Some(hold.clone());
+        let uri = format!("{}/connections/{connection}/sync", c.base);
+        let sync = s.call(Method::POST, &uri, t, None);
+        let ended = async {
+            hold.0.notified().await;
+            // As a removal leaves it that fails at another bank.
+            sqlx::query(
+                "UPDATE bank_connections SET status = 'expired', last_error = 'ended', last_sync_at = NULL",
+            )
             .execute(&s.db)
             .await
             .unwrap();
-        hold.1.notify_one();
-    };
-    tokio::join!(sync, ended);
-    let list = s
-        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
-        .await;
-    assert_eq!(list[0]["status"], "expired");
+            m.lock().unwrap().bookings_limited = fails;
+            hold.1.notify_one();
+        };
+        let ((status, body, _), ()) = tokio::join!(sync, ended);
+        assert_eq!(status, if fails { 502 } else { 200 }, "{body}");
+        let list = s
+            .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+            .await;
+        assert_eq!(list[0]["status"], "expired");
+        assert_eq!(list[0]["last_error"], "ended", "fails: {fails}");
+        assert_eq!(list[0]["last_sync_at"].is_string(), !fails);
+    }
 }
 
 /// Time stands still only for a moment: it would jump past the timeouts of
