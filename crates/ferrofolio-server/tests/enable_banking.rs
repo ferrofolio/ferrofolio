@@ -43,6 +43,8 @@ struct Mock {
     hold_auth: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     /// Holds the end of a login back in the same way.
     hold_session: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
+    /// Holds back the next bookings read in the same way.
+    hold_read: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -170,6 +172,11 @@ async fn transactions(
     let longest = q.get("strategy").map(String::as_str) == Some("longest");
     assert_ne!(longest, q.contains_key("date_from"), "{q:?}");
     let first_page = !q.contains_key("continuation_key");
+    let hold = m.lock().unwrap().hold_read.take();
+    if let Some(hold) = hold {
+        hold.0.notify_one();
+        hold.1.notified().await;
+    }
     {
         let mut m = m.lock().unwrap();
         if first_page {
@@ -1461,6 +1468,18 @@ async fn a_consent_that_is_over_is_not_reported() {
     m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
     let body = s.ok(Method::DELETE, &uri, t, None).await;
     assert_eq!(body, json!({"open_consents": []}));
+
+    // Nor does it keep the application from being removed.
+    m.lock().unwrap().revoked = false;
+    let connection = s.connect_bank(&m, &c).await;
+    m.lock().unwrap().revoked = true;
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.call(Method::POST, &sync, t, None).await;
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let removal = s.ok(Method::DELETE, "/api/v1/enable-banking/app", t, None);
+    let (body, ()) = tokio::join!(removal, a_minute_passes(&hold.0));
+    assert_eq!(body, json!({"open_consents": []}));
 }
 
 #[tokio::test]
@@ -1517,37 +1536,168 @@ async fn a_bank_connected_while_the_application_is_removed_is_disconnected_too()
 }
 
 #[tokio::test]
-async fn a_slow_removal_leaves_the_next_application_alone() {
+async fn an_application_can_be_added_again_once_it_is_removed() {
     let m: Shared = Arc::default();
     let s = Server::new(&mock(m.clone()).await).await;
     let c = s.customer().await;
     let t = Some(c.token.as_str());
-    let connections = format!("{}/connections", c.base);
-    let app = "/api/v1/enable-banking/app";
+    let uri = "/api/v1/enable-banking/app";
+    let app = json!({"app_id": "app-1", "private_key": s.pem});
     s.connect_bank(&m, &c).await;
 
     let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
     m.lock().unwrap().hold_end = Some(hold.clone());
-    let slow = s.ok(Method::DELETE, app, t, None);
-    let replace = async {
+    let removal = s.ok(Method::DELETE, uri, t, None);
+    let meanwhile = async {
         hold.0.notified().await;
-        s.ok(Method::DELETE, app, t, None).await;
-        let next = json!({"app_id": "app-2", "private_key": s.pem});
-        s.ok(Method::PUT, app, t, Some(next)).await;
-        let bank = json!({"bank_name": "Testbank", "country": "DE"});
-        s.ok(Method::POST, &connections, t, Some(bank)).await;
-        let state = m.lock().unwrap().state.clone().unwrap();
-        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
-        s.call(Method::GET, &callback, None, None).await;
+        for (method, body) in [(Method::PUT, Some(app.clone())), (Method::DELETE, None)] {
+            let (status, body, _) = s.call(method.clone(), uri, t, body).await;
+            assert_eq!(status, 409, "{method}: {body}");
+        }
         hold.1.notify_one();
     };
-    tokio::join!(slow, replace);
+    tokio::join!(removal, meanwhile);
 
-    let list = s.ok(Method::GET, &connections, t, None).await;
+    s.connect_bank(&m, &c).await;
+    let list = s
+        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+        .await;
     assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
-    let setup = s.ok(Method::GET, app, t, None).await;
-    assert_eq!(setup["app"]["app_id"], "app-2");
-    assert_eq!(m.lock().unwrap().deleted.len(), 2, "one for each removal");
+}
+
+#[tokio::test]
+async fn a_running_sync_does_not_revive_a_consent_that_was_ended() {
+    for fails in [false, true] {
+        let m: Shared = Arc::default();
+        let s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let connection = s.connect_bank(&m, &c).await;
+
+        let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        m.lock().unwrap().hold_read = Some(hold.clone());
+        let uri = format!("{}/connections/{connection}/sync", c.base);
+        let sync = s.call(Method::POST, &uri, t, None);
+        let ended = async {
+            hold.0.notified().await;
+            // As a removal leaves it that fails at another bank.
+            sqlx::query(
+                "UPDATE bank_connections SET status = 'expired', last_error = 'ended', last_sync_at = NULL",
+            )
+            .execute(&s.db)
+            .await
+            .unwrap();
+            m.lock().unwrap().bookings_limited = fails;
+            hold.1.notify_one();
+        };
+        let ((status, body, _), ()) = tokio::join!(sync, ended);
+        assert_eq!(status, if fails { 502 } else { 200 }, "{body}");
+        let list = s
+            .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+            .await;
+        assert_eq!(list[0]["status"], "expired");
+        assert_eq!(list[0]["last_error"], "ended", "fails: {fails}");
+        assert_eq!(list[0]["last_sync_at"].is_string(), !fails);
+    }
+}
+
+/// Time stands still only for a moment: it would jump past the timeouts of
+/// the database otherwise.
+async fn a_minute_passes(held: &tokio::sync::Notify) {
+    held.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(60)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_slow_bank_does_not_hold_up_the_others() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    sqlx::query(
+        "INSERT INTO bank_connections
+           (id, portfolio_id, bank_name, bank_country, status, session_id, created_by, created_at)
+         SELECT '00000000-0000-7000-8000-000000000002', portfolio_id, 'Andere Bank', bank_country, status, 's2', created_by, created_at
+         FROM bank_connections",
+    )
+    .execute(&s.db)
+    .await
+    .unwrap();
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let uri = "/api/v1/enable-banking/app";
+    let removal = s.call(Method::DELETE, uri, t, None);
+    let other = async {
+        hold.0.notified().await;
+        for _ in 0..100 {
+            if m.lock().unwrap().deleted.len() == 1 {
+                m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+                hold.1.notify_one();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the other bank had to wait");
+    };
+    let ((status, body, _), ()) = tokio::join!(removal, other);
+    assert_eq!(status, 502, "{body}");
+
+    // The slow bank failed in the end; only its consent is still valid.
+    let list = s
+        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+        .await;
+    let mut states: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["status"].as_str())
+        .collect();
+    states.sort();
+    assert_eq!(states, [Some("active"), Some("expired")]);
+
+    m.lock().unwrap().end_error = None;
+    let body = s.ok(Method::DELETE, uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+}
+
+#[tokio::test]
+async fn a_removal_that_does_not_finish_blocks_nothing() {
+    for what in ["failed", "aborted", "stuck"] {
+        let m: Shared = Arc::default();
+        let s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let uri = "/api/v1/enable-banking/app";
+        s.connect_bank(&m, &c).await;
+
+        let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        if what == "failed" {
+            m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+        } else {
+            m.lock().unwrap().hold_end = Some(hold.clone());
+        }
+        let removal = s.call(Method::DELETE, uri, t, None);
+        match what {
+            "failed" => assert_eq!(removal.await.0, 502),
+            "aborted" => tokio::select! {
+                _ = removal => panic!("the removal should be waiting"),
+                () = hold.0.notified() => {}
+            },
+            _ => {
+                let ((status, body, _), ()) = tokio::join!(removal, a_minute_passes(&hold.0));
+                assert_eq!(status, 502, "{body}");
+            }
+        }
+
+        let app = json!({"app_id": "app-1", "private_key": s.pem});
+        s.ok(Method::PUT, uri, t, Some(app)).await;
+        m.lock().unwrap().end_error = None;
+        s.ok(Method::DELETE, uri, t, None).await;
+    }
 }
 
 #[tokio::test]

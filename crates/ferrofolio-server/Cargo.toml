@@ -28,6 +28,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
 url = "2"
 csv = "1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Signs the requests to Enable Banking (JWT, RS256).
 rsa = { version = "0.9", features = ["sha2", "pem"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
@@ -46,6 +47,7 @@ utoipa.workspace = true
 zxcvbn.workspace = true
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 http-body-util = "0.1"
 rust_decimal = { workspace = true, features = ["macros"] }

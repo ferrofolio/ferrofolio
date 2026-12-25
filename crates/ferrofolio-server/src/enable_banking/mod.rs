@@ -17,6 +17,7 @@
 //! sends their IP and user agent, which banks do not count. After a rate
 //! limit a connection pauses for six hours.
 
+pub mod changes;
 pub mod client;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -34,6 +35,7 @@ use ferrofolio_types::banking::{
     EnableBankingSetup, OpenConsent, SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
 };
 use ferrofolio_types::portfolio::BookingKind;
+use futures_util::future::join_all;
 use rust_decimal::Decimal;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -400,6 +402,7 @@ pub async fn get_app(
     request_body = SaveEnableBankingApp,
     responses(
         (status = 200, description = "Saved", body = EnableBankingApp),
+        (status = 409, description = "Still being saved or removed, or banks are connected with another application"),
         (status = 422, description = "Not a usable key, or Enable Banking refused the pair")
     ),
     security(("session" = []))
@@ -416,6 +419,7 @@ pub async fn save_app(
     if app_id.is_empty() || app_id.len() > 100 {
         return Err(AppError::invalid("enter the application id"));
     }
+    let _change = state.banking_changes.begin(&user_id)?;
     let key = match req
         .private_key
         .map(|k| k.trim().replace("\r\n", "\n"))
@@ -491,35 +495,20 @@ pub async fn save_app(
     tag = "connections",
     responses(
         (status = 200, description = "Removed", body = Disconnected),
-        (status = 502, description = "Enable Banking cannot be reached; the application and its connections stay")
+        (status = 409, description = "Still being saved or removed"),
+        (status = 502, description = "Enable Banking cannot be reached; the application and its connections stay, those whose consent has ended as expired")
     ),
     security(("session" = []))
 )]
 pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Disconnected>> {
     let user_id = user.id.to_string();
+    let _change = state.banking_changes.begin(&user_id)?;
     let mut open_consents = Vec::new();
-    let saved: Option<(String,)> = sqlx::query_as("SELECT app_id FROM enable_banking_apps WHERE user_id = ?")
-        .bind(&user_id)
-        .fetch_optional(&state.db)
-        .await?;
-    let Some((app_id,)) = saved else {
-        return Ok(Json(Disconnected { open_consents }));
-    };
     let mut handled = HashSet::new();
-    // Ending a consent can take a while. The user may finish connecting
-    // another bank meanwhile, so nothing is removed until no consent is left
-    // to end, or even replace the application, which then stays.
+    // The user may finish connecting another bank meanwhile, so nothing is
+    // removed until no consent is left to end.
     let mut tx = loop {
         let mut tx = state.db.begin().await?;
-        let app = sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ? AND app_id = ?")
-            .bind(&user_id)
-            .bind(&app_id)
-            .execute(&mut *tx)
-            .await?;
-        if app.rows_affected() == 0 {
-            tx.rollback().await?;
-            return Ok(Json(Disconnected { open_consents }));
-        }
         let connected: Vec<Consent> = sqlx::query_as(
             "DELETE FROM bank_connections WHERE created_by = ? AND session_id IS NOT NULL
              RETURNING id, created_by, bank_name, session_id, status, valid_until",
@@ -527,17 +516,25 @@ pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> Api
         .bind(&user_id)
         .fetch_all(&mut *tx)
         .await?;
-        let next = connected
+        let left: Vec<Consent> = connected
             .into_iter()
-            .find(|c| !handled.contains(&c.connection_id));
-        let Some(consent) = next else {
+            .filter(|c| handled.insert(c.connection_id.clone()))
+            .collect();
+        if left.is_empty() {
             break tx;
-        };
+        }
         tx.rollback().await?;
-        handled.insert(consent.connection_id.clone());
-        open_consents.extend(end_consent(&state, consent).await?);
+        // All at once, so together they take no longer than the slowest bank.
+        let ended = join_all(left.into_iter().map(|c| end_consent(&state, c))).await;
+        for open in ended {
+            open_consents.extend(open?);
+        }
     };
     sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
+        .bind(&user_id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ?")
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;
@@ -1048,7 +1045,20 @@ impl Consent {
 /// a retry.
 async fn end_consent(state: &AppState, consent: Consent) -> ApiResult<Option<OpenConsent>> {
     match end_session(state, &consent).await {
-        Ok(true) => Ok(None),
+        Ok(true) => {
+            // The connection may outlive its consent: removing an application
+            // fails when one of its other banks cannot be reached.
+            let message = EbError::Expired.to_string();
+            mark(
+                state,
+                &consent.connection_id,
+                Some("expired"),
+                Some(&message),
+                None,
+            )
+            .await?;
+            Ok(None)
+        }
         Ok(false) => Ok(consent.left_open()),
         Err(e) => match consent.left_open() {
             Some(_) => Err(e),
@@ -1384,7 +1394,9 @@ pub async fn sync_connection(
     match read(state, &eb, connection_id, psu, just_connected).await {
         Ok(report) => {
             sqlx::query(
-                "UPDATE bank_connections SET status = 'active', last_sync_at = ?, last_error = NULL, paused_until = NULL
+                "UPDATE bank_connections SET last_sync_at = ?, paused_until = NULL,
+                     status = CASE status WHEN 'expired' THEN status ELSE 'active' END,
+                     last_error = CASE status WHEN 'expired' THEN last_error END
                  WHERE id = ?",
             )
             .bind(now())
@@ -1428,12 +1440,13 @@ async fn mark(
     sqlx::query(
         "UPDATE bank_connections SET status = COALESCE(?, status), last_error = ?,
              paused_until = COALESCE(?, paused_until)
-         WHERE id = ?",
+         WHERE id = ? AND (status <> 'expired' OR ? = 'expired')",
     )
     .bind(status)
     .bind(error)
     .bind(paused_until)
     .bind(connection_id)
+    .bind(status)
     .execute(&state.db)
     .await?;
     Ok(())
