@@ -172,12 +172,15 @@ impl Sync {
             self.stored = changed;
         } else if let Write::Goal(goal, _) | Write::Delete(goal) = write {
             // A weighting replaces all weights of an account, so it only fits
-            // the goals it was made for.
-            self.waiting.retain(|w| match w {
-                Write::Weighting(account, _) => {
-                    self.stored.rank(goal, *account) == changed.rank(goal, *account)
+            // the goals as they were when it was made.
+            let mut kept = self.stored.clone();
+            self.waiting.retain(|w| {
+                changed.apply(w);
+                kept.apply(w);
+                match w {
+                    Write::Weighting(account, _) => kept.rank(goal, *account) == changed.rank(goal, *account),
+                    _ => true,
                 }
-                _ => true,
             });
         }
     }
@@ -1702,6 +1705,26 @@ mod tests {
             left(Write::Weighting(Uuid::from_u128(1), GoalWeighting::default())),
             [1, 2]
         );
+    }
+
+    #[test]
+    fn a_weighting_is_judged_by_the_goals_when_it_was_made() {
+        let weigh = |account| Write::Weighting(Uuid::from_u128(account), GoalWeighting::default());
+        // The second change of the list links account 2 as well.
+        let mut open = sync(&[1], &[60]);
+        open.waiting.extend([link(&[1, 2]), link(&[2, 1]), weigh(2)]);
+        open.settle(false);
+        assert_eq!(open.waiting.len(), 2);
+        // The goal gets the account, but not the priority it was weighed in.
+        let mut open = sync(&[], &[]);
+        let first = UpdateSavingsGoal {
+            priority: Some(1),
+            ..UpdateSavingsGoal::default()
+        };
+        open.waiting
+            .extend([Write::Goal(Uuid::from_u128(9), first), link(&[1]), weigh(1)]);
+        open.settle(false);
+        assert_eq!(open.waiting.len(), 1);
     }
 
     #[test]
