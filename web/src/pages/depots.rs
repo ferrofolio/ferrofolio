@@ -217,10 +217,11 @@ impl Position {
     /// `parts` hold the same security in accounts of the same currency.
     pub fn of(key: Option<SumKey>, parts: Vec<Holding>) -> Self {
         let sum = |amount: fn(&Holding) -> Option<Money>| {
-            parts
-                .iter()
-                .filter_map(amount)
-                .reduce(|a, b| Money::new(a.amount + b.amount, a.currency))
+            let mut amounts = parts.iter().filter_map(amount);
+            let first = amounts.next()?;
+            amounts.try_fold(first, |a, b| {
+                Some(Money::new(a.amount.checked_add(b.amount)?, a.currency))
+            })
         };
         let value = sum(|h| h.value.or(h.cost_basis));
         let value_base = sum(|h| h.value.map_or(h.cost_base, |_| h.value_base))
@@ -240,6 +241,13 @@ impl Position {
     pub fn market_value(&self) -> Option<Money> {
         self.value
             .filter(|_| self.parts.iter().any(|h| h.value.is_some()))
+    }
+
+    /// Whether the value adds up current prices and purchase costs, or leaves
+    /// out a part without either.
+    pub fn partly_priced(&self) -> bool {
+        let unpriced = |h: &Holding| h.value.is_none() && !h.quantity.is_zero();
+        self.market_value().is_some() && self.parts.iter().any(unpriced)
     }
 
     pub fn depot_count(&self) -> usize {
@@ -292,8 +300,7 @@ pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
 #[derive(Clone, PartialEq)]
 pub struct Shown {
     pub depots: Vec<Account>,
-    /// How many there are, hidden ones included.
-    pub total: usize,
+    hidden: Vec<Uuid>,
     /// `None` when no depot is hidden.
     pub filter: Option<Vec<Uuid>>,
     pub label: String,
@@ -302,29 +309,45 @@ pub struct Shown {
 impl Shown {
     fn of(depots: &[Account], hidden: &HashSet<Uuid>) -> Self {
         let shown = visible(depots, hidden);
-        let all = shown.len() == depots.len();
+        let hidden: Vec<Uuid> = depots
+            .iter()
+            .map(|a| a.id)
+            .filter(|id| shown.iter().all(|a| a.id != *id))
+            .collect();
         let label = match shown.as_slice() {
-            _ if all => "Alle Depots".to_owned(),
+            _ if hidden.is_empty() => "Alle Depots".to_owned(),
             [one] => format!("Nur {}", one.name),
             some => format!("{} von {} Depots", some.len(), depots.len()),
         };
         Self {
-            filter: (!all).then(|| shown.iter().map(|a| a.id).collect()),
-            total: depots.len(),
+            filter: (!hidden.is_empty()).then(|| shown.iter().map(|a| a.id).collect()),
+            hidden,
             depots: shown,
             label,
         }
     }
 
+    /// How many depots there are, hidden ones included.
+    pub fn total(&self) -> usize {
+        self.depots.len() + self.hidden.len()
+    }
+
+    /// Whether a list of what is on `accounts` has to name them: with a
+    /// single depot, everything is expected to be there.
+    pub fn names_accounts(&self, mut accounts: impl Iterator<Item = Uuid>) -> bool {
+        self.total() > 1 || accounts.any(|id| self.depots.iter().all(|a| a.id != id))
+    }
+
     /// Whether to list what belongs to `account`. Savings plans can be on
-    /// accounts that are no depots; they show as long as nothing is hidden.
+    /// accounts that are no depots: without a switch to bring them back, they
+    /// always show.
     pub fn covers(&self, account: Uuid) -> bool {
-        self.filter.as_ref().is_none_or(|ids| ids.contains(&account))
+        !self.hidden.contains(&account)
     }
 
     /// Why a list is empty although there are depots.
     pub fn notice(&self) -> Option<&'static str> {
-        (self.total > 0 && self.depots.is_empty())
+        (self.total() > 0 && self.depots.is_empty())
             .then_some("Alle Depots sind ausgeblendet. Blende oben mindestens eines ein.")
     }
 
@@ -394,16 +417,6 @@ impl DepotView {
         }
     }
 
-    /// Shows a savings plan's account. If that is no depot, it has no switch,
-    /// and its plans show only while nothing is hidden.
-    pub fn show_plan(self, account: Uuid, depots: &[Account]) {
-        if depots.iter().any(|a| a.id == account) {
-            self.show(account);
-        } else {
-            self.show_all(depots);
-        }
-    }
-
     fn toggle(self, id: Uuid) {
         self.hidden.update(|h| {
             if !h.remove(&id) {
@@ -413,9 +426,8 @@ impl DepotView {
     }
 
     fn show_all(self, depots: &[Account]) {
-        let _ = self
-            .hidden
-            .try_update(|h| h.retain(|id| depots.iter().all(|a| a.id != *id)));
+        self.hidden
+            .update(|h| h.retain(|id| depots.iter().all(|a| a.id != *id)));
     }
 
     fn show_only(self, id: Uuid, depots: &[Account]) {
@@ -432,6 +444,12 @@ impl DepotView {
             .update(|h| h.retain(|id| position.parts.iter().all(|p| p.account_id != *id)));
         self.unfolded.update(|u| u.extend(position.key.clone()));
         self.revealed.set(position.key.clone());
+    }
+
+    /// Forgets the security to scroll to, if the page was left before it
+    /// was listed.
+    pub fn forget_revealed(self) {
+        let _ = self.revealed.try_set(None);
     }
 
     /// Whether to scroll to this security now; only true once.
@@ -609,21 +627,36 @@ mod tests {
     }
 
     #[test]
-    fn a_savings_plan_on_another_account_shows_unless_depots_are_chosen() {
+    fn a_savings_plan_shows_unless_its_depot_is_hidden() {
         let all = [depot(1, eur("1")), depot(2, eur("2"))];
-        let covers = |hidden: &[u128], account| {
-            Shown::of(&all, &hidden.iter().copied().map(Uuid::from_u128).collect())
+        let covers = |depots: &[Account], hidden: &[u128], account| {
+            Shown::of(depots, &hidden.iter().copied().map(Uuid::from_u128).collect())
                 .covers(Uuid::from_u128(account))
         };
-        assert!(covers(&[], 1));
-        assert!(covers(&[], 9));
-        assert!(!covers(&[1], 1));
-        assert!(covers(&[1], 2));
-        assert!(!covers(&[1], 9));
+        assert!(covers(&all, &[], 1));
+        assert!(!covers(&all, &[1], 1));
+        assert!(covers(&all, &[1], 2));
+        assert!(covers(&all[..1], &[1], 1));
+        // No depot: nothing on the page could bring it back.
+        for hidden in [&[][..], &[1], &[1, 2], &[9]] {
+            assert!(covers(&all, hidden, 9));
+        }
     }
 
     fn ids(accounts: &[Account]) -> Vec<u128> {
         accounts.iter().map(|a| a.id.as_u128()).collect()
+    }
+
+    #[test]
+    fn plans_name_their_account_unless_it_is_the_only_depot() {
+        let all = [depot(1, eur("1")), depot(2, eur("2"))];
+        let named = |depots: &[Account], plans: &[u128]| {
+            Shown::of(depots, &HashSet::new()).names_accounts(plans.iter().copied().map(Uuid::from_u128))
+        };
+        assert!(named(&all, &[1]));
+        assert!(!named(&all[..1], &[1, 1]));
+        assert!(named(&all[..1], &[1, 9]));
+        assert!(named(&[], &[8, 9]));
     }
 
     #[test]
@@ -739,6 +772,7 @@ mod tests {
         assert_eq!(bayer.value_base, Some(eur("35")));
         assert_eq!(bayer.gain, Some(eur("0")));
         assert_eq!(bayer.invested, dec("35"));
+        assert!(!bayer.partly_priced());
 
         let one = positions(&holdings, &[a]);
         assert_eq!(one.len(), 2);
@@ -788,6 +822,27 @@ mod tests {
     }
 
     #[test]
+    fn a_sold_out_part_needs_no_price() {
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let held = holding(&a, "Apple", Some(1), "4", "50");
+        let mut sold_out = holding(&b, "Apple", Some(1), "0", "0");
+        (sold_out.price, sold_out.value, sold_out.value_base, sold_out.gain) = (None, None, None, None);
+        assert!(!positions(&[held, sold_out], &[a, b])[0].partly_priced());
+    }
+
+    #[test]
+    fn amounts_too_large_to_add_up_have_no_sum() {
+        let (a, b) = (depot(1, usd("0")), depot(2, usd("0")));
+        let holdings = [&a, &b].map(|d| Holding {
+            value_base: Some(Money::new(Decimal::MAX, Currency::EUR)),
+            ..holding(d, "Apple", Some(1), "1", "5")
+        });
+        let all = positions(&holdings, &[a, b]);
+        assert_eq!(all[0].value, Some(usd("20")));
+        assert_eq!(all[0].value_base, None);
+    }
+
+    #[test]
     fn a_symbol_entered_twice_in_a_depot_counts_in_the_sum_of_several() {
         let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
         let holdings = [
@@ -829,10 +884,12 @@ mod tests {
         // The same percentage as in the totals of these depots.
         assert_eq!(all[0].invested, dec("130"));
         assert_eq!(all[0].market_value(), Some(eur("150")));
+        assert!(all[0].partly_priced());
 
         let at_cost = positions(std::slice::from_ref(&unpriced), std::slice::from_ref(&b));
         assert_eq!(at_cost[0].value, Some(eur("50")));
         assert_eq!(at_cost[0].market_value(), None);
+        assert!(!at_cost[0].partly_priced());
 
         unpriced.cost_basis = None;
         let alone = positions(&[unpriced], &[b]);
@@ -1030,30 +1087,6 @@ mod tests {
     }
 
     #[test]
-    fn a_saved_plan_shows_on_whatever_account_it_is() {
-        let owner = Owner::new();
-        owner.set();
-        let all = [depot(1, eur("1")), depot(2, eur("2")), depot(3, eur("3"))];
-        let elsewhere = Uuid::from_u128(9);
-        let shown_after = |account: u128| {
-            let view = DepotView {
-                hidden: RwSignal::new(HashSet::from([all[0].id, all[1].id, elsewhere])),
-                unfolded: RwSignal::new(HashSet::new()),
-                revealed: RwSignal::new(None),
-            };
-            let account = Uuid::from_u128(account);
-            view.show_plan(account, &all);
-            assert!(view.shown(&all).covers(account));
-            assert!(view.hidden.get_untracked().contains(&elsewhere));
-            ids(&view.shown(&all).depots)
-        };
-        assert_eq!(shown_after(1), [1, 3]);
-        assert_eq!(shown_after(3), [3]);
-        // No depot, so no switch of its own.
-        assert_eq!(shown_after(7), [1, 2, 3]);
-    }
-
-    #[test]
     fn the_choice_of_depots_leaves_other_portfolios_alone() {
         let owner = Owner::new();
         owner.set();
@@ -1084,6 +1117,9 @@ mod tests {
         assert_eq!(view.unfolded.get_untracked(), HashSet::from([key.clone()]));
         assert!(!view.take_revealed(&("SYMBOL:1".into(), Currency::USD)));
         assert!(view.take_revealed(&key));
+        assert!(!view.take_revealed(&key));
+        view.reveal(apple);
+        view.forget_revealed();
         assert!(!view.take_revealed(&key));
 
         view.show_only(all[2].id, &all);

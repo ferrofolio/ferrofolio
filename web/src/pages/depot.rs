@@ -21,6 +21,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let nav = Nav::get();
     let choice = DepotView::get();
+    on_cleanup(move || choice.forget_revealed());
     let version = RwSignal::new(0u32);
     let data = LocalResource::new(move || {
         version.track();

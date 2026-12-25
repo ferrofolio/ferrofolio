@@ -329,6 +329,9 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                         class.to_owned()
                     };
                     let value = p.market_value().as_ref().map(money).unwrap_or_else(|| "–".into());
+                    let note = p.partly_priced().then(|| view! {
+                        <div class="text-muted-foreground text-xs" title="Ohne Kurs zählt der Einstand, falls er bekannt ist.">"teils ohne Kurs"</div>
+                    });
                     let gain = p.gain.map(|g| {
                         let (text, class) = signed(&g);
                         let pct = percent(g.amount, p.invested).unwrap_or(text);
@@ -356,6 +359,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                             </div>
                             <div class="shrink-0 text-right">
                                 <div class="tabular-nums font-medium">{value}</div>
+                                {note}
                                 {gain}
                             </div>
                         </button>

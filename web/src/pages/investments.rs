@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 use super::dashboard::{chrono_date, from_key, key};
 use super::depots::{
-    DepotView, Position, Shown, SumKey, account_picked, depots, draft_depots, keep_position, positions,
+    DepotView, Position, Shown, SumKey, account_picked, draft_depots, keep_position, positions,
 };
 use super::detail::InlineForm;
 use crate::api;
@@ -312,7 +312,7 @@ pub fn Holdings(
     let empty = Memo::new(move |_| listed.with(Vec::is_empty));
     let empty_text = move || {
         shown.with(|s| {
-            let none = match s.total {
+            let none = match s.total() {
                 _ if !can_edit => "Noch keine Positionen.",
                 0 => {
                     "Noch keine Positionen. Lege oben ein Depot an und trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
@@ -346,7 +346,7 @@ pub fn Holdings(
             }
         });
     };
-    let several_depots = move || shown.with(|s| s.total > 1);
+    let several_depots = move || shown.with(|s| s.total() > 1);
     let account_name = move |id: Uuid| {
         accounts
             .iter()
@@ -923,6 +923,7 @@ pub fn SavingsPlans(
 ) -> impl IntoView {
     let form = expect_context::<DepotForms>().plan;
     let adding = form.open;
+    let named = shown.with_untracked(|s| s.names_accounts(plans.iter().map(|p| p.account_id)));
     let listed = Memo::new(move |_| {
         shown.with(|s| {
             plans
@@ -933,7 +934,6 @@ pub fn SavingsPlans(
         })
     });
     let for_form = StoredValue::new((accounts.clone(), holdings));
-    let several_depots = move || shown.with(|s| s.total > 1);
     view! {
         <Card>
             <CardHeader>
@@ -952,9 +952,8 @@ pub fn SavingsPlans(
             <CardContent class="grid gap-3">
                 {move || adding.get().then(|| {
                     let (accounts, holdings) = for_form.get_value();
-                    let options = draft_depots(form, &accounts, &holdings, shown);
-                    let depots = depots(&accounts, &holdings);
-                    view! { <AddPlan pid options depots holdings form done=form.done(reload) /> }
+                    let depots = draft_depots(form, &accounts, &holdings, shown);
+                    view! { <AddPlan pid depots holdings form done=form.done(reload) /> }
                 })}
                 <Show when=move || listed.with(Vec::is_empty)>
                     <p class="text-muted-foreground text-sm">
@@ -967,7 +966,7 @@ pub fn SavingsPlans(
                     children=move |p| {
                         let depot = accounts
                             .iter()
-                            .find(|a| several_depots() && a.id == p.account_id)
+                            .find(|a| named && a.id == p.account_id)
                             .map(|a| a.name.clone());
                         view! { <PlanRow pid plan=p depot can_edit reload /> }
                     }
@@ -981,7 +980,7 @@ pub fn SavingsPlans(
 fn PlanRow(
     pid: Uuid,
     plan: SavingsPlan,
-    /// Its name, when there are several.
+    /// Its name, unless there is only one.
     depot: Option<String>,
     can_edit: bool,
     reload: Callback<()>,
@@ -1068,9 +1067,7 @@ fn PlanRow(
 #[component]
 fn AddPlan(
     pid: Uuid,
-    /// The accounts to choose from, not all of them depots.
-    options: Vec<(String, String)>,
-    depots: Vec<Account>,
+    depots: Vec<(String, String)>,
     holdings: Vec<Holding>,
     form: InlineForm,
     done: Callback<()>,
@@ -1083,7 +1080,7 @@ fn AddPlan(
     }
     let pending = form.pending;
     let error = form.error;
-    let no_account = no_account(&options);
+    let no_account = no_account(&depots);
     keep_position(form, &holdings);
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
@@ -1141,14 +1138,13 @@ fn AddPlan(
         pending.set(true);
         error.set(None);
         let failed = form.failed();
-        let depots = depots.clone();
         spawn_local(async move {
             let res =
                 api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await;
             let _ = pending.try_set(false);
             match res {
                 Ok(_) => {
-                    choice.show_plan(account_id, &depots);
+                    choice.show(account_id);
                     let _ = done.try_run(());
                 }
                 Err(e) => failed(e.into()),
@@ -1157,7 +1153,7 @@ fn AddPlan(
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2" on:submit=submit>
-            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options on:change=move |_| account_picked(form) /></Field>
+            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots on:change=move |_| account_picked(form) /></Field>
             <Field label="Position" r#for="sp_holding">
                 {move || view! { <Select id="sp_holding" value=holding options=holding_options.get() on:change=move |_| error.set(None) /> }}
             </Field>
