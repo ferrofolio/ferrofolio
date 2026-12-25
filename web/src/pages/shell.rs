@@ -5,7 +5,6 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use uuid::Uuid;
 
-use super::banking::OpenConsents;
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -229,12 +228,12 @@ pub fn Shell() -> impl IntoView {
     let page = RwSignal::new(Page::from_hash(&current_hash()));
     let nav_ctx = Nav(page);
     provide_context(nav_ctx);
+    provide_context(super::banking::OpenConsents::default());
     let portfolios = Portfolios {
         list: RwSignal::new(Vec::new()),
         selected: RwSignal::new(None),
     };
     provide_context(portfolios);
-    provide_context(OpenConsents(RwSignal::new(Vec::new())));
     // Typed addresses, bookmarks and the back button: a detail page brings
     // its portfolio along.
     let hash_listener = window_event_listener(leptos::ev::hashchange, move |_| {

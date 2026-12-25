@@ -807,132 +807,6 @@ fn giro_reads(m: &Shared) -> Vec<Option<String>> {
 }
 
 #[tokio::test]
-async fn a_refused_end_of_the_consent_is_reported() {
-    for what in ["connection", "application"] {
-        let m: Shared = Arc::default();
-        let s = Server::new(&mock(m.clone()).await).await;
-        let c = s.customer().await;
-        let t = Some(c.token.as_str());
-        let connections = format!("{}/connections", c.base);
-        let connection = s.connect_bank(&m, &c).await;
-        let uri = match what {
-            "connection" => format!("{connections}/{connection}"),
-            _ => "/api/v1/enable-banking/app".to_owned(),
-        };
-
-        // Out of reach for now: nothing is lost, so it can be tried again.
-        for error in [
-            (StatusCode::BAD_GATEWAY, "ASPSP_ERROR"),
-            (StatusCode::REQUEST_TIMEOUT, ""),
-            (StatusCode::BAD_REQUEST, "ASPSP_TIMEOUT"),
-            (StatusCode::TOO_MANY_REQUESTS, ""),
-        ] {
-            m.lock().unwrap().end_error = Some(error);
-            let (status, body, _) = s.call(Method::DELETE, &uri, t, None).await;
-            assert_eq!(status, 502, "{what}, {error:?}: {body}");
-            let list = s.ok(Method::GET, &connections, t, None).await;
-            assert_eq!(list.as_array().unwrap().len(), 1, "{what}, {error:?}");
-        }
-
-        m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
-        let body = s.ok(Method::DELETE, &uri, t, None).await;
-        let open = json!([{"bank_name": "Testbank", "valid_until": "2099-01-01T00:00:00Z"}]);
-        assert_eq!(body["open_consents"], open, "{what}");
-        let list = s.ok(Method::GET, &connections, t, None).await;
-        assert_eq!(list, json!([]), "{what}");
-    }
-}
-
-#[tokio::test]
-async fn a_consent_that_is_over_is_not_reported() {
-    // Enable Banking says so when it is asked to end the consent …
-    let m: Shared = Arc::default();
-    let s = Server::new(&mock(m.clone()).await).await;
-    let c = s.customer().await;
-    let t = Some(c.token.as_str());
-    let connection = s.connect_bank(&m, &c).await;
-    let uri = format!("{}/connections/{connection}", c.base);
-    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "CLOSED_SESSION"));
-    let body = s.ok(Method::DELETE, &uri, t, None).await;
-    assert_eq!(body, json!({"open_consents": []}));
-
-    // … or said so earlier, and now refuses for another reason.
-    let connection = s.connect_bank(&m, &c).await;
-    let uri = format!("{}/connections/{connection}", c.base);
-    m.lock().unwrap().revoked = true;
-    s.call(Method::POST, &format!("{uri}/sync"), t, None).await;
-    let connections = format!("{}/connections", c.base);
-    let list = s.ok(Method::GET, &connections, t, None).await;
-    assert_eq!(list[0]["status"], "expired");
-    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
-    let body = s.ok(Method::DELETE, &uri, t, None).await;
-    assert_eq!(body, json!({"open_consents": []}));
-
-    // An outage does not matter then either.
-    m.lock().unwrap().revoked = false;
-    let connection = s.connect_bank(&m, &c).await;
-    let uri = format!("{}/connections/{connection}", c.base);
-    m.lock().unwrap().revoked = true;
-    s.call(Method::POST, &format!("{uri}/sync"), t, None).await;
-    m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
-    let body = s.ok(Method::DELETE, &uri, t, None).await;
-    assert_eq!(body, json!({"open_consents": []}));
-}
-
-#[tokio::test]
-async fn banks_can_be_disconnected_after_bank_sync_was_turned_off() {
-    for what in ["connection", "application"] {
-        let m: Shared = Arc::default();
-        let mut s = Server::new(&mock(m.clone()).await).await;
-        let c = s.customer().await;
-        let t = Some(c.token.as_str());
-        let connection = s.connect_bank(&m, &c).await;
-        s.turn_bank_sync_off();
-        let uri = match what {
-            "connection" => format!("{}/connections/{connection}", c.base),
-            _ => "/api/v1/enable-banking/app".to_owned(),
-        };
-        let body = s.ok(Method::DELETE, &uri, t, None).await;
-        assert_eq!(
-            body["open_consents"][0]["bank_name"], "Testbank",
-            "{what}: {body}"
-        );
-        assert!(m.lock().unwrap().deleted.is_empty(), "{what}");
-    }
-}
-
-#[tokio::test]
-async fn a_bank_connected_while_the_application_is_removed_is_disconnected_too() {
-    let m: Shared = Arc::default();
-    let s = Server::new(&mock(m.clone()).await).await;
-    let c = s.customer().await;
-    let t = Some(c.token.as_str());
-    s.connect_bank(&m, &c).await;
-    let bank = json!({"bank_name": "Testbank", "country": "DE"});
-    s.ok(Method::POST, &format!("{}/connections", c.base), t, Some(bank))
-        .await;
-    let state = m.lock().unwrap().state.clone().unwrap();
-
-    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
-    m.lock().unwrap().hold_end = Some(hold.clone());
-    let remove = s.ok(Method::DELETE, "/api/v1/enable-banking/app", t, None);
-    let login = async {
-        hold.0.notified().await;
-        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
-        s.call(Method::GET, &callback, None, None).await;
-        hold.1.notify_one();
-    };
-    let (body, ()) = tokio::join!(remove, login);
-    assert_eq!(body, json!({"open_consents": []}));
-    // The login ends the session it replaces as well.
-    assert_eq!(m.lock().unwrap().deleted.len(), 3);
-    let list = s
-        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
-        .await;
-    assert_eq!(list, json!([]));
-}
-
-#[tokio::test]
 async fn the_first_sync_loads_the_whole_history() {
     let m: Shared = Arc::default();
     let s = Server::new(&mock(m.clone()).await).await;
@@ -1469,6 +1343,132 @@ fn enable_banking_settings_are_checked() {
     assert!(config(&[("ENABLE_BANKING_SYNC", "30m")]).is_err());
     assert!(config(&[("ENABLE_BANKING_URL", "http://eb.example")]).is_err());
     assert!(config(&[("ENABLE_BANKING_URL", "http://127.0.0.1:9000")]).is_ok());
+}
+
+#[tokio::test]
+async fn a_refused_end_of_the_consent_is_reported() {
+    for what in ["connection", "application"] {
+        let m: Shared = Arc::default();
+        let s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let connections = format!("{}/connections", c.base);
+        let connection = s.connect_bank(&m, &c).await;
+        let uri = match what {
+            "connection" => format!("{connections}/{connection}"),
+            _ => "/api/v1/enable-banking/app".to_owned(),
+        };
+
+        // Out of reach for now: nothing is lost, so it can be tried again.
+        for error in [
+            (StatusCode::BAD_GATEWAY, "ASPSP_ERROR"),
+            (StatusCode::REQUEST_TIMEOUT, ""),
+            (StatusCode::BAD_REQUEST, "ASPSP_TIMEOUT"),
+            (StatusCode::TOO_MANY_REQUESTS, ""),
+        ] {
+            m.lock().unwrap().end_error = Some(error);
+            let (status, body, _) = s.call(Method::DELETE, &uri, t, None).await;
+            assert_eq!(status, 502, "{what}, {error:?}: {body}");
+            let list = s.ok(Method::GET, &connections, t, None).await;
+            assert_eq!(list.as_array().unwrap().len(), 1, "{what}, {error:?}");
+        }
+
+        m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
+        let body = s.ok(Method::DELETE, &uri, t, None).await;
+        let open = json!([{"bank_name": "Testbank", "valid_until": "2099-01-01T00:00:00Z"}]);
+        assert_eq!(body["open_consents"], open, "{what}");
+        let list = s.ok(Method::GET, &connections, t, None).await;
+        assert_eq!(list, json!([]), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_consent_that_is_over_is_not_reported() {
+    // Enable Banking says so when it is asked to end the consent …
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let uri = format!("{}/connections/{connection}", c.base);
+    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "CLOSED_SESSION"));
+    let body = s.ok(Method::DELETE, &uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+
+    // … or said so earlier, and now refuses for another reason.
+    let connection = s.connect_bank(&m, &c).await;
+    let uri = format!("{}/connections/{connection}", c.base);
+    m.lock().unwrap().revoked = true;
+    s.call(Method::POST, &format!("{uri}/sync"), t, None).await;
+    let connections = format!("{}/connections", c.base);
+    let list = s.ok(Method::GET, &connections, t, None).await;
+    assert_eq!(list[0]["status"], "expired");
+    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
+    let body = s.ok(Method::DELETE, &uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+
+    // An outage does not matter then either.
+    m.lock().unwrap().revoked = false;
+    let connection = s.connect_bank(&m, &c).await;
+    let uri = format!("{}/connections/{connection}", c.base);
+    m.lock().unwrap().revoked = true;
+    s.call(Method::POST, &format!("{uri}/sync"), t, None).await;
+    m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+    let body = s.ok(Method::DELETE, &uri, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+}
+
+#[tokio::test]
+async fn banks_can_be_disconnected_after_bank_sync_was_turned_off() {
+    for what in ["connection", "application"] {
+        let m: Shared = Arc::default();
+        let mut s = Server::new(&mock(m.clone()).await).await;
+        let c = s.customer().await;
+        let t = Some(c.token.as_str());
+        let connection = s.connect_bank(&m, &c).await;
+        s.turn_bank_sync_off();
+        let uri = match what {
+            "connection" => format!("{}/connections/{connection}", c.base),
+            _ => "/api/v1/enable-banking/app".to_owned(),
+        };
+        let body = s.ok(Method::DELETE, &uri, t, None).await;
+        assert_eq!(
+            body["open_consents"][0]["bank_name"], "Testbank",
+            "{what}: {body}"
+        );
+        assert!(m.lock().unwrap().deleted.is_empty(), "{what}");
+    }
+}
+
+#[tokio::test]
+async fn a_bank_connected_while_the_application_is_removed_is_disconnected_too() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    let bank = json!({"bank_name": "Testbank", "country": "DE"});
+    s.ok(Method::POST, &format!("{}/connections", c.base), t, Some(bank))
+        .await;
+    let state = m.lock().unwrap().state.clone().unwrap();
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let remove = s.ok(Method::DELETE, "/api/v1/enable-banking/app", t, None);
+    let login = async {
+        hold.0.notified().await;
+        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+        s.call(Method::GET, &callback, None, None).await;
+        hold.1.notify_one();
+    };
+    let (body, ()) = tokio::join!(remove, login);
+    assert_eq!(body, json!({"open_consents": []}));
+    // The login ends the session it replaces as well.
+    assert_eq!(m.lock().unwrap().deleted.len(), 3);
+    let list = s
+        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+        .await;
+    assert_eq!(list, json!([]));
 }
 
 #[tokio::test]

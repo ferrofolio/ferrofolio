@@ -226,8 +226,8 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
 
 /// Consents that could not be ended. The backend does not know them any
 /// more, so they outlive the page that asked for it.
-#[derive(Clone, Copy)]
-pub struct OpenConsents(pub RwSignal<Vec<OpenConsent>>);
+#[derive(Clone, Copy, Default)]
+pub struct OpenConsents(RwSignal<Vec<OpenConsent>>);
 
 impl OpenConsents {
     fn add(self, consents: Vec<OpenConsent>) {
