@@ -354,6 +354,30 @@ async fn cookie_sessions_need_the_csrf_header_to_change_data() {
 }
 
 #[tokio::test]
+async fn a_login_method_can_be_removed_while_something_else_is_stored() {
+    let s = TestServer::new(&[]).await;
+    let token = s.user("alice", None).await;
+    let passkey = uuid::Uuid::now_v7();
+    sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, passkey) SELECT ?, id, 'passkey', '{}' FROM users",
+    )
+    .bind(passkey.to_string())
+    .execute(&s.db)
+    .await
+    .unwrap();
+
+    let other = s.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let uri = format!("/api/v1/auth/credentials/{passkey}");
+    let remove = s.send(Method::DELETE, &uri, Some(&token), None);
+    let finish = async {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        other.commit().await.unwrap();
+    };
+    let (res, ()) = tokio::join!(remove, finish);
+    assert_eq!(res.status, 204, "{}", res.body);
+}
+
+#[tokio::test]
 async fn portfolios_are_private_until_shared() {
     let s = TestServer::new(&[("SIGNUP", "open")]).await;
     let alice = s.user("alice", None).await;
