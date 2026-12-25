@@ -197,13 +197,19 @@ fn per_currency(amounts: impl Iterator<Item = Money>) -> Vec<Money> {
     sums.into_iter().map(|(c, a)| Money::new(a, c)).collect()
 }
 
+/// Whether a position adds nothing to any sum, e.g. after a sale.
+fn is_empty(h: &Holding) -> bool {
+    h.quantity.is_zero() && h.cost_basis.is_none_or(|c| c.amount.is_zero())
+}
+
 /// One security with its positions in the depots shown, at least one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Position {
     /// None if nothing says what the position holds.
     pub key: Option<SumKey>,
     pub parts: Vec<Holding>,
-    pub quantity: Decimal,
+    /// None if it is too large to represent.
+    pub quantity: Option<Decimal>,
     /// Positions without a price count with their purchase cost.
     pub value: Option<Money>,
     /// `value` in the base currency; none without a price or an exchange rate.
@@ -227,7 +233,9 @@ impl Position {
         let value_base = sum(|h| h.value.map_or(h.cost_base, |_| h.value_base))
             .filter(|_| parts.iter().any(|h| h.value_base.is_some()));
         Self {
-            quantity: parts.iter().map(|h| h.quantity).sum(),
+            quantity: parts
+                .iter()
+                .try_fold(Decimal::ZERO, |sum, h| sum.checked_add(h.quantity)),
             value,
             value_base,
             gain: sum(|h| h.gain),
@@ -246,8 +254,19 @@ impl Position {
     /// Whether the value adds up current prices and purchase costs, or leaves
     /// out a part without either.
     pub fn partly_priced(&self) -> bool {
-        let unpriced = |h: &Holding| h.value.is_none() && !h.quantity.is_zero();
+        let unpriced = |h: &Holding| h.value.is_none() && !is_empty(h);
         self.market_value().is_some() && self.parts.iter().any(unpriced)
+    }
+
+    /// The parts to describe the position by: without empty ones, unless
+    /// there are no others.
+    pub fn counting(&self) -> Vec<&Holding> {
+        let counting: Vec<_> = self.parts.iter().filter(|h| !is_empty(h)).collect();
+        if counting.is_empty() {
+            self.parts.iter().collect()
+        } else {
+            counting
+        }
     }
 
     pub fn depot_count(&self) -> usize {
@@ -446,7 +465,7 @@ impl DepotView {
         self.revealed.set(position.key.clone());
     }
 
-    /// Forgets the security to scroll to, if the page was left before it
+    /// Forgets the security to scroll to: the user went elsewhere before it
     /// was listed.
     pub fn forget_revealed(self) {
         let _ = self.revealed.try_set(None);
@@ -767,7 +786,7 @@ mod tests {
         assert_eq!(names, ["adidas", "Bayer", "Zalando"]);
         let bayer = &all[1];
         assert_eq!(bayer.parts.len(), 2);
-        assert_eq!(bayer.quantity, dec("3.5"));
+        assert_eq!(bayer.quantity, Some(dec("3.5")));
         assert_eq!(bayer.value, Some(eur("35")));
         assert_eq!(bayer.value_base, Some(eur("35")));
         assert_eq!(bayer.gain, Some(eur("0")));
@@ -776,7 +795,7 @@ mod tests {
 
         let one = positions(&holdings, &[a]);
         assert_eq!(one.len(), 2);
-        assert_eq!(one[0].quantity, dec("1"));
+        assert_eq!(one[0].quantity, Some(dec("1")));
     }
 
     #[test]
@@ -827,18 +846,44 @@ mod tests {
         let held = holding(&a, "Apple", Some(1), "4", "50");
         let mut sold_out = holding(&b, "Apple", Some(1), "0", "0");
         (sold_out.price, sold_out.value, sold_out.value_base, sold_out.gain) = (None, None, None, None);
-        assert!(!positions(&[held, sold_out], &[a, b])[0].partly_priced());
+        let partly_priced = |sold_out: &Holding| {
+            positions(&[held.clone(), sold_out.clone()], &[a.clone(), b.clone()])[0].partly_priced()
+        };
+        assert!(!partly_priced(&sold_out));
+        // The totals of the server count a cost whatever the quantity.
+        sold_out.cost_basis = Some(eur("30"));
+        assert!(partly_priced(&sold_out));
+    }
+
+    #[test]
+    fn an_empty_part_says_nothing_about_the_price() {
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let held = holding(&a, "Apple", Some(1), "4", "50");
+        let mut sold_out = holding(&b, "Apple", Some(1), "0", "0");
+        (sold_out.price, sold_out.value, sold_out.value_base, sold_out.gain) = (None, None, None, None);
+        let shown = |holdings: &[Holding]| -> Vec<Uuid> {
+            let all = positions(holdings, &[a.clone(), b.clone()]);
+            all[0].counting().iter().map(|h| h.account_id).collect()
+        };
+        assert_eq!(shown(&[sold_out.clone(), held.clone()]), [a.id]);
+        assert_eq!(
+            shown(&[held.clone(), holding(&b, "Apple", Some(1), "1", "5")]),
+            [a.id, b.id]
+        );
+        assert_eq!(shown(std::slice::from_ref(&sold_out)), [b.id]);
     }
 
     #[test]
     fn amounts_too_large_to_add_up_have_no_sum() {
         let (a, b) = (depot(1, usd("0")), depot(2, usd("0")));
         let holdings = [&a, &b].map(|d| Holding {
+            quantity: Decimal::MAX,
             value_base: Some(Money::new(Decimal::MAX, Currency::EUR)),
             ..holding(d, "Apple", Some(1), "1", "5")
         });
         let all = positions(&holdings, &[a, b]);
         assert_eq!(all[0].value, Some(usd("20")));
+        assert_eq!(all[0].quantity, None);
         assert_eq!(all[0].value_base, None);
     }
 
@@ -853,7 +898,7 @@ mod tests {
         ];
         let all = positions(&holdings, &[a, b]);
         assert_eq!(all.len(), 1);
-        assert_eq!(all[0].quantity, dec("15"));
+        assert_eq!(all[0].quantity, Some(dec("15")));
         assert_eq!(all[0].depot_count(), 2);
     }
 
@@ -877,7 +922,7 @@ mod tests {
         (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
         let priced = holding(&a, "Apple", Some(1), "10", "80");
         let all = positions(&[priced, unpriced.clone()], &[a, b.clone()]);
-        assert_eq!(all[0].quantity, dec("14"));
+        assert_eq!(all[0].quantity, Some(dec("14")));
         assert_eq!(all[0].value, Some(eur("150")));
         assert_eq!(all[0].value_base, Some(eur("150")));
         assert_eq!(all[0].gain, Some(eur("20")));

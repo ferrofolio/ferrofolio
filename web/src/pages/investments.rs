@@ -111,11 +111,12 @@ pub fn signed(m: &Money) -> (String, &'static str) {
 }
 
 pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
-    (!whole.is_zero()).then(|| {
-        let p = (part / whole * Decimal::ONE_HUNDRED).round_dp(1);
-        let sign = if p > Decimal::ZERO { "+" } else { "" };
-        format!("{sign}{} %", p.to_string().replace('.', ","))
-    })
+    let p = part
+        .checked_div(whole)?
+        .checked_mul(Decimal::ONE_HUNDRED)?
+        .round_dp(1);
+    let sign = if p > Decimal::ZERO { "+" } else { "" };
+    Some(format!("{sign}{} %", p.to_string().replace('.', ",")))
 }
 
 pub fn source_label(source: &str) -> &str {
@@ -435,17 +436,22 @@ const ROW: &str =
 
 /// Quantity, price, value and gain of a position.
 fn figures(position: &Position) -> impl IntoView + use<> {
-    let first = &position.parts[0];
-    let quantity = position.quantity.normalize().to_string().replace('.', ",");
+    let parts = position.counting();
+    let first = parts[0];
+    let quantity = position
+        .quantity
+        .map_or("–".into(), |q| q.normalize().to_string().replace('.', ","));
     // Depots can value the same security differently, e.g. one by hand.
-    let same_price = position.parts.iter().all(|p| p.price == first.price);
+    let same_price = parts.iter().all(|p| p.price == first.price);
+    let source = |p: &Holding| (p.price_source.clone(), p.price_time, p.price_as_of);
+    let same_source = parts.iter().all(|p| source(p) == source(first));
     let price = match &first.price {
         Some(p) if same_price => money(p),
         None if same_price => "–".into(),
         _ => "verschieden".into(),
     };
     let price_note = match (&first.price_source, &first.price_time, first.price_as_of) {
-        _ if !same_price => String::new(),
+        _ if !same_price || !same_source => String::new(),
         (Some(src), Some(t), _) => format!("{}, {}", source_label(src), local_time(t)),
         (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format("%d.%m.%Y")),
         _ => String::new(),
@@ -477,7 +483,8 @@ fn figures(position: &Position) -> impl IntoView + use<> {
 
 /// What to know about the price; for several positions, of any of them.
 fn badges(position: &Position) -> impl IntoView + use<> {
-    let any = |test: fn(&Holding) -> bool| position.parts.iter().any(test);
+    let parts = position.counting();
+    let any = |test: fn(&Holding) -> bool| parts.iter().any(|h| test(h));
     view! {
         {any(|h| h.price.is_none()).then(|| view! { <Badge variant=BadgeVariant::Outline>"Kurs fehlt"</Badge> })}
         {any(|h| h.price_stale).then(|| view! { <Badge variant=BadgeVariant::Outline>"veraltet"</Badge> })}
@@ -1168,5 +1175,20 @@ fn AddPlan(
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
             <div class="sm:col-span-2"><Button submit=true disabled=pending>"Sparplan anlegen"</Button></div>
         </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentages_are_signed_and_none_without_a_usable_base() {
+        let pct = |part, whole| percent(Decimal::new(part, 2), Decimal::new(whole, 2));
+        assert_eq!(pct(500, 10_000).as_deref(), Some("+5,0 %"));
+        assert_eq!(pct(-1_234, 10_000).as_deref(), Some("-12,3 %"));
+        assert_eq!(pct(500, 0), None);
+        assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::ONE), None);
+        assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::new(1, 2)), None);
     }
 }

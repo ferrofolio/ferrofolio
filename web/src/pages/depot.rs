@@ -80,9 +80,12 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
                     {move || {
                         let d = d.clone();
                         match nav.0.get() {
-                            Page::Plans => view! {
-                                <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.summary.accounts shown can_edit reload />
-                            }.into_any(),
+                            Page::Plans => {
+                                choice.forget_revealed();
+                                view! {
+                                    <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.summary.accounts shown can_edit reload />
+                                }.into_any()
+                            }
                             _ => view! {
                                 <div class:hidden=move || shown.with(|s| s.notice().is_some())>
                                     <PerformanceCard pid shown />
