@@ -470,7 +470,7 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
 
 #[cfg(test)]
 mod tests {
-    use ferrofolio_types::portfolio::PriceMode;
+    use ferrofolio_types::portfolio::{GoalWeighting, PriceMode};
     use ferrofolio_types::{AccountKind, AssetClass, Currency};
 
     use super::*;
@@ -498,7 +498,7 @@ mod tests {
             archived: false,
             balance: None,
             value: Some(value),
-            allocations: Vec::new(),
+            goal_weighting: GoalWeighting::default(),
             interest: None,
         }
     }
