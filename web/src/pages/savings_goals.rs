@@ -341,7 +341,8 @@ impl Sync {
             goal = shown.goals.into_iter().find(|g| g.id == new.id);
             self.waiting.retain(|(write, _)| match write {
                 Write::Goal(id, ..) | Write::Delete(id) => *id != new.id,
-                _ => true,
+                Write::Weighting(_, _, goals) => goals.iter().all(|g| g.0 != new.id),
+                Write::Create(_) => true,
             });
         }
         self.failed = Some((write, reason));
@@ -2103,6 +2104,12 @@ mod tests {
         assert_eq!(refuse(rename), (1, Some(new_goal("Yacht"))));
         // The weighting was made without the goal the user had deleted again.
         assert_eq!(refuse(Write::Delete(new_goal("").id)), (2, None));
+        let retarget = SavingsGoal {
+            target: Money::new(Decimal::TEN, Currency::EUR),
+            ..new_goal("Boot")
+        };
+        let change = Write::between(new_goal("Boot"), retarget.clone()).unwrap();
+        assert_eq!(refuse(change), (1, Some(retarget)));
     }
 
     fn rename(open: &Sync, name: &str) -> Write {
