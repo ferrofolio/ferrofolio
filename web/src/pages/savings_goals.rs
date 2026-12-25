@@ -129,6 +129,8 @@ impl State {
 #[derive(Default)]
 struct Sync {
     stored: State,
+    /// `stored` may be wrong: a change failed, and so did reading it again.
+    stale: bool,
     waiting: VecDeque<Write>,
     /// The first waiting change is on its way.
     sending: bool,
@@ -156,6 +158,11 @@ impl Sync {
             self.waiting.pop_back();
         }
         self.waiting.push_back(write);
+    }
+
+    fn store(&mut self, stored: State) {
+        self.stored = stored;
+        self.stale = false;
     }
 
     /// Takes in the answer to the oldest change.
@@ -253,10 +260,11 @@ impl Savings {
     /// Takes over what the server has. Changes on their way stay visible.
     pub fn replace(self, summary: Summary) {
         if let Some(sync) = self.sync.try_get_value() {
-            sync.borrow_mut().stored = State {
+            let stored = State {
                 accounts: summary.accounts,
                 goals: summary.savings_goals.into_iter().map(|s| s.goal).collect(),
             };
+            sync.borrow_mut().store(stored);
             self.show(&sync.borrow());
         }
     }
@@ -294,11 +302,11 @@ impl Savings {
             loop {
                 let next = sync.borrow().waiting.front().cloned();
                 let Some(write) = next else { break };
-                if !sync.borrow().stored.fits(&write) {
+                if let Err(problem) = self.check(&sync, &write).await {
                     sync.borrow_mut().settle(false);
                     self.show(&sync.borrow());
                     if self.error.try_get_untracked().flatten().is_none() {
-                        let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
+                        let _ = self.error.try_set(Some((self.pid, problem)));
                     }
                     continue;
                 }
@@ -308,20 +316,36 @@ impl Savings {
                 if let Err(e) = result {
                     self.show(&sync.borrow());
                     let _ = self.error.try_set(Some((self.pid, e.into())));
-                    self.refresh().await;
+                    let _ = self.refresh().await;
                 }
             }
             sync.borrow_mut().sending = false;
         });
     }
 
-    /// A change may have been refused because someone else changed the same
-    /// goal. Without a connection, what was stored last stays.
-    async fn refresh(self) {
-        let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
-        if let Ok(summary) = self.latest(async || api::get(&uri).await).await {
-            self.replace(summary);
+    /// Whether a change can be sent.
+    async fn check(self, sync: &RefCell<Sync>, write: &Write) -> Result<(), Problem> {
+        let stale = sync.borrow().stale;
+        if stale {
+            self.refresh().await?;
         }
+        if sync.borrow().stored.fits(write) {
+            Ok(())
+        } else {
+            Err(GOALS_CHANGED.into())
+        }
+    }
+
+    /// Reads again what the server has after a change failed: someone else may
+    /// have changed the same goal, or only the answer got lost.
+    async fn refresh(self) -> Result<(), api::Error> {
+        let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
+        let read = self.latest(async || api::get(&uri).await).await;
+        if let (Err(_), Some(sync)) = (&read, self.sync.try_get_value()) {
+            sync.borrow_mut().stale = true;
+        }
+        self.replace(read?);
+        Ok(())
     }
 
     fn add_goal(self, goal: SavingsGoal) {
@@ -804,6 +828,7 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                         pending.set(false);
                         refocus([CREATE_BUTTON.to_owned()]);
                     }
+                    let _ = savings.refresh().await;
                 }
             }
         });

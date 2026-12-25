@@ -20,7 +20,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::{authorize, base_currency};
 use crate::savings_goals::{load_goals, load_weights};
@@ -379,7 +379,7 @@ pub async fn update_account(
         // Fails rather than replacing the terms a period still needs.
         crate::bookings::book_account(&state.db, &account_id.to_string(), today).await?;
     }
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
     let name = req
@@ -393,8 +393,6 @@ pub async fn update_account(
         .map(|v| clean_optional("institution", Some(v), 100))
         .transpose()?;
     let iban = req.iban.as_deref().map(|v| clean_iban(Some(v))).transpose()?;
-    // Checked before the first write: a transaction dropped after writing
-    // holds the write lock until its rollback, which runs later.
     let interest = req
         .interest
         .map(|i| i.map(check_interest).transpose())

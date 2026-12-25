@@ -133,7 +133,6 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             "",
             "/members",
             "/summary",
-            "/savings-goals",
             "/savings-plans",
             "/history",
             "/performance",
