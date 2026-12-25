@@ -11,5 +11,6 @@ pub mod interest;
 pub mod investments;
 pub mod login;
 pub mod performance;
+pub mod savings_goals;
 pub mod settings;
 pub mod shell;

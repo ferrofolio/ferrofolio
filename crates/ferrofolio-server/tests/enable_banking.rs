@@ -35,6 +35,8 @@ struct Mock {
     /// Holds a login start back: notifies the first, then waits for the
     /// second, so a test can change things meanwhile.
     hold_auth: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
+    /// Holds the end of a login back in the same way.
+    hold_session: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -111,8 +113,13 @@ async fn auth(State(m): State<Shared>, Json(body): Json<Value>) -> impl IntoResp
     Json(json!({"url": "https://bank.example/login", "authorization_id": "a1"}))
 }
 
-async fn sessions(Json(body): Json<Value>) -> impl IntoResponse {
+async fn sessions(State(m): State<Shared>, Json(body): Json<Value>) -> impl IntoResponse {
     assert_eq!(body["code"], "the-code");
+    let hold = m.lock().unwrap().hold_session.clone();
+    if let Some(hold) = hold {
+        hold.0.notify_one();
+        hold.1.notified().await;
+    }
     Json(json!({
         "session_id": "s1",
         "access": {"valid_until": "2099-01-01T00:00:00Z"},
@@ -325,7 +332,7 @@ async fn connect_a_bank_and_sync() {
             Method::POST,
             "/api/v1/auth/signup",
             None,
-            Some(json!({"username": "alice", "password": "a long password"})),
+            Some(json!({"username": "alice", "password": "correct horse battery"})),
         )
         .await;
     let token = body["token"].as_str().unwrap().to_owned();
@@ -667,7 +674,7 @@ impl Server {
     }
 
     async fn customer(&self) -> Customer {
-        let login = json!({"username": "alice", "password": "a long password"});
+        let login = json!({"username": "alice", "password": "correct horse battery"});
         let body = self
             .ok(Method::POST, "/api/v1/auth/signup", None, Some(login))
             .await;
@@ -684,18 +691,26 @@ impl Server {
         Customer { token, base }
     }
 
-    /// Connects the bank and waits for the first sync; returns the
-    /// connection's id.
-    async fn connect_bank(&self, m: &Shared, c: &Customer) -> String {
+    /// Starts connecting the bank; returns where the bank sends the browser
+    /// after the login.
+    async fn log_in_at_bank(&self, m: &Shared, c: &Customer) -> String {
         let t = Some(c.token.as_str());
         let app = json!({"app_id": "app-1", "private_key": self.pem});
         self.ok(Method::PUT, "/api/v1/enable-banking/app", t, Some(app))
             .await;
-        let connections = format!("{}/connections", c.base);
         let bank = json!({"bank_name": "Testbank", "country": "DE"});
-        self.ok(Method::POST, &connections, t, Some(bank)).await;
+        self.ok(Method::POST, &format!("{}/connections", c.base), t, Some(bank))
+            .await;
         let state = m.lock().unwrap().state.clone().unwrap();
-        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+        format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}")
+    }
+
+    /// Connects the bank and waits for the first sync; returns the
+    /// connection's id.
+    async fn connect_bank(&self, m: &Shared, c: &Customer) -> String {
+        let t = Some(c.token.as_str());
+        let connections = format!("{}/connections", c.base);
+        let callback = self.log_in_at_bank(m, c).await;
         self.call(Method::GET, &callback, None, None).await;
         for _ in 0..100 {
             let list = self.ok(Method::GET, &connections, t, None).await;
@@ -770,6 +785,36 @@ fn giro_reads(m: &Shared) -> Vec<Option<String>> {
     let m = m.lock().unwrap();
     let giro = m.reads.iter().filter(|(uid, _)| uid == "acc-giro");
     giro.map(|(_, from)| from.clone()).collect()
+}
+
+#[tokio::test]
+async fn a_bank_can_be_connected_while_another_one_is_stored() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let callback = s.log_in_at_bank(&m, &c).await;
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_session = Some(hold.clone());
+
+    let connect = s.call(Method::GET, &callback, None, None);
+    let other_sync = async {
+        hold.0.notified().await;
+        let mut tx = s.db.begin().await.unwrap();
+        sqlx::query("UPDATE portfolios SET name = name")
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        hold.1.notify_one();
+        // Long enough for the callback to reach the database.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        tx.commit().await.unwrap();
+    };
+    let ((status, _, headers), ()) = tokio::join!(connect, other_sync);
+
+    assert_eq!(status, 303);
+    let location = headers[header::LOCATION].to_str().unwrap();
+    assert!(location.contains("bank=connected"), "{location}");
+    assert!(m.lock().unwrap().deleted.is_empty());
 }
 
 #[tokio::test]
@@ -1309,4 +1354,27 @@ fn enable_banking_settings_are_checked() {
     assert!(config(&[("ENABLE_BANKING_SYNC", "30m")]).is_err());
     assert!(config(&[("ENABLE_BANKING_URL", "http://eb.example")]).is_err());
     assert!(config(&[("ENABLE_BANKING_URL", "http://127.0.0.1:9000")]).is_ok());
+}
+
+#[tokio::test]
+async fn a_renamed_account_keeps_its_name_when_the_bank_is_read_and_renewed() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let giro = s.path_to(&c, "Girokonto").await;
+    let uri = format!("{}{giro}", c.base);
+    let rename = json!({"name": "Haushaltskonto"});
+    s.ok(Method::PATCH, &uri, t, Some(rename)).await;
+
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, t, None).await;
+    assert_eq!(s.ok(Method::GET, &uri, t, None).await["name"], "Haushaltskonto");
+
+    assert_ne!(s.connect_bank(&m, &c).await, connection);
+    let accounts = s.ok(Method::GET, &format!("{}/accounts", c.base), t, None).await;
+    let names: Vec<_> = accounts.as_array().unwrap().iter().map(|a| &a["name"]).collect();
+    assert_eq!(names, ["Haushaltskonto", "Tagesgeld"]);
+    assert_eq!(s.path_to(&c, "Haushaltskonto").await, giro);
 }

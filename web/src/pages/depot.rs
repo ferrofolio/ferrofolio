@@ -44,7 +44,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
             })
         >
             {move || data.get().and_then(Result::ok).map(|d| {
-                let shown = choice.shown(&depots(&d.accounts, &d.holdings));
+                let shown = choice.shown(&depots(&d.summary.accounts, &d.holdings));
                 let sums = DepotTotals::of(&shown.depots, &d.holdings);
                 view! {
                     <div class="text-right">
@@ -63,7 +63,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => {
-                let all = depots(&d.accounts, &d.holdings);
+                let all = depots(&d.summary.accounts, &d.holdings);
                 // A depot left alone has no switch to bring it back.
                 if let [only] = all.as_slice() {
                     choice.show(only.id);
@@ -80,13 +80,13 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
                         let d = d.clone();
                         match nav.0.get() {
                             Page::Plans => view! {
-                                <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.accounts shown can_edit reload />
+                                <SavingsPlans pid plans=d.plans holdings=d.holdings accounts=d.summary.accounts shown can_edit reload />
                             }.into_any(),
                             _ => view! {
                                 <div class:hidden=move || shown.with(|s| s.notice().is_some())>
                                     <PerformanceCard pid shown />
                                 </div>
-                                <Holdings pid holdings=d.holdings accounts=d.accounts shown can_edit reload />
+                                <Holdings pid holdings=d.holdings accounts=d.summary.accounts shown can_edit reload />
                             }.into_any(),
                         }
                     }}

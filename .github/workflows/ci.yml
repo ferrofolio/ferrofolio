@@ -25,6 +25,7 @@ jobs:
       - run: cargo clippy --workspace --exclude ferrofolio-web --all-targets --locked -- -D warnings
       - run: cargo clippy -p ferrofolio-web --target wasm32-unknown-unknown --locked -- -D warnings
       - run: cargo test --workspace --exclude ferrofolio-web --locked
+      - run: cargo test -p ferrofolio-web --locked
 
   web:
     name: Build web UI

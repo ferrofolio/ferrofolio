@@ -16,7 +16,7 @@ use ferrofolio_types::portfolio::{
 };
 use rust_decimal::Decimal;
 use rust_decimal::prelude::ToPrimitive;
-use sqlx::SqlitePool;
+use sqlx::{SqliteExecutor, SqlitePool};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
@@ -533,7 +533,7 @@ type PlanRow = (
 );
 
 pub async fn load_plans(
-    db: &SqlitePool,
+    db: impl SqliteExecutor<'_>,
     portfolio_id: Uuid,
     only: Option<Uuid>,
 ) -> ApiResult<Vec<SavingsPlan>> {

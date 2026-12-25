@@ -21,7 +21,7 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
 use crate::util::{clean_optional, from_db, parse_uuid, to_db};
@@ -217,7 +217,7 @@ pub async fn create_booking(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<CreateBooking>,
 ) -> ApiResult<(StatusCode, Json<Booking>)> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let (currency, _) = account_terms(&mut tx, id, account_id).await?;
     if req.amount <= Decimal::ZERO {
@@ -306,7 +306,7 @@ pub async fn delete_booking(
     user: CurrentUser,
     Path((id, account_id, booking_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     account_terms(&mut tx, id, account_id).await?;
     type Row = (String, String, String, Option<String>, bool);
@@ -502,7 +502,13 @@ pub async fn book_due(db: &SqlitePool, today: NaiveDate) -> anyhow::Result<usize
     .await?;
     let mut booked = 0;
     for (id,) in accounts {
-        match book_account(db, &id, today).await {
+        let result = async {
+            let mut tx = db.begin_with("BEGIN IMMEDIATE").await?;
+            let n = book_account(&mut tx, &id, today).await?;
+            tx.commit().await?;
+            ApiResult::Ok(n)
+        };
+        match result.await {
             Ok(n) => booked += n,
             Err(e) => {
                 tracing::warn!(account = %id, error = %e.for_log(), "automatic interest booking failed")
@@ -512,9 +518,9 @@ pub async fn book_due(db: &SqlitePool, today: NaiveDate) -> anyhow::Result<usize
     Ok(booked)
 }
 
-pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) -> ApiResult<usize> {
-    let mut tx = db.begin().await?;
-    // Read inside the transaction: the terms may have changed meanwhile.
+/// Needs a transaction. It reads the terms again, as they may have changed
+/// meanwhile.
+pub(crate) async fn book_account(db: &mut SqliteConnection, id: &str, today: NaiveDate) -> ApiResult<usize> {
     type Terms = (Option<String>, Option<String>, bool, Option<String>);
     let row: Option<Terms> = sqlx::query_as(
         "SELECT interest_rate, interest_interval, interest_auto, interest_booked_until
@@ -522,7 +528,7 @@ pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) ->
              AND id NOT IN (SELECT account_id FROM bank_accounts)",
     )
     .bind(id)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(&mut *db)
     .await?;
     let Some((Some(rate), Some(interval), true, Some(until))) = row else {
         return Ok(0);
@@ -531,7 +537,7 @@ pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) ->
     let interval: InterestInterval = from_db(&interval)?;
     let mut until = date(&until)?;
     let account_id = parse_uuid(id)?;
-    let mut balances = load_balances(&mut tx, account_id).await?;
+    let mut balances = load_balances(db, account_id).await?;
     let mut booked = 0;
     // A server that was off for long catches up, within reason.
     for _ in 0..240 {
@@ -551,12 +557,12 @@ pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) ->
         .bind(id)
         .bind(day_text(from))
         .bind(day_text(to))
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut *db)
         .await?;
         if amount > Decimal::ZERO && already == 0 {
-            let applied = shift_balance(&mut tx, account_id, end, amount).await?;
+            let applied = shift_balance(db, account_id, end, amount).await?;
             if applied {
-                balances = load_balances(&mut tx, account_id).await?;
+                balances = load_balances(db, account_id).await?;
             }
             sqlx::query(
                 "INSERT INTO bookings
@@ -570,7 +576,7 @@ pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) ->
             .bind(applied)
             .bind(day_text(start))
             .bind(day_text(end))
-            .execute(&mut *tx)
+            .execute(&mut *db)
             .await?;
             booked += 1;
         }
@@ -579,9 +585,8 @@ pub(crate) async fn book_account(db: &SqlitePool, id: &str, today: NaiveDate) ->
     sqlx::query("UPDATE accounts SET interest_booked_until = ? WHERE id = ?")
         .bind(day_text(until))
         .bind(id)
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
-    tx.commit().await?;
     Ok(booked)
 }
 

@@ -9,11 +9,11 @@ pub mod investment;
 pub mod money;
 pub mod performance;
 pub mod permission;
-pub mod reserve;
+pub mod savings_goal;
 
 pub use account::AccountKind;
 pub use interest::InterestInterval;
 pub use investment::{AssetClass, SavingsInterval};
 pub use money::{Currency, CurrencyError, Money};
 pub use permission::{Action, PortfolioRole};
-pub use reserve::{Allocation, ReserveKind};
+pub use savings_goal::WeightingMode;

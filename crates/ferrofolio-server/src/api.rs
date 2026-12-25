@@ -20,7 +20,7 @@ use crate::app::AppState;
 use crate::error::reveal_cause;
 use crate::{
     accounts, auth, bookings, enable_banking, export, history, import, investments, market, performance,
-    portfolios, transactions,
+    portfolios, savings_goals, transactions,
 };
 
 #[derive(OpenApi)]
@@ -75,6 +75,7 @@ pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .merge(import::routes())
         .merge(export::routes())
         .merge(performance::routes())
+        .merge(savings_goals::routes())
         .merge(transactions::routes())
         .split_for_parts()
         .map_doc(add_cookie_auth)

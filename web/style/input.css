@@ -107,3 +107,44 @@
     min-width: 0;
   }
 }
+
+/* Range input whose track is filled up to --share. */
+@layer components {
+  .share-slider {
+    @apply h-11 cursor-pointer appearance-none rounded-md bg-transparent disabled:cursor-default;
+  }
+  .share-slider::-webkit-slider-runnable-track {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: linear-gradient(to right, var(--primary) var(--share), color-mix(in oklab, var(--primary) 20%, transparent) var(--share));
+  }
+  .share-slider::-webkit-slider-thumb {
+    appearance: none;
+    box-sizing: border-box;
+    width: 1.5rem;
+    height: 1.5rem;
+    margin-top: -0.5rem;
+    border: 6px solid var(--primary);
+    border-radius: 9999px;
+    background: var(--background);
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  }
+  .share-slider::-moz-range-track {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: color-mix(in oklab, var(--primary) 20%, transparent);
+  }
+  .share-slider::-moz-range-progress {
+    height: 0.5rem;
+    border-radius: 9999px;
+    background: var(--primary);
+  }
+  .share-slider::-moz-range-thumb {
+    box-sizing: border-box;
+    width: 1.5rem;
+    height: 1.5rem;
+    border: 6px solid var(--primary);
+    border-radius: 9999px;
+    background: var(--background);
+  }
+}

@@ -20,10 +20,11 @@ use crate::ui::{
     CardTitle, ErrorAlert, Field, Input, LongList, Select,
 };
 
-/// The inline forms of the interest and bookings cards, kept at page level
-/// like the balance form, so a reload keeps their drafts.
+/// The inline forms of the master data, interest and bookings cards, kept at
+/// page level like the balance form, so a reload keeps their drafts.
 #[derive(Clone, Copy)]
 pub struct AccountForms {
+    pub name: InlineForm,
     pub interest: InlineForm,
     pub booking: InlineForm,
 }
@@ -31,6 +32,7 @@ pub struct AccountForms {
 impl AccountForms {
     pub fn new() -> Self {
         Self {
+            name: InlineForm::new(),
             interest: InlineForm::new(),
             booking: InlineForm::new(),
         }

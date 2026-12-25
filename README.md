@@ -37,8 +37,9 @@
   Börse Frankfurt/Xetra and Yahoo Finance, value history, gains and savings plans.
 - **Several depots.** One per bank or broker, added up or one by one, also with
   the same share in more than one of them.
-- **Accounts and reserves.** Keep balances by hand and group cash by purpose:
-  instant-access, fixed-term, cash flow on the current account, emergency fund.
+- **Accounts and savings goals.** Keep balances by hand and see what the money
+  is for: goals with a target and a priority draw on one or more accounts, and
+  goals that share an account split it by target or by your own weights.
 - **CSV import and export.** Broker exports (buys, sells, dividends) and bank
   statements, with a preview, column detection in German and English, and no
   duplicates when a file is imported twice. Every account, and the whole
@@ -53,7 +54,7 @@ components or sidecar processes, and optional per-portfolio encryption with
 keys bound to the members' logins.
 
 > Status: early development. Milestones M1 and M2 (logins, sharing, accounts,
-> reserves, investments, automatic prices) are done; expect breaking changes.
+> savings goals, investments, automatic prices) are done; expect breaking changes.
 
 ## Screenshots
 
@@ -63,7 +64,7 @@ keys bound to the members' logins.
     <td width="50%"><a href="docs/images/position.webp"><img src="docs/images/position.webp" alt="Position detail with value chart"></a><br><sub>Position with value history</sub></td>
   </tr>
   <tr>
-    <td width="50%"><a href="docs/images/reserves.webp"><img src="docs/images/reserves.webp" alt="Reserves with targets"></a><br><sub>Reserves: what your cash is for</sub></td>
+    <td width="50%"><a href="docs/images/savings-goals.webp"><img src="docs/images/savings-goals.webp" alt="Savings goals with their progress"></a><br><sub>Savings goals: what your money is for</sub></td>
     <td width="50%" align="center"><a href="docs/images/mobile.webp"><img src="docs/images/mobile.webp" alt="Overview on a phone" width="220"></a><br><sub>On a phone</sub></td>
   </tr>
 </table>
@@ -160,8 +161,8 @@ reads every six hours (`FERROFOLIO_ENABLE_BANKING_SYNC`), since banks often
 allow only four reads a day without you; *Jetzt abrufen* reads at once and
 does not count against that limit. After a bank's rate limit a connection
 pauses for six hours. Consents run out after 90 to 180 days, depending on the
-bank: *Erneuern* asks the bank again and keeps the accounts. The backend must
-be able to reach `api.enablebanking.com`.
+bank: *Erneuern* asks the bank again, and accounts that are taken over keep the
+name you gave them. The backend must be able to reach `api.enablebanking.com`.
 
 </details>
 
@@ -180,8 +181,10 @@ be able to reach `api.enablebanking.com`.
   login creates the account if sign-up allows it (`oidc_only` allows it only
   this way); signed-in users can link an identity with `?link=true`. Members of
   `FERROFOLIO_OIDC_ADMIN_GROUP` become admins.
-- **Username and password**, with Argon2id. After 10 failed attempts a
-  username is locked for 15 minutes.
+- **Username and password**, with Argon2id. A new password needs at least 14
+  characters and must be hard to guess, which rules out common passwords and
+  the user's own name. After 10 failed attempts a username is locked for
+  15 minutes.
 
 The last login method of an account cannot be removed.
 
@@ -202,9 +205,12 @@ Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
 
 Backend and web are released together under one version, and the floating tags
 move only when both images are published. Run both on the same tag; "Über
-ferrofolio" in the settings warns when the two do not match. An `edge` build may
-contain database migrations that the latest release does not know, so going back
-from `edge` to `latest` can fail until the next release; keep a backup.
+ferrofolio" in the settings warns when the two do not match.
+
+An update may change the database so that older versions cannot read it any more.
+Going back, also from `edge` to `latest`, then takes the older images and a
+backup of the database from before the update; what was entered since is lost. So
+back up the database first, and check the new version before entering new data.
 
 Pull requests are not published as images; they can be tried out in the
 Cloudflare demo preview.
@@ -279,7 +285,7 @@ The screenshots in this README come from the demo data:
 
 | Path | What it is |
 | --- | --- |
-| `crates/ferrofolio-core` | Domain model: money, accounts, reserves, permissions. No I/O. |
+| `crates/ferrofolio-core` | Domain model: money, accounts, savings goals, permissions. No I/O. |
 | `crates/ferrofolio-types` | API request/response types shared by server and clients. |
 | `crates/ferrofolio-server` | The backend (`ferrofolio` binary): axum HTTP API, SQLite, config. |
 | `crates/ferrofolio-plugin-sdk` | Plugin manifest (`plugin.toml`) and data shapes. |

@@ -64,7 +64,7 @@ fn outcome_from_hash() -> Option<Result<Option<Uuid>, Problem>> {
     None
 }
 
-async fn sleep(ms: i32) {
+pub async fn sleep(ms: i32) {
     let promise = js_sys::Promise::new(&mut |resolve, _| {
         let _ = window().set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
     });
@@ -677,7 +677,7 @@ fn ConnectionRow(
                 </Show>
             </div>
             <div class="text-muted-foreground text-xs">{details}</div>
-            {(!accounts.is_empty()).then(|| view! { <div class="text-sm">{accounts}</div> })}
+            {(!accounts.is_empty()).then(|| view! { <div class="text-sm wrap-anywhere">{accounts}</div> })}
             {older_missing.then(|| view! {
                 <p class="text-xs">
                     "Ältere Umsätze können noch fehlen: Banken geben sie nur kurz nach der Anmeldung heraus. „Erneuern“ holt alles, was die Bank noch hat."

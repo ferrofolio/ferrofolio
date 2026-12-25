@@ -43,6 +43,7 @@ tower-http.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 utoipa.workspace = true
+zxcvbn.workspace = true
 
 [dev-dependencies]
 tower.workspace = true

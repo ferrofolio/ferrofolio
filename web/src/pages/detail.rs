@@ -5,7 +5,7 @@ use ferrofolio_types::portfolio::{
     Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
     Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
 };
-use ferrofolio_types::portfolio::{ImportTarget, PriceMode};
+use ferrofolio_types::portfolio::{ImportTarget, PriceMode, UpdateAccount};
 use ferrofolio_types::{AccountKind, Money, PortfolioRole};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -20,9 +20,10 @@ use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
 use super::performance::EntityPerformance;
+use super::savings_goals::{AccountGoals, Savings};
 use super::shell::{Nav, Page};
 use crate::api;
-use crate::format::{amount, money, parse_amount, totals};
+use crate::format::{amount, money, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -51,7 +52,7 @@ fn DetailHeader(
             >
                 {format!("← {back_label}")}
             </button>
-            <h1 class="text-2xl font-semibold tracking-tight">{title}</h1>
+            <h1 class="text-2xl font-semibold tracking-tight wrap-anywhere">{title}</h1>
             <div class="text-muted-foreground flex flex-wrap items-center gap-2 text-sm">{children()}</div>
         </div>
     }
@@ -183,8 +184,18 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
     selected: RwSignal<T>,
     options: Vec<(T, &'static str)>,
 ) -> AnyView {
+    segmented_with(selected.into(), move |v| selected.set(v), options, "Ansicht")
+}
+
+/// Like [`segmented`], for a choice that is stored elsewhere.
+pub fn segmented_with<T: Copy + PartialEq + Send + Sync + 'static>(
+    selected: Signal<T>,
+    select: impl Fn(T) + Copy + Send + 'static,
+    options: Vec<(T, &'static str)>,
+    label: &'static str,
+) -> AnyView {
     view! {
-        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label="Ansicht">
+        <div class="bg-muted text-muted-foreground inline-flex items-center rounded-lg p-[3px]" role="group" aria-label=label>
             {options.into_iter().map(|(m, label)| view! {
                 <button
                     type="button"
@@ -193,7 +204,7 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
                         "inline-flex h-7 items-center rounded-md px-2.5 text-xs font-medium {}",
                         if selected.get() == m { "bg-background text-foreground shadow-sm dark:bg-input/30" } else { "hover:text-foreground" },
                     )
-                    on:click=move |_| selected.set(m)
+                    on:click=move |_| select(m)
                 >{label}</button>
             }).collect_view()}
         </div>
@@ -604,7 +615,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             {account.as_ref().map(|a| {
                 let aid = a.id;
                 view! {
-                    <button type="button" class="hover:text-foreground underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Depot { portfolio: pid, id: aid })>
+                    <button type="button" class="hover:text-foreground text-left wrap-anywhere underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Depot { portfolio: pid, id: aid })>
                         {a.name.clone()}
                     </button>
                 }
@@ -932,6 +943,8 @@ struct AccountData {
     balances: Vec<Balance>,
     holdings: Vec<Holding>,
     plans: Vec<SavingsPlan>,
+    /// With all accounts and goals: how much a goal takes from this account
+    /// depends on the others too.
     summary: Summary,
     bookings: Vec<Booking>,
     /// None when the summary failed: the rest of the page still shows.
@@ -940,8 +953,8 @@ struct AccountData {
 
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
-    let accounts: Vec<Account> = api::get(&format!("{base}/accounts")).await?;
-    let Some(account) = accounts.into_iter().find(|a| a.id == id) else {
+    let summary: Summary = api::get(&format!("{base}/summary")).await?;
+    let Some(account) = summary.accounts.iter().find(|a| a.id == id).cloned() else {
         return Ok(None);
     };
     let holdings: Vec<Holding> = api::get(&format!("{base}/holdings")).await?;
@@ -951,10 +964,10 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         balances: api::get(&format!("{base}/accounts/{id}/balances")).await?,
         holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
-        summary: api::get(&format!("{base}/summary")).await?,
         bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
         interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
+        summary,
     }))
 }
 
@@ -968,11 +981,19 @@ pub fn AccountDetail(
     let pid = portfolio.id;
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let version = RwSignal::new(0u32);
+    let savings = Savings::of(pid);
     let data = LocalResource::new(move || {
         version.track();
-        load_account(pid, id)
+        savings.latest(async move || load_account(pid, id).await)
     });
     let reload = Callback::new(move |_: ()| version.update(|v| *v += 1));
+    let found = move || data.get().and_then(Result::ok).flatten();
+    Effect::new(move |_| {
+        if let Some(d) = found() {
+            savings.replace(d.summary);
+        }
+    });
+    let shown = Memo::new(move |_| found().is_some());
     let balances_shown = RwSignal::new(10);
     let bookings_shown = RwSignal::new(20);
     provide_context(InlineForm::new());
@@ -987,40 +1008,27 @@ pub fn AccountDetail(
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountView pid data=d back can_edit balances_shown bookings_shown reload /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountValue pid data=d back /> }.into_any(),
         }}
+        // Outside the data branches, so a reload does not take away a slider
+        // that is being dragged.
+        <Show when=move || shown.get()>
+            <AccountGoals savings account_id=id can_edit />
+        </Show>
+        {move || found().map(|d| view! { <AccountView pid data=d can_edit balances_shown bookings_shown reload /> })}
     }
 }
 
+/// The account's header and what it is worth over time.
 #[component]
-fn AccountView(
-    pid: Uuid,
-    data: AccountData,
-    back: Page,
-    can_edit: bool,
-    balances_shown: RwSignal<usize>,
-    bookings_shown: RwSignal<usize>,
-    reload: Callback<()>,
-) -> impl IntoView {
-    let nav = Nav::get();
+fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
     let AccountData {
         account: a,
         history,
         balances,
         holdings,
-        plans,
-        summary,
-        bookings,
-        interest,
+        ..
     } = data;
-    // Interest and bookings belong to cash accounts, or to any account that
-    // has some already.
-    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
-    // Automatic booking settles the last period itself: no offer to book it.
-    let suggest = interest
-        .as_ref()
-        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
-        .and_then(|i| i.previous.clone());
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
         .trim_start_matches("0,00 ")
         .to_owned();
@@ -1041,24 +1049,91 @@ fn AccountView(
     }
     .to_owned();
     let headline = a.value.as_ref().map(money).unwrap_or_else(|| "–".into());
-    let brokerage = a.kind == AccountKind::Brokerage;
     let depot = is_depot(&a, &holdings);
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
-    let reserves: Vec<(String, Vec<Money>)> = summary
-        .reserves
-        .iter()
-        .filter_map(|r| {
-            let share: Vec<Money> = r
-                .accounts
-                .iter()
-                .filter(|s| s.account_id == a.id)
-                .map(|s| s.amount)
-                .collect();
-            (!share.is_empty()).then(|| (r.reserve.name.clone(), share))
-        })
-        .collect();
+    view! {
+        <DetailHeader back back_label=list_label(back) title=a.name.clone()>
+            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
+            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
+            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
+            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
+        </DetailHeader>
+        {
+            let measure = RwSignal::new(Measure::Value);
+            let range = RwSignal::new(Range::Year);
+            move || {
+                if invested && measure.get() == Measure::Return {
+                    let pts = return_series(&series);
+                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
+                    return view! {
+                        <ValueCard
+                            title="Rendite des Depots"
+                            headline=percent_headline(&series)
+                            series=Signal::derive(move || pts.clone())
+                            unit="%"
+                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
+                            change_label=" Prozentpunkte im Zeitraum"
+                            gain_change=true
+                            toggle
+                            range
+                        />
+                    }
+                    .into_any();
+                }
+                let pts = series.clone();
+                let toggle = invested
+                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
+                view! {
+                    <ValueCard
+                        title=if depot { "Depotwert" } else { "Kontostand" }
+                        headline=headline.clone()
+                        series=Signal::derive(move || pts.clone())
+                        unit=unit.clone()
+                        note=note.clone()
+                        toggle=toggle.unwrap_or_else(|| ().into_any())
+                        gain_change=invested
+                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
+                        range
+                    />
+                }
+                .into_any()
+            }
+        }
+        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
+    }
+}
+
+#[component]
+fn AccountView(
+    pid: Uuid,
+    data: AccountData,
+    can_edit: bool,
+    balances_shown: RwSignal<usize>,
+    bookings_shown: RwSignal<usize>,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let nav = Nav::get();
+    let AccountData {
+        account: a,
+        balances,
+        holdings,
+        plans,
+        bookings,
+        interest,
+        ..
+    } = data;
+    // Interest and bookings belong to cash accounts, or to any account that
+    // has some already.
+    let cash = a.kind.is_cash() || a.interest.is_some() || !bookings.is_empty();
+    // Automatic booking settles the last period itself: no offer to book it.
+    let suggest = interest
+        .as_ref()
+        .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
+        .and_then(|i| i.previous.clone());
+    let brokerage = a.kind == AccountKind::Brokerage;
+    let depot = is_depot(&a, &holdings);
     let meta = vec![
         ("Art", account_kind_label(a.kind).to_owned()),
         ("Bank", a.institution.clone().unwrap_or_default()),
@@ -1136,54 +1211,6 @@ fn AccountView(
     };
 
     view! {
-        <DetailHeader back back_label=list_label(back) title=a.name.clone()>
-            <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
-            {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
-            {a.institution.clone().map(|i| view! { <span>{i}</span> })}
-            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
-        </DetailHeader>
-        {
-            let measure = RwSignal::new(Measure::Value);
-            let range = RwSignal::new(Range::Year);
-            move || {
-                if invested && measure.get() == Measure::Return {
-                    let pts = return_series(&series);
-                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
-                    return view! {
-                        <ValueCard
-                            title="Rendite des Depots"
-                            headline=percent_headline(&series)
-                            series=Signal::derive(move || pts.clone())
-                            unit="%"
-                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
-                            change_label=" Prozentpunkte im Zeitraum"
-                            gain_change=true
-                            toggle
-                            range
-                        />
-                    }
-                    .into_any();
-                }
-                let pts = series.clone();
-                let toggle = invested
-                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
-                view! {
-                    <ValueCard
-                        title=if depot { "Depotwert" } else { "Kontostand" }
-                        headline=headline.clone()
-                        series=Signal::derive(move || pts.clone())
-                        unit=unit.clone()
-                        note=note.clone()
-                        toggle=toggle.unwrap_or_else(|| ().into_any())
-                        gain_change=invested
-                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
-                        range
-                    />
-                }
-                .into_any()
-            }
-        }
-        {invested.then(|| view! { <EntityPerformance pid account=a.id /> })}
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 lg:col-span-3">
                 {depot.then(|| {
@@ -1250,10 +1277,7 @@ fn AccountView(
                 })}
             </div>
             <div class="flex flex-col gap-6 lg:col-span-2">
-                <Card>
-                    <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
-                    <CardContent>{facts(meta)}</CardContent>
-                </Card>
+                <MasterData pid aid name=a.name.clone() rows=meta can_edit reload />
                 {interest.filter(|_| cash).map(|summary| view! {
                     <InterestCard pid aid summary can_edit reload />
                 })}
@@ -1266,17 +1290,6 @@ fn AccountView(
                     can_edit
                     reload
                 />
-                {(!reserves.is_empty()).then(|| view! {
-                    <Card>
-                        <CardHeader>
-                            <CardTitle>"Rücklagen"</CardTitle>
-                            <CardDescription>"Wofür das Geld auf diesem Konto gedacht ist"</CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            {facts(reserves.iter().map(|(n, m)| (n.clone(), totals(m))).collect())}
-                        </CardContent>
-                    </Card>
-                })}
                 {(!plans.is_empty()).then(|| view! {
                     <Card>
                         <CardHeader><CardTitle>"Sparpläne"</CardTitle></CardHeader>
@@ -1292,5 +1305,118 @@ fn AccountView(
                 })}
             </div>
         </div>
+    }
+}
+
+#[component]
+fn MasterData(
+    pid: Uuid,
+    aid: Uuid,
+    name: String,
+    rows: Vec<(&'static str, String)>,
+    can_edit: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let form = expect_context::<AccountForms>().name;
+    let open = form.open;
+    let current = name.clone();
+    let edit = Callback::new(move |_| {
+        form.toggle();
+        form.field(0).set(current.clone());
+    });
+    let rows = [("Name", name)].into_iter().chain(rows).collect();
+    view! {
+        <Card>
+            <CardHeader>
+                <div class="flex flex-wrap items-center justify-between gap-3">
+                    <CardTitle>"Stammdaten"</CardTitle>
+                    <Show when=move || can_edit>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=form.pending on_click=edit>
+                            {move || if open.get() { "Abbrechen" } else { "Umbenennen" }}
+                        </Button>
+                    </Show>
+                </div>
+            </CardHeader>
+            <CardContent class="grid gap-4">
+                {move || open.get().then(|| view! {
+                    <RenameForm pid aid form done=form.done(reload) />
+                })}
+                {facts(rows)}
+            </CardContent>
+        </Card>
+    }
+}
+
+#[component]
+fn RenameForm(pid: Uuid, aid: Uuid, form: InlineForm, done: Callback<()>) -> impl IntoView {
+    let name = form.field(0);
+    let pending = form.pending;
+    let error = form.error;
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
+        let name = match account_name(&name.get_untracked()) {
+            Ok(name) => name,
+            Err(message) => {
+                error.set(Some(message.into()));
+                return;
+            }
+        };
+        let req = UpdateAccount {
+            name: Some(name),
+            ..Default::default()
+        };
+        error.set(None);
+        pending.set(true);
+        spawn_local(async move {
+            match api::patch::<_, Account>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}"), &req).await {
+                Ok(_) => {
+                    let _ = pending.try_set(false);
+                    let _ = done.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.into()));
+                    let _ = pending.try_set(false);
+                }
+            }
+        });
+    };
+    view! {
+        <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=submit>
+            <Field label="Name" r#for="acc_rename"><Input id="acc_rename" value=name required=true readonly=pending /></Field>
+            <ErrorAlert message=error.into() />
+            <div><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
+        </form>
+    }
+}
+
+/// The server's limits, checked here for a German message.
+fn account_name(input: &str) -> Result<String, &'static str> {
+    let name = input.trim();
+    if name.is_empty() {
+        return Err("Bitte gib einen Namen ein.");
+    }
+    if name.chars().count() > 100 {
+        return Err("Der Name darf höchstens 100 Zeichen lang sein.");
+    }
+    Ok(name.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_account_name_is_trimmed_and_must_fit() {
+        assert_eq!(account_name("  Haushaltskonto "), Ok("Haushaltskonto".to_owned()));
+        assert_eq!(account_name(" \t "), Err("Bitte gib einen Namen ein."));
+        let longest = "ä".repeat(100);
+        assert_eq!(account_name(&longest), Ok(longest.clone()));
+        assert_eq!(
+            account_name(&format!("{longest}ä")),
+            Err("Der Name darf höchstens 100 Zeichen lang sein.")
+        );
     }
 }

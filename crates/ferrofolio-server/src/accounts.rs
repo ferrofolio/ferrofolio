@@ -1,4 +1,4 @@
-//! Accounts, balance snapshots, reserves and the portfolio summary.
+//! Accounts, balance snapshots and the portfolio summary.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::str::FromStr;
@@ -7,13 +7,12 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use chrono::NaiveDate;
-use ferrofolio_core::reserve::split_balance;
-use ferrofolio_core::{AccountKind, Action, Allocation, Currency, Money, ReserveKind};
+use ferrofolio_core::{AccountKind, Action, Currency, Money};
 use ferrofolio_types::portfolio::{
-    Account, AccountAllocation, AllocationGroup, AllocationSlice, Balance, CreateAccount, CreateReserve,
-    Holding, InterestTerms, RecordBalance, Reserve, ReserveShare, ReserveSummary, SavingsPlan, Summary,
-    UpdateAccount, UpdateReserve,
+    Account, AllocationGroup, AllocationSlice, Balance, CreateAccount, GoalWeighting, Holding, InterestTerms,
+    RecordBalance, SavingsGoal, SavingsPlan, Summary, UpdateAccount,
 };
+use ferrofolio_types::savings;
 use rust_decimal::Decimal;
 use sqlx::SqliteExecutor;
 use utoipa_axum::router::OpenApiRouter;
@@ -21,9 +20,10 @@ use utoipa_axum::routes;
 use uuid::Uuid;
 
 use crate::app::AppState;
-use crate::auth::CurrentUser;
+use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::{authorize, base_currency};
+use crate::savings_goals::{load_goals, load_weights};
 use crate::util::{clean_name, clean_optional, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
@@ -32,9 +32,6 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(get_account, update_account, delete_account))
         .routes(routes!(list_balances, record_balance))
         .routes(routes!(delete_balance))
-        .routes(routes!(set_allocations))
-        .routes(routes!(list_reserves, create_reserve))
-        .routes(routes!(update_reserve, delete_reserve))
         .routes(routes!(summary))
 }
 
@@ -42,11 +39,11 @@ fn bad_db(what: &str, e: impl std::fmt::Display) -> AppError {
     AppError::Internal(anyhow::anyhow!("bad {what} in database: {e}"))
 }
 
-fn currency(s: &str) -> ApiResult<Currency> {
+pub(crate) fn currency(s: &str) -> ApiResult<Currency> {
     s.parse().map_err(|e| bad_db("currency", e))
 }
 
-fn decimal(s: &str) -> ApiResult<Decimal> {
+pub(crate) fn decimal(s: &str) -> ApiResult<Decimal> {
     Decimal::from_str(s).map_err(|e| bad_db("amount", e))
 }
 
@@ -69,13 +66,15 @@ type AccountRow = (
     Option<String>,
     Option<String>,
     bool,
+    String,
 );
 
 /// Shared SELECT; a macro so `concat!` keeps the SQL a static literal.
 macro_rules! account_select {
     () => {
         "SELECT a.id, a.name, a.kind, a.currency, a.institution, a.iban, a.archived,
-            b.id, b.as_of, b.amount, b.source, a.interest_rate, a.interest_interval, a.interest_auto
+            b.id, b.as_of, b.amount, b.source, a.interest_rate, a.interest_interval, a.interest_auto,
+            a.goal_weighting
      FROM accounts a
      LEFT JOIN balances b ON b.id = (
          SELECT id FROM balances WHERE account_id = a.id ORDER BY as_of DESC LIMIT 1)"
@@ -87,14 +86,16 @@ pub(crate) async fn load_accounts(
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
 ) -> ApiResult<Vec<Account>> {
-    let holdings = crate::investments::load_holdings(&mut *db.acquire().await?, portfolio_id, None).await?;
-    load_accounts_with(db, portfolio_id, account_id, &holdings).await
+    let mut tx = db.begin().await?;
+    let holdings = crate::investments::load_holdings(&mut tx, portfolio_id, None).await?;
+    load_accounts_with(&mut tx, portfolio_id, account_id, &holdings).await
 }
 
 /// Like [`load_accounts`], valuing accounts by the given holdings, so a
-/// caller that needs them too works from one consistent read.
+/// caller that needs them too works from one consistent read. That read has to
+/// be a transaction: an account's weights belong to its mode.
 async fn load_accounts_with(
-    db: &sqlx::SqlitePool,
+    db: &mut sqlx::SqliteConnection,
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
     holdings: &[Holding],
@@ -106,7 +107,7 @@ async fn load_accounts_with(
                 " WHERE a.portfolio_id = ? ORDER BY a.archived, a.name, a.id"
             ))
             .bind(portfolio_id.to_string())
-            .fetch_all(db)
+            .fetch_all(&mut *db)
             .await?
         }
         Some(aid) => {
@@ -116,11 +117,11 @@ async fn load_accounts_with(
             ))
             .bind(portfolio_id.to_string())
             .bind(aid.to_string())
-            .fetch_all(db)
+            .fetch_all(&mut *db)
             .await?
         }
     };
-    let mut allocations = load_allocations(db, portfolio_id).await?;
+    let mut weights = load_weights(db, portfolio_id).await?;
     // Accounts with positions are worth what their positions are worth.
     let mut positions: HashMap<Uuid, Decimal> = HashMap::new();
     for h in holdings {
@@ -143,6 +144,7 @@ async fn load_accounts_with(
                 rate,
                 interval,
                 auto_book,
+                weighting,
             ) = row;
             let interest = match (rate, interval) {
                 (Some(rate), Some(interval)) => Some(InterestTerms {
@@ -177,52 +179,28 @@ async fn load_accounts_with(
                 archived,
                 balance,
                 value,
-                allocations: allocations.remove(&id).unwrap_or_default(),
+                goal_weighting: GoalWeighting {
+                    mode: from_db(&weighting)?,
+                    weights: weights.remove(&id).unwrap_or_default(),
+                },
                 interest,
             })
         })
         .collect()
 }
 
-async fn load_allocations(
+pub(crate) async fn load_account(
     db: &sqlx::SqlitePool,
     portfolio_id: Uuid,
-) -> ApiResult<HashMap<Uuid, Vec<AccountAllocation>>> {
-    let rows: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-        "SELECT al.account_id, al.reserve_id, al.type, al.value
-         FROM allocations al JOIN accounts a ON a.id = al.account_id
-         WHERE a.portfolio_id = ?
-         ORDER BY al.account_id, al.position",
-    )
-    .bind(portfolio_id.to_string())
-    .fetch_all(db)
-    .await?;
-    let mut out: HashMap<Uuid, Vec<AccountAllocation>> = HashMap::new();
-    for (account_id, reserve_id, kind, value) in rows {
-        let allocation = match (kind.as_str(), value) {
-            ("fixed", Some(v)) => Allocation::Fixed(decimal(&v)?),
-            ("percent", Some(v)) => Allocation::Percent(decimal(&v)?),
-            ("remainder", None) => Allocation::Remainder,
-            (other, _) => return Err(bad_db("allocation", other)),
-        };
-        out.entry(parse_uuid(&account_id)?)
-            .or_default()
-            .push(AccountAllocation {
-                reserve_id: parse_uuid(&reserve_id)?,
-                allocation,
-            });
-    }
-    Ok(out)
-}
-
-async fn load_account(db: &sqlx::SqlitePool, portfolio_id: Uuid, account_id: Uuid) -> ApiResult<Account> {
+    account_id: Uuid,
+) -> ApiResult<Account> {
     load_accounts(db, portfolio_id, Some(account_id))
         .await?
         .pop()
         .ok_or(AppError::NotFound("account"))
 }
 
-async fn ensure_account(
+pub(crate) async fn ensure_account(
     db: impl SqliteExecutor<'_>,
     portfolio_id: Uuid,
     account_id: Uuid,
@@ -234,6 +212,28 @@ async fn ensure_account(
             .fetch_optional(db)
             .await?;
     currency(&row.ok_or(AppError::NotFound("account"))?.0)
+}
+
+/// A savings goal cannot use a credit card.
+async fn ensure_kind(
+    db: impl SqliteExecutor<'_>,
+    account_id: Uuid,
+    kind: Option<AccountKind>,
+) -> ApiResult<()> {
+    if kind.is_none_or(|k| k.can_save()) {
+        return Ok(());
+    }
+    let used: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM savings_goal_accounts WHERE account_id = ?)")
+            .bind(account_id.to_string())
+            .fetch_one(db)
+            .await?;
+    if used {
+        return Err(AppError::Conflict(
+            "a savings goal uses this account; remove it from the goal first".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn clean_iban(iban: Option<&str>) -> ApiResult<Option<String>> {
@@ -390,18 +390,7 @@ pub async fn update_account(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<UpdateAccount>,
 ) -> ApiResult<Json<Account>> {
-    if req.interest.is_some() {
-        // Periods that ended are booked with the terms that held then,
-        // before new terms replace them.
-        let mut db = state.db.acquire().await?;
-        authorize(&mut *db, id, &user, Action::EditData).await?;
-        ensure_account(&mut *db, id, account_id).await?;
-        drop(db);
-        let today = chrono::Utc::now().date_naive();
-        // Fails rather than replacing the terms a period still needs.
-        crate::bookings::book_account(&state.db, &account_id.to_string(), today).await?;
-    }
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
     let name = req
@@ -415,12 +404,18 @@ pub async fn update_account(
         .map(|v| clean_optional("institution", Some(v), 100))
         .transpose()?;
     let iban = req.iban.as_deref().map(|v| clean_iban(Some(v))).transpose()?;
-    // Checked before the first write: a transaction dropped after writing
-    // holds the write lock until its rollback, which runs later.
     let interest = req
         .interest
         .map(|i| i.map(check_interest).transpose())
         .transpose()?;
+    ensure_kind(&mut *tx, account_id, req.kind).await?;
+    if interest.is_some() {
+        // Periods that ended are booked with the terms that held then, before
+        // new terms replace them. Fails rather than replacing the terms a
+        // period still needs.
+        let today = chrono::Utc::now().date_naive();
+        crate::bookings::book_account(&mut tx, &account_id.to_string(), today).await?;
+    }
     // COALESCE keeps fields that were not sent; an empty string clears
     // institution and IBAN.
     sqlx::query(
@@ -552,7 +547,7 @@ pub async fn record_balance(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<RecordBalance>,
 ) -> ApiResult<(StatusCode, Json<Balance>)> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let currency = ensure_account(&mut *tx, id, account_id).await?;
     let as_of = req.as_of.unwrap_or_else(|| chrono::Utc::now().date_naive());
@@ -600,7 +595,7 @@ pub async fn delete_balance(
     user: CurrentUser,
     Path((id, account_id, balance_id)): Path<(Uuid, Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
     let as_of: Option<String> =
@@ -626,263 +621,7 @@ async fn unapply_bookings(db: &mut sqlx::SqliteConnection, account_id: Uuid, day
     Ok(())
 }
 
-/// Set how the account's balance is split across reserves, replacing the
-/// previous split. Fixed amounts are in the account's currency; percent is
-/// 0 to 100. An empty list returns the account to its default reserve.
-#[utoipa::path(
-    put,
-    path = "/api/v1/portfolios/{id}/accounts/{account_id}/allocations",
-    tag = "reserves",
-    params(
-        ("id" = Uuid, Path, description = "Portfolio id"),
-        ("account_id" = Uuid, Path, description = "Account id")
-    ),
-    request_body = Vec<AccountAllocation>,
-    responses((status = 200, description = "Updated account", body = Account)),
-    security(("session" = []))
-)]
-pub async fn set_allocations(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((id, account_id)): Path<(Uuid, Uuid)>,
-    JsonBody(req): JsonBody<Vec<AccountAllocation>>,
-) -> ApiResult<Json<Account>> {
-    let mut tx = state.db.begin().await?;
-    authorize(&mut *tx, id, &user, Action::EditData).await?;
-    ensure_account(&mut *tx, id, account_id).await?;
-    if req.len() > 50 {
-        return Err(AppError::invalid("at most 50 allocations per account"));
-    }
-    let mut seen = HashSet::new();
-    for a in &req {
-        if !seen.insert(a.reserve_id) {
-            return Err(AppError::invalid("each reserve may appear only once"));
-        }
-        match a.allocation {
-            Allocation::Fixed(v) if v < Decimal::ZERO => {
-                return Err(AppError::invalid("fixed amounts must not be negative"));
-            }
-            Allocation::Percent(p) if p < Decimal::ZERO || p > Decimal::ONE_HUNDRED => {
-                return Err(AppError::invalid("percentages must be between 0 and 100"));
-            }
-            _ => {}
-        }
-        let owned = sqlx::query("SELECT 1 FROM reserves WHERE id = ? AND portfolio_id = ?")
-            .bind(a.reserve_id.to_string())
-            .bind(id.to_string())
-            .fetch_optional(&mut *tx)
-            .await?;
-        if owned.is_none() {
-            return Err(AppError::NotFound("reserve"));
-        }
-    }
-    sqlx::query("DELETE FROM allocations WHERE account_id = ?")
-        .bind(account_id.to_string())
-        .execute(&mut *tx)
-        .await?;
-    for (position, a) in req.iter().enumerate() {
-        let (kind, value) = match a.allocation {
-            Allocation::Fixed(v) => ("fixed", Some(v.normalize().to_string())),
-            Allocation::Percent(p) => ("percent", Some(p.normalize().to_string())),
-            Allocation::Remainder => ("remainder", None),
-        };
-        sqlx::query(
-            "INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES (?, ?, ?, ?, ?)",
-        )
-        .bind(account_id.to_string())
-        .bind(a.reserve_id.to_string())
-        .bind(position as i64)
-        .bind(kind)
-        .bind(value)
-        .execute(&mut *tx)
-        .await?;
-    }
-    tx.commit().await?;
-    Ok(Json(load_account(&state.db, id, account_id).await?))
-}
-
-async fn load_reserves(db: impl SqliteExecutor<'_>, portfolio_id: Uuid) -> ApiResult<Vec<Reserve>> {
-    type Row = (String, String, String, Option<String>, Option<String>);
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, name, kind, target_amount, target_currency FROM reserves
-         WHERE portfolio_id = ? ORDER BY created_at, id",
-    )
-    .bind(portfolio_id.to_string())
-    .fetch_all(db)
-    .await?;
-    rows.into_iter()
-        .map(|(rid, name, kind, amount, cur)| {
-            let target = match (amount, cur) {
-                (Some(a), Some(c)) => Some(Money::new(decimal(&a)?, currency(&c)?)),
-                _ => None,
-            };
-            Ok(Reserve {
-                id: parse_uuid(&rid)?,
-                name,
-                kind: from_db(&kind)?,
-                target,
-            })
-        })
-        .collect()
-}
-
-fn check_target(target: &Option<Money>) -> ApiResult<()> {
-    if target.is_some_and(|t| t.amount < Decimal::ZERO) {
-        return Err(AppError::invalid("the target must not be negative"));
-    }
-    Ok(())
-}
-
-/// Reserves of a portfolio.
-#[utoipa::path(
-    get,
-    path = "/api/v1/portfolios/{id}/reserves",
-    tag = "reserves",
-    params(("id" = Uuid, Path, description = "Portfolio id")),
-    responses((status = 200, description = "Reserves", body = Vec<Reserve>)),
-    security(("session" = []))
-)]
-pub async fn list_reserves(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-) -> ApiResult<Json<Vec<Reserve>>> {
-    authorize(&state.db, id, &user, Action::Read).await?;
-    Ok(Json(load_reserves(&state.db, id).await?))
-}
-
-/// Create a reserve, e.g. Tagesgeld, Festgeld or cash flow.
-#[utoipa::path(
-    post,
-    path = "/api/v1/portfolios/{id}/reserves",
-    tag = "reserves",
-    params(("id" = Uuid, Path, description = "Portfolio id")),
-    request_body = CreateReserve,
-    responses((status = 201, description = "Reserve created", body = Reserve)),
-    security(("session" = []))
-)]
-pub async fn create_reserve(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path(id): Path<Uuid>,
-    JsonBody(req): JsonBody<CreateReserve>,
-) -> ApiResult<(StatusCode, Json<Reserve>)> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
-    let name = clean_name("name", &req.name, 100)?;
-    check_target(&req.target)?;
-    let reserve_id = Uuid::now_v7();
-    sqlx::query(
-        "INSERT INTO reserves (id, portfolio_id, name, kind, target_amount, target_currency)
-         VALUES (?, ?, ?, ?, ?, ?)",
-    )
-    .bind(reserve_id.to_string())
-    .bind(id.to_string())
-    .bind(&name)
-    .bind(to_db(&req.kind))
-    .bind(req.target.map(|t| t.amount.normalize().to_string()))
-    .bind(req.target.map(|t| t.currency.to_string()))
-    .execute(&state.db)
-    .await?;
-    Ok((
-        StatusCode::CREATED,
-        Json(Reserve {
-            id: reserve_id,
-            name,
-            kind: req.kind,
-            target: req.target,
-        }),
-    ))
-}
-
-/// Change a reserve.
-#[utoipa::path(
-    patch,
-    path = "/api/v1/portfolios/{id}/reserves/{reserve_id}",
-    tag = "reserves",
-    params(
-        ("id" = Uuid, Path, description = "Portfolio id"),
-        ("reserve_id" = Uuid, Path, description = "Reserve id")
-    ),
-    request_body = UpdateReserve,
-    responses((status = 200, description = "Updated reserve", body = Reserve)),
-    security(("session" = []))
-)]
-pub async fn update_reserve(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((id, reserve_id)): Path<(Uuid, Uuid)>,
-    JsonBody(req): JsonBody<UpdateReserve>,
-) -> ApiResult<Json<Reserve>> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
-    let name = req
-        .name
-        .as_deref()
-        .map(|n| clean_name("name", n, 100))
-        .transpose()?;
-    if let Some(target) = &req.target {
-        check_target(target)?;
-    }
-    let target = req.target.flatten();
-    let done = sqlx::query(
-        "UPDATE reserves SET
-            name = COALESCE(?, name),
-            kind = COALESCE(?, kind),
-            target_amount = CASE WHEN ? THEN ? ELSE target_amount END,
-            target_currency = CASE WHEN ? THEN ? ELSE target_currency END
-         WHERE id = ? AND portfolio_id = ?",
-    )
-    .bind(name)
-    .bind(req.kind.map(|k| to_db(&k)))
-    .bind(req.target.is_some())
-    .bind(target.map(|t| t.amount.normalize().to_string()))
-    .bind(req.target.is_some())
-    .bind(target.map(|t| t.currency.to_string()))
-    .bind(reserve_id.to_string())
-    .bind(id.to_string())
-    .execute(&state.db)
-    .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("reserve"));
-    }
-    load_reserves(&state.db, id)
-        .await?
-        .into_iter()
-        .find(|r| r.id == reserve_id)
-        .map(Json)
-        .ok_or(AppError::NotFound("reserve"))
-}
-
-/// Delete a reserve. Its allocations are removed; the money becomes
-/// unallocated.
-#[utoipa::path(
-    delete,
-    path = "/api/v1/portfolios/{id}/reserves/{reserve_id}",
-    tag = "reserves",
-    params(
-        ("id" = Uuid, Path, description = "Portfolio id"),
-        ("reserve_id" = Uuid, Path, description = "Reserve id")
-    ),
-    responses((status = 204, description = "Deleted")),
-    security(("session" = []))
-)]
-pub async fn delete_reserve(
-    State(state): State<AppState>,
-    user: CurrentUser,
-    Path((id, reserve_id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<StatusCode> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
-    let done = sqlx::query("DELETE FROM reserves WHERE id = ? AND portfolio_id = ?")
-        .bind(reserve_id.to_string())
-        .bind(id.to_string())
-        .execute(&state.db)
-        .await?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::NotFound("reserve"));
-    }
-    Ok(StatusCode::NO_CONTENT)
-}
-
-/// Net worth, cash and reserves of a portfolio, per currency.
+/// Net worth, cash and savings goals of a portfolio, per currency.
 #[utoipa::path(
     get,
     path = "/api/v1/portfolios/{id}/summary",
@@ -896,12 +635,13 @@ pub async fn summary(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Summary>> {
-    authorize(&state.db, id, &user, Action::Read).await?;
-    let holdings = crate::investments::load_holdings(&mut *state.db.acquire().await?, id, None).await?;
-    let accounts = load_accounts_with(&state.db, id, None, &holdings).await?;
-    let reserves = load_reserves(&state.db, id).await?;
-    let plans = crate::investments::load_plans(&state.db, id, None).await?;
-    Ok(Json(summarize(&accounts, reserves, &holdings, &plans)?))
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::Read).await?;
+    let holdings = crate::investments::load_holdings(&mut tx, id, None).await?;
+    let accounts = load_accounts_with(&mut tx, id, None, &holdings).await?;
+    let goals = load_goals(&mut tx, id).await?;
+    let plans = crate::investments::load_plans(&mut *tx, id, None).await?;
+    Ok(Json(summarize(&accounts, &goals, &holdings, &plans)?))
 }
 
 /// Value of a position: quantity × price, else its purchase cost, else 0.
@@ -935,13 +675,10 @@ impl Totals {
 }
 
 /// Builds the summary. Accounts are valued by their positions if they have
-/// any, else by their latest balance. Cash accounts without explicit
-/// allocations fall into the first reserve of their kind's default
-/// ([`ReserveKind::default_for`]). Reserves never go negative; overdrafts
-/// stay in unallocated cash.
+/// any, else by their latest balance.
 pub fn summarize(
     accounts: &[Account],
-    reserves: Vec<Reserve>,
+    goals: &[SavingsGoal],
     holdings: &[Holding],
     plans: &[SavingsPlan],
 ) -> ApiResult<Summary> {
@@ -953,10 +690,7 @@ pub fn summarize(
     let mut unallocated = Totals::default();
     let mut savings = Totals::default();
     let mut groups: BTreeMap<(AllocationGroup, Currency), Decimal> = BTreeMap::new();
-    let mut per_reserve: HashMap<Uuid, (Totals, Vec<ReserveShare>)> = HashMap::new();
-    let default_reserve = |kind: AccountKind| {
-        ReserveKind::default_for(kind).and_then(|rk| reserves.iter().find(|r| r.kind == rk).map(|r| r.id))
-    };
+    let savings_goals = savings::progress(accounts, goals);
     let active: HashSet<Uuid> = accounts.iter().filter(|a| !a.archived).map(|a| a.id).collect();
 
     for h in holdings.iter().filter(|h| active.contains(&h.account_id)) {
@@ -998,34 +732,8 @@ pub fn summarize(
         }
         if is_cash {
             cash.add(amount)?;
-        }
-        let allocations: Vec<(Uuid, Allocation)> = if account.allocations.is_empty() {
-            match (is_cash, default_reserve(account.kind)) {
-                (true, Some(r)) => vec![(r, Allocation::Remainder)],
-                _ => Vec::new(),
-            }
-        } else {
-            account
-                .allocations
-                .iter()
-                .map(|a| (a.reserve_id, a.allocation))
-                .collect()
-        };
-        let rules: Vec<Allocation> = allocations.iter().map(|(_, a)| *a).collect();
-        let parts = split_balance(amount.amount, &rules);
-        let mut allocated = Decimal::ZERO;
-        for ((reserve_id, _), part) in allocations.iter().zip(parts) {
-            allocated += part;
-            let entry = per_reserve.entry(*reserve_id).or_default();
-            let share = Money::new(part.normalize(), amount.currency);
-            entry.0.add(share)?;
-            entry.1.push(ReserveShare {
-                account_id: account.id,
-                amount: share,
-            });
-        }
-        if is_cash {
-            unallocated.add(Money::new(amount.amount - allocated, amount.currency))?;
+            let free = savings::free(account, &savings_goals);
+            unallocated.add(Money::new(free, amount.currency))?;
         }
     }
 
@@ -1046,18 +754,8 @@ pub fn summarize(
         .collect();
     allocation.sort_by_key(|s| std::cmp::Reverse(s.value.amount));
 
-    let reserves = reserves
-        .into_iter()
-        .map(|reserve| {
-            let (total, accounts) = per_reserve.remove(&reserve.id).unwrap_or_default();
-            ReserveSummary {
-                reserve,
-                total: total.into_vec(),
-                accounts,
-            }
-        })
-        .collect();
     Ok(Summary {
+        accounts: accounts.to_vec(),
         net_worth: net_worth.into_vec(),
         investments: investments.into_vec(),
         invested: invested.into_vec(),
@@ -1065,7 +763,7 @@ pub fn summarize(
         allocation,
         savings_per_month: savings.into_vec(),
         cash: cash.into_vec(),
-        reserves,
+        savings_goals,
         unallocated_cash: unallocated.into_vec(),
     })
 }
@@ -1076,7 +774,7 @@ mod tests {
 
     use super::*;
 
-    fn account(kind: AccountKind, amount: Decimal, allocations: Vec<AccountAllocation>) -> Account {
+    fn account(kind: AccountKind, amount: Decimal) -> Account {
         Account {
             id: Uuid::now_v7(),
             name: "test".into(),
@@ -1092,17 +790,18 @@ mod tests {
                 source: "manual".into(),
             }),
             value: Some(Money::new(amount, Currency::EUR)),
-            allocations,
+            goal_weighting: GoalWeighting::default(),
             interest: None,
         }
     }
 
-    fn reserve(kind: ReserveKind) -> Reserve {
-        Reserve {
+    fn goal(target: Decimal, accounts: &[&Account]) -> SavingsGoal {
+        SavingsGoal {
             id: Uuid::now_v7(),
-            name: format!("{kind:?}"),
-            kind,
-            target: None,
+            name: "test".into(),
+            priority: 1,
+            target: Money::new(target, Currency::EUR),
+            account_ids: accounts.iter().map(|a| a.id).collect(),
         }
     }
 
@@ -1111,61 +810,51 @@ mod tests {
     }
 
     #[test]
-    fn groups_cash_into_reserves() {
-        let tagesgeld = reserve(ReserveKind::InstantAccess);
-        let emergency = reserve(ReserveKind::Emergency);
-        let cashflow = reserve(ReserveKind::Cashflow);
+    fn cash_that_no_goal_uses_is_unallocated() {
         let accounts = vec![
-            // Girokonto: default reserve (cash flow).
-            account(AccountKind::Checking, dec!(1500), vec![]),
-            // Tagesgeld: 6,000 emergency fund, rest Tagesgeld reserve.
-            account(
-                AccountKind::Savings,
-                dec!(10000),
-                vec![
-                    AccountAllocation {
-                        reserve_id: emergency.id,
-                        allocation: Allocation::Fixed(dec!(6000)),
-                    },
-                    AccountAllocation {
-                        reserve_id: tagesgeld.id,
-                        allocation: Allocation::Remainder,
-                    },
-                ],
-            ),
-            // Festgeld, but no Festgeld reserve: unallocated.
-            account(AccountKind::FixedTerm, dec!(5000), vec![]),
-            account(AccountKind::Brokerage, dec!(20000), vec![]),
-            account(AccountKind::CreditCard, dec!(-300), vec![]),
+            account(AccountKind::Checking, dec!(1500)),
+            account(AccountKind::Savings, dec!(10000)),
+            account(AccountKind::FixedTerm, dec!(5000)),
+            account(AccountKind::Brokerage, dec!(20000)),
+            account(AccountKind::CreditCard, dec!(-300)),
         ];
-        let s = summarize(&accounts, vec![tagesgeld, emergency, cashflow], &[], &[]).unwrap();
+        let goals = [
+            goal(dec!(6000), &[&accounts[1]]),
+            goal(dec!(2000), &[&accounts[0]]),
+            goal(dec!(30000), &[&accounts[3]]),
+        ];
+        let s = summarize(&accounts, &goals, &[], &[]).unwrap();
         assert_eq!(s.net_worth, eur(dec!(36200)));
         assert_eq!(s.cash, eur(dec!(16500)));
-        let totals: Vec<_> = s.reserves.iter().map(|r| r.total.clone()).collect();
-        assert_eq!(totals, vec![eur(dec!(4000)), eur(dec!(6000)), eur(dec!(1500))]);
-        assert_eq!(s.unallocated_cash, eur(dec!(5000)));
+        let saved: Vec<_> = s.savings_goals.iter().map(|g| g.saved.amount).collect();
+        assert_eq!(saved, [dec!(6000), dec!(1500), dec!(20000)]);
+        assert_eq!(s.unallocated_cash, eur(dec!(9000)));
     }
 
     #[test]
-    fn overdraft_stays_unallocated_and_archived_accounts_are_ignored() {
-        let cashflow = reserve(ReserveKind::Cashflow);
-        let mut old = account(AccountKind::Savings, dec!(999), vec![]);
+    fn overdrafts_count_as_zero_and_archived_accounts_are_ignored() {
+        let mut old = account(AccountKind::Savings, dec!(999));
         old.archived = true;
-        let accounts = vec![account(AccountKind::Checking, dec!(-200), vec![]), old];
-        let s = summarize(&accounts, vec![cashflow], &[], &[]).unwrap();
-        assert_eq!(s.net_worth, eur(dec!(-200)));
-        assert_eq!(s.reserves[0].total, eur(dec!(0)));
-        assert_eq!(s.unallocated_cash, eur(dec!(-200)));
+        let accounts = vec![
+            account(AccountKind::Checking, dec!(-200)),
+            old,
+            account(AccountKind::Savings, dec!(50)),
+        ];
+        let goals = [goal(dec!(1000), &[&accounts[0], &accounts[1]])];
+        let s = summarize(&accounts, &goals, &[], &[]).unwrap();
+        assert_eq!(s.net_worth, eur(dec!(-150)));
+        assert_eq!(s.savings_goals[0].saved, Money::zero(Currency::EUR));
+        assert_eq!(s.unallocated_cash, eur(dec!(50)));
     }
 
     #[test]
     fn keeps_currencies_apart() {
-        let mut usd = account(AccountKind::Savings, dec!(100), vec![]);
+        let mut usd = account(AccountKind::Savings, dec!(100));
         usd.balance.as_mut().unwrap().amount = Money::new(dec!(100), Currency::USD);
         usd.value = Some(Money::new(dec!(100), Currency::USD));
         usd.currency = Currency::USD;
-        let accounts = vec![account(AccountKind::Savings, dec!(50), vec![]), usd];
-        let s = summarize(&accounts, vec![], &[], &[]).unwrap();
+        let accounts = vec![account(AccountKind::Savings, dec!(50)), usd];
+        let s = summarize(&accounts, &[], &[], &[]).unwrap();
         assert_eq!(
             s.net_worth,
             vec![
