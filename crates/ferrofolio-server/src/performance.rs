@@ -6,7 +6,7 @@
 //! are money paid in, sales and dividends after fees and taxes money taken
 //! out.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -19,6 +19,7 @@ use ferrofolio_types::portfolio::{
 };
 use rust_decimal::Decimal;
 use serde::Deserialize;
+use sqlx::SqlitePool;
 use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -40,6 +41,34 @@ pub struct PerformanceQuery {
     /// `1m`, `3m`, `6m`, `ytd`, `1y`, `3y`, `5y` or `max` (default).
     #[param(value_type = Option<String>)]
     range: Option<PerformanceRange>,
+    /// Only these accounts, as ids separated by commas; all of them when
+    /// left out.
+    accounts: Option<String>,
+}
+
+/// The ids in `accounts`, each of them an account of the portfolio.
+async fn chosen_accounts(
+    db: &SqlitePool,
+    portfolio: Uuid,
+    accounts: Option<&str>,
+) -> ApiResult<Option<HashSet<Uuid>>> {
+    let Some(list) = accounts else {
+        return Ok(None);
+    };
+    let ids = list
+        .split(',')
+        .map(Uuid::parse_str)
+        .collect::<Result<HashSet<_>, _>>()
+        .map_err(|_| AppError::invalid("accounts must be account ids separated by commas"))?;
+    let known: Vec<String> = sqlx::query_scalar("SELECT id FROM accounts WHERE portfolio_id = ?")
+        .bind(portfolio.to_string())
+        .fetch_all(db)
+        .await?;
+    let known: HashSet<Uuid> = known.iter().map(|id| parse_uuid(id)).collect::<Result<_, _>>()?;
+    if !ids.is_subset(&known) {
+        return Err(AppError::NotFound("account"));
+    }
+    Ok(Some(ids))
 }
 
 /// First day of the period, `None` for all of it.
@@ -164,13 +193,17 @@ fn series(
 }
 
 /// TTWROR and XIRR of the securities: in all, per securities account and
-/// per position.
+/// per position. Archived accounts are left out.
 #[utoipa::path(
     get,
     path = "/api/v1/portfolios/{id}/performance",
     tag = "investments",
     params(("id" = Uuid, Path, description = "Portfolio id"), PerformanceQuery),
-    responses((status = 200, description = "Performance", body = PortfolioPerformance)),
+    responses(
+        (status = 200, description = "Performance", body = PortfolioPerformance),
+        (status = 404, description = "No such portfolio or account", body = ferrofolio_types::ApiError),
+        (status = 422, description = "Malformed account ids", body = ferrofolio_types::ApiError)
+    ),
     security(("session" = []))
 )]
 pub async fn portfolio_performance(
@@ -183,6 +216,7 @@ pub async fn portfolio_performance(
     let range = q.range.unwrap_or_default();
     let today = chrono::Utc::now().date_naive();
     let from = range_start(range, today);
+    let chosen = chosen_accounts(&state.db, id, q.accounts.as_deref()).await?;
     let base = base_currency(&state.db, id).await?;
     let rows: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT h.id, a.id, a.currency FROM holdings h JOIN accounts a ON a.id = h.account_id
@@ -193,11 +227,15 @@ pub async fn portfolio_performance(
     .await?;
     let mut by_account: BTreeMap<Uuid, (Currency, Vec<Uuid>)> = BTreeMap::new();
     for (holding, account, currency) in rows {
+        let account = parse_uuid(&account)?;
+        if chosen.as_ref().is_some_and(|c| !c.contains(&account)) {
+            continue;
+        }
         let currency: Currency = currency
             .parse()
             .map_err(|e| AppError::Internal(anyhow::anyhow!("bad currency in database: {e}")))?;
         by_account
-            .entry(parse_uuid(&account)?)
+            .entry(account)
             .or_insert_with(|| (currency, Vec::new()))
             .1
             .push(parse_uuid(&holding)?);

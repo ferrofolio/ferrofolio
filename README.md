@@ -35,6 +35,8 @@
   container; native iOS and Android apps will use the same API.
 - **Depot with automatic prices.** Stocks, ETFs and crypto with prices from
   Börse Frankfurt/Xetra and Yahoo Finance, value history, gains and savings plans.
+- **Several depots.** One per bank or broker, added up or one by one, also with
+  the same share in more than one of them.
 - **Accounts and savings goals.** Keep balances by hand and see what the money
   is for: goals with a target and a priority draw on one or more accounts, and
   goals that share an account split it by target or by your own weights.
@@ -58,7 +60,7 @@ keys bound to the members' logins.
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/images/depot.webp"><img src="docs/images/depot.webp" alt="Depot with positions, prices and gains"></a><br><sub>Depot: positions, prices and gains</sub></td>
+    <td width="50%"><a href="docs/images/depot.webp"><img src="docs/images/depot.webp" alt="Depot page: two depots with a switch each, and their return"></a><br><sub>Depot: several depots, shown together or one by one</sub></td>
     <td width="50%"><a href="docs/images/position.webp"><img src="docs/images/position.webp" alt="Position detail with value chart"></a><br><sub>Position with value history</sub></td>
   </tr>
   <tr>

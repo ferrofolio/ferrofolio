@@ -448,7 +448,15 @@ pub fn backend_message(message: &str) -> Problem {
             "viewers can only read this portfolio",
             "Mit Leserechten kannst du nichts ändern.",
         ),
+        (
+            "this ISIN is already in the account",
+            "Diese ISIN gibt es in diesem Depot schon. Stückzahl und Käufe änderst du an der vorhandenen Position.",
+        ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
+        (
+            "name or holding_id is required",
+            "Wähle eine Position oder gib einen Namen ein.",
+        ),
         (
             "the target must be positive",
             "Der Zielbetrag muss über 0 liegen und darf nicht zu groß sein.",
@@ -474,7 +482,9 @@ pub fn backend_message(message: &str) -> Problem {
             "the savings goal was deleted",
             "Dieses Sparziel gibt es nicht mehr.",
         ),
-        ("account not found", "Dieses Konto gibt es nicht mehr."),
+        ("account not found", "Dieses Konto oder Depot gibt es nicht mehr."),
+        ("holding not found", "Diese Position gibt es nicht mehr."),
+        ("savings plan not found", "Diesen Sparplan gibt es nicht mehr."),
         (
             "portfolio not found",
             "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
@@ -805,14 +815,16 @@ mod tests {
     }
 
     #[test]
-    fn refused_savings_goals_are_explained_in_german() {
+    fn refusals_are_explained_in_german() {
         for (message, text) in [
             ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
             (
                 "the savings goal was deleted",
                 "Dieses Sparziel gibt es nicht mehr.",
             ),
-            ("account not found", "Dieses Konto gibt es nicht mehr."),
+            ("account not found", "Dieses Konto oder Depot gibt es nicht mehr."),
+            ("holding not found", "Diese Position gibt es nicht mehr."),
+            ("savings plan not found", "Diesen Sparplan gibt es nicht mehr."),
             (
                 "portfolio not found",
                 "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",

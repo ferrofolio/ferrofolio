@@ -99,6 +99,23 @@ pub fn spawn_scheduler(state: AppState) {
     });
 }
 
+fn normalized_symbol(symbol: Option<&str>) -> Option<String> {
+    symbol
+        .map(|s| s.trim().to_ascii_uppercase())
+        .filter(|s| !s.is_empty())
+}
+
+/// What names an instrument in every portfolio; `None` when there is
+/// nothing to look prices up by.
+pub fn instrument_key(isin: Option<&str>, symbol: Option<&str>, class: AssetClass) -> Option<String> {
+    match (isin, normalized_symbol(symbol)) {
+        (Some(i), _) => Some(i.to_owned()),
+        (None, Some(s)) if class == AssetClass::Crypto => Some(format!("CRYPTO:{s}")),
+        (None, Some(s)) => Some(format!("SYMBOL:{s}")),
+        (None, None) => None,
+    }
+}
+
 /// Finds or creates the instrument for a position; `None` when it has
 /// nothing to look prices up by.
 pub async fn ensure_instrument(
@@ -108,19 +125,13 @@ pub async fn ensure_instrument(
     class: AssetClass,
     name: &str,
 ) -> ApiResult<Option<Uuid>> {
-    let symbol = symbol
-        .map(|s| s.trim().to_ascii_uppercase())
-        .filter(|s| !s.is_empty());
+    let Some(key) = instrument_key(isin, symbol, class) else {
+        return Ok(None);
+    };
     let kind = if class == AssetClass::Crypto {
         "crypto"
     } else {
         "security"
-    };
-    let key = match (isin, &symbol) {
-        (Some(i), _) => i.to_owned(),
-        (None, Some(s)) if kind == "crypto" => format!("CRYPTO:{s}"),
-        (None, Some(s)) => format!("SYMBOL:{s}"),
-        (None, None) => return Ok(None),
     };
     sqlx::query(
         "INSERT OR IGNORE INTO instruments (id, key, isin, symbol, kind, name) VALUES (?, ?, ?, ?, ?, ?)",
@@ -128,7 +139,7 @@ pub async fn ensure_instrument(
     .bind(Uuid::now_v7().to_string())
     .bind(&key)
     .bind(isin)
-    .bind(&symbol)
+    .bind(normalized_symbol(symbol))
     .bind(kind)
     .bind(name)
     .execute(db)

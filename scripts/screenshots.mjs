@@ -52,6 +52,8 @@ for (const colorScheme of ["light", "dark"]) {
     await shot(page, "savings-goals", "#/konten/sparziele");
     await page.evaluate(() => (location.hash = "#/depot"));
     await page.getByText("iShares Core MSCI World", { exact: true }).first().click();
+    // Held in two depots: unfolded, the row lists the position in each.
+    await page.getByRole("button", { name: "Depot Broker", exact: true }).last().click();
     await shot(page, "position");
   }
   await ctx.close();

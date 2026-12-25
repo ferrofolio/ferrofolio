@@ -261,6 +261,12 @@ pub struct UpdateSavingsGoal {
 pub struct Holding {
     pub id: Uuid,
     pub account_id: Uuid,
+    /// What prices are looked up by: the ISIN, or `CRYPTO:<symbol>` or
+    /// `SYMBOL:<symbol>` without one; none when neither is known. Equal
+    /// wherever a security was entered with the same identifier, but only an
+    /// ISIN is sure to stand for one security: exchanges can share a symbol.
+    #[serde(default)]
+    pub instrument: Option<String>,
     pub name: String,
     pub isin: Option<String>,
     pub symbol: Option<String>,
@@ -289,6 +295,9 @@ pub struct Holding {
     /// ECB rates. Lets clients rank positions across currencies; missing
     /// when the position is unpriced or a rate is unknown.
     pub value_base: Option<Money>,
+    /// `cost_basis` in the portfolio's base currency at the same rates, for
+    /// clients that count unpriced positions at cost.
+    pub cost_base: Option<Money>,
     /// value − cost basis.
     pub gain: Option<Money>,
     /// `manual` or the plugin that keeps it in sync.

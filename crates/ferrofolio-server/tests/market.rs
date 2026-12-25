@@ -256,7 +256,7 @@ async fn prices_come_from_providers_with_fallback_fx_and_manual_mode() {
             &format!("{base}/accounts/{}/holdings", usd["id"].as_str().unwrap()),
             Some(
                 json!({"name": "Gold", "asset_class": "commodity", "quantity": "1", "price": "1000",
-                        "price_mode": "manual"}),
+                        "cost_basis": "500", "price_mode": "manual"}),
             ),
         )
         .await;
@@ -265,6 +265,21 @@ async fn prices_come_from_providers_with_fallback_fx_and_manual_mode() {
     assert_eq!(gold["value"]["currency"], "USD");
     assert_eq!(gold["value_base"]["amount"], "800");
     assert_eq!(gold["value_base"]["currency"], "EUR");
+    assert_eq!(gold["cost_base"], json!({"amount": "400", "currency": "EUR"}));
+
+    // Without a price only the cost is known, and converted just the same.
+    let (status, silver) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts/{}/holdings", usd["id"].as_str().unwrap()),
+            Some(
+                json!({"name": "Silver", "asset_class": "commodity", "quantity": "1", "cost_basis": "0.02"}),
+            ),
+        )
+        .await;
+    assert_eq!(status, 201, "{silver}");
+    assert!(silver["value_base"].is_null(), "{silver}");
+    assert_eq!(silver["cost_base"], json!({"amount": "0.02", "currency": "EUR"}));
 
     // Nobody knows this one: no price, and the refresh says why.
     let (status, unknown) = s

@@ -15,6 +15,7 @@ use uuid::Uuid;
 use super::chart::{LineChart, Point, Range, RangePicker, in_range};
 use super::dashboard::{BalanceForm, account_kind_label, chrono_date, from_key, key};
 use super::depot::error_view;
+use super::depots::is_depot;
 use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
@@ -57,12 +58,31 @@ fn DetailHeader(
     }
 }
 
+/// What the back link calls the list a detail page was opened from.
+fn list_label(list: Page) -> &'static str {
+    match list {
+        Page::Holdings => "Depot",
+        _ => "Konten",
+    }
+}
+
+/// Title of a missing account, named after the list it was opened from.
+fn account_not_found(list: Page) -> &'static str {
+    match list {
+        Page::Holdings => "Depot nicht gefunden",
+        _ => "Konto nicht gefunden",
+    }
+}
+
 /// A detail address whose portfolio the user cannot see (deleted, or no
 /// longer shared with them).
 #[component]
 pub fn UnknownPortfolio(page: Page) -> impl IntoView {
     let (back, back_label, title) = match page {
-        Page::Account { .. } => (Page::Accounts, "Konten", "Konto nicht gefunden"),
+        Page::Account { .. } | Page::Depot { .. } => {
+            let back = page.section().home();
+            (back, list_label(back), account_not_found(back))
+        }
         _ => (Page::Holdings, "Depot", "Position nicht gefunden"),
     };
     view! {
@@ -285,6 +305,16 @@ impl InlineForm {
     /// A draft field; empty whenever the form is opened.
     pub fn field(self, i: usize) -> RwSignal<String> {
         self.fields[i]
+    }
+
+    /// Shows why a save failed, unless the form was opened anew since.
+    pub fn failed(self) -> impl Fn(Problem) + Copy {
+        let generation = self.opened.get_untracked();
+        move |problem| {
+            if self.opened.try_get_untracked() == Some(generation) {
+                let _ = self.error.try_set(Some(problem));
+            }
+        }
     }
 
     /// The completion callback for the current opening, owned by the page:
@@ -585,7 +615,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             {account.as_ref().map(|a| {
                 let aid = a.id;
                 view! {
-                    <button type="button" class="hover:text-foreground text-left wrap-anywhere underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Account { portfolio: pid, id: aid })>
+                    <button type="button" class="hover:text-foreground text-left wrap-anywhere underline-offset-4 hover:underline" on:click=move |_| nav.go(Page::Depot { portfolio: pid, id: aid })>
                         {a.name.clone()}
                     </button>
                 }
@@ -942,7 +972,12 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
 }
 
 #[component]
-pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
+pub fn AccountDetail(
+    portfolio: Portfolio,
+    id: Uuid,
+    /// The list it was opened from.
+    back: Page,
+) -> impl IntoView {
     let pid = portfolio.id;
     let can_edit = portfolio.role >= PortfolioRole::Editor;
     let version = RwSignal::new(0u32);
@@ -969,11 +1004,11 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
-                <DetailHeader back=Page::Accounts back_label="Konten" title="Konto nicht gefunden">
+                <DetailHeader back back_label=list_label(back) title=account_not_found(back)>
                     "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
                 </DetailHeader>
             }.into_any(),
-            Some(Ok(Some(d))) => view! { <AccountValue pid data=d /> }.into_any(),
+            Some(Ok(Some(d))) => view! { <AccountValue pid data=d back /> }.into_any(),
         }}
         // Outside the data branches, so a reload does not take away a slider
         // that is being dragged.
@@ -986,11 +1021,12 @@ pub fn AccountDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
 
 /// The account's header and what it is worth over time.
 #[component]
-fn AccountValue(pid: Uuid, data: AccountData) -> impl IntoView {
+fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
     let AccountData {
         account: a,
         history,
         balances,
+        holdings,
         ..
     } = data;
     let unit = money(&Money::new(Decimal::ZERO, a.currency))
@@ -1013,12 +1049,12 @@ fn AccountValue(pid: Uuid, data: AccountData) -> impl IntoView {
     }
     .to_owned();
     let headline = a.value.as_ref().map(money).unwrap_or_else(|| "–".into());
-    let brokerage = a.kind == AccountKind::Brokerage;
+    let depot = is_depot(&a, &holdings);
     // Investment semantics (gain without deposits, return) only where the
     // line is the value of positions, not recorded balances.
     let invested = history.source == HistorySource::Positions;
     view! {
-        <DetailHeader back=Page::Accounts back_label="Konten" title=a.name.clone()>
+        <DetailHeader back back_label=list_label(back) title=a.name.clone()>
             <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
             {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
             {a.institution.clone().map(|i| view! { <span>{i}</span> })}
@@ -1051,7 +1087,7 @@ fn AccountValue(pid: Uuid, data: AccountData) -> impl IntoView {
                     .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
                 view! {
                     <ValueCard
-                        title=if brokerage { "Depotwert" } else { "Kontostand" }
+                        title=if depot { "Depotwert" } else { "Kontostand" }
                         headline=headline.clone()
                         series=Signal::derive(move || pts.clone())
                         unit=unit.clone()
@@ -1097,6 +1133,7 @@ fn AccountView(
         .filter(|i| !i.terms.as_ref().is_some_and(|t| t.auto_book))
         .and_then(|i| i.previous.clone());
     let brokerage = a.kind == AccountKind::Brokerage;
+    let depot = is_depot(&a, &holdings);
     let meta = vec![
         ("Art", account_kind_label(a.kind).to_owned()),
         ("Bank", a.institution.clone().unwrap_or_default()),
@@ -1176,7 +1213,7 @@ fn AccountView(
     view! {
         <div class="grid gap-6 lg:grid-cols-5">
             <div class="flex flex-col gap-6 lg:col-span-3">
-                {brokerage.then(|| {
+                {depot.then(|| {
                     let empty = holdings.is_empty();
                     view! {
                         <Card>
@@ -1216,7 +1253,7 @@ fn AccountView(
                             <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                                 <CardTitle>"Kontostände"</CardTitle>
                                 <CardDescription>
-                                    {if brokerage { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
+                                    {if depot { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
                                 </CardDescription>
                             </div>
                             <Show when=move || can_edit>

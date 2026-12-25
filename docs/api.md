@@ -24,11 +24,21 @@ show both rules before the user submits.
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE` also disconnects its banks), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects; like removing the application, it lists consents the bank may still honour in `open_consents`), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
 | CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=de\|en` |
-| Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
+| Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position; `accounts=<id>,<id>` limits it to those accounts |
 | Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
 | Admin | `admin/invitations` |
 
 Portfolios that are not shared with a user answer 404, admins included.
+
+A portfolio can have several securities accounts, each with its own positions,
+and the same security can be in more than one of them. Positions entered with
+the same ISIN, or without one and with the same symbol, have the same
+`instrument`; symbols of crypto and of securities are kept apart. It is the key
+prices are looked up by, and the web UI adds positions up by it. A symbol can
+stand for different securities on different exchanges, so a client that has to
+be sure should rely on `isin`. Amounts are in the currency of each account;
+`value_base` and `cost_base` are in that of the portfolio. Totals cover
+all accounts that are not archived.
 
 Errors have a JSON body with a stable `code` and a `message`. Internal
 errors (500) also carry an `error_id`, under which the backend's log names the

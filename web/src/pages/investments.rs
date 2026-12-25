@@ -5,7 +5,7 @@ use ferrofolio_types::portfolio::{
     Account, AllocationGroup, AllocationSlice, CreateHolding, CreateSavingsPlan, Holding, PriceMode,
     SavingsPlan, UpdateHolding, UpdateSavingsPlan,
 };
-use ferrofolio_types::{AccountKind, AssetClass, Money, SavingsInterval};
+use ferrofolio_types::{AssetClass, Money, SavingsInterval};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use rust_decimal::Decimal;
@@ -13,6 +13,10 @@ use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use super::dashboard::{chrono_date, from_key, key};
+use super::depots::{
+    DepotView, Position, Shown, SumKey, account_picked, draft_depots, keep_position, positions,
+};
+use super::detail::InlineForm;
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
 use crate::problem::Problem;
@@ -107,11 +111,12 @@ pub fn signed(m: &Money) -> (String, &'static str) {
 }
 
 pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
-    (!whole.is_zero()).then(|| {
-        let p = (part / whole * Decimal::ONE_HUNDRED).round_dp(1);
-        let sign = if p > Decimal::ZERO { "+" } else { "" };
-        format!("{sign}{} %", p.to_string().replace('.', ","))
-    })
+    let p = part
+        .checked_div(whole)?
+        .checked_mul(Decimal::ONE_HUNDRED)?
+        .round_dp(1);
+    let sign = if p > Decimal::ZERO { "+" } else { "" };
+    Some(format!("{sign}{} %", p.to_string().replace('.', ",")))
 }
 
 pub fn source_label(source: &str) -> &str {
@@ -163,20 +168,6 @@ fn report_text(r: &RefreshReport) -> String {
     } else {
         parts.join(" · ")
     }
-}
-
-/// Accounts that can hold positions: depots first, others if none exist.
-fn depots(accounts: &[Account]) -> Vec<(String, String)> {
-    let active = || accounts.iter().filter(|a| !a.archived);
-    let brokerage: Vec<_> = active().filter(|a| a.kind == AccountKind::Brokerage).collect();
-    let list = if brokerage.is_empty() {
-        active().collect()
-    } else {
-        brokerage
-    };
-    list.into_iter()
-        .map(|a| (a.id.to_string(), a.name.clone()))
-        .collect()
 }
 
 /// Positive slices grouped by currency, in the order the currencies appear.
@@ -279,46 +270,84 @@ fn take_report(pid: Uuid) -> Option<String> {
     })
 }
 
+/// The forms for a new position and a new savings plan, kept at page level
+/// so a reload, e.g. after adding the depot they are meant for, keeps their
+/// drafts.
+#[derive(Clone, Copy)]
+pub struct DepotForms {
+    position: InlineForm,
+    /// The search hit chosen for the position, as (ISIN, name, symbol). Name
+    /// hits from Yahoo have no ISIN, only a symbol to get prices by; it
+    /// counts while ISIN and name are still the ones it came with.
+    hit: RwSignal<Option<(String, String, Option<String>)>>,
+    plan: InlineForm,
+}
+
+impl DepotForms {
+    pub fn new() -> Self {
+        Self {
+            position: InlineForm::new(),
+            hit: RwSignal::new(None),
+            plan: InlineForm::new(),
+        }
+    }
+}
+
 #[component]
 pub fn Holdings(
     pid: Uuid,
     holdings: Vec<Holding>,
     accounts: Vec<Account>,
+    #[prop(into)] shown: Signal<Shown>,
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let adding = RwSignal::new(false);
+    let DepotForms {
+        position: form, hit, ..
+    } = expect_context::<DepotForms>();
+    let adding = form.open;
     let refreshing = RwSignal::new(false);
     let report = RwSignal::new(take_report(pid));
+    let for_form = StoredValue::new((accounts.clone(), holdings.clone()));
+    let listed = Memo::new(move |_| shown.with(|s| positions(&holdings, &s.depots)));
+    let empty = Memo::new(move |_| listed.with(Vec::is_empty));
+    let empty_text = move || {
+        shown.with(|s| {
+            let none = match s.total() {
+                _ if !can_edit => "Noch keine Positionen.",
+                0 => {
+                    "Noch keine Positionen. Lege oben ein Depot an und trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
+                }
+                _ => {
+                    "Noch keine Positionen. Trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
+                }
+            };
+            s.empty_text("Positionen", none)
+        })
+    };
     let refresh_failed = RwSignal::new(None::<Problem>);
-    let empty = holdings.is_empty();
-    let depot_options = depots(&accounts);
     let refresh = move |_| {
         refreshing.set(true);
         refresh_failed.set(None);
         spawn_local(async move {
             let res =
                 api::post::<_, RefreshReport>(&format!("/api/v1/portfolios/{pid}/quotes/refresh"), &()).await;
-            refreshing.set(false);
+            let _ = refreshing.try_set(false);
             match res {
                 Ok(r) => {
                     let text = report_text(&r);
-                    report.set(Some(text.clone()));
+                    let _ = report.try_set(Some(text.clone()));
                     LAST_REPORT.with(|last| *last.borrow_mut() = Some((pid, text)));
-                    reload.run(());
+                    let _ = reload.try_run(());
                 }
                 Err(e) => {
-                    report.set(None);
-                    refresh_failed.set(Some(e.into()));
+                    let _ = report.try_set(None);
+                    let _ = refresh_failed.try_set(Some(e.into()));
                 }
             }
         });
     };
-    let several_depots = accounts
-        .iter()
-        .filter(|a| !a.archived && a.kind == AccountKind::Brokerage)
-        .count()
-        > 1;
+    let several_depots = move || shown.with(|s| s.total() > 1);
     let account_name = move |id: Uuid| {
         accounts
             .iter()
@@ -339,7 +368,7 @@ pub fn Holdings(
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=Signal::derive(move || refreshing.get()) on_click=Callback::new(refresh)>
                             {move || if refreshing.get() { "Aktualisiere …" } else { "Kurse aktualisieren" }}
                         </Button>
-                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
                             {move || if adding.get() { "Abbrechen" } else { "Position hinzufügen" }}
                         </Button>
                     </div>
@@ -349,19 +378,15 @@ pub fn Holdings(
             <CardContent class="grid gap-3">
                 {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{r}</p> })}
                 <ErrorAlert message=refresh_failed.into() />
-                {
-                    let depot_options = depot_options.clone();
-                    move || adding.get().then(|| view! {
-                        <AddHolding pid depots=depot_options.clone() done=Callback::new(move |_| { adding.set(false); reload.run(()); }) />
-                    })
-                }
-                <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">
-                        "Noch keine Positionen. Lege ein Depot als Konto an und trage deine ETFs und Aktien mit Stückzahl, Einstand und Kurs ein."
-                    </p>
+                {move || adding.get().then(|| {
+                    let depots = for_form.with_value(|(accounts, holdings)| draft_depots(form, accounts, holdings, shown));
+                    view! { <AddHolding pid depots form hit done=form.done(reload) /> }
+                })}
+                <Show when=move || empty.get()>
+                    <p class="text-muted-foreground text-sm">{empty_text}</p>
                 </Show>
-                <Show when=move || !empty>
-                    <div class="text-muted-foreground hidden grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem] gap-3 border-b pb-2 text-xs font-medium lg:grid">
+                <Show when=move || !empty.get()>
+                    <div class="text-muted-foreground hidden grid-cols-[minmax(10rem,1fr)_6rem_9rem_8rem_8rem_9rem] gap-3 border-b pb-2 text-xs font-medium lg:grid">
                         <span>"Name"</span>
                         <span class="text-right">"Stück"</span>
                         <span class="text-right">"Kurs"</span>
@@ -370,74 +395,211 @@ pub fn Holdings(
                         <span></span>
                     </div>
                 </Show>
-                {holdings.into_iter().map(|h| {
-                    let depot = several_depots.then(|| account_name(h.account_id));
-                    view! { <HoldingRow pid holding=h depot can_edit reload /> }
-                }).collect_view()}
+                // By the positions in it, so a row that stays the same keeps an
+                // open form when a depot is switched.
+                <For
+                    each=move || listed.get()
+                    key=Position::ids
+                    children=move |p| {
+                        let first = &p.parts[0];
+                        let subtitle = |depot: Option<String>| {
+                            [Some(asset_class_label(first.asset_class).to_owned()), first.isin.clone(), depot]
+                                .into_iter()
+                                .flatten()
+                                .collect::<Vec<_>>()
+                                .join(" · ")
+                        };
+                        if let Some(sum_key) = p.key.clone().filter(|_| p.parts.len() > 1) {
+                            let subtitle = subtitle(Some(format!("in {} Depots", p.depot_count())));
+                            let parts = p.parts.iter().map(|h| (account_name(h.account_id), h.clone())).collect();
+                            view! { <MergedRow pid position=p sum_key subtitle parts can_edit reload /> }.into_any()
+                        } else {
+                            let subtitle = subtitle(several_depots().then(|| account_name(first.account_id)));
+                            let holding = first.clone();
+                            let name = holding.name.clone();
+                            view! {
+                                <div class="border-b pb-3 last:border-b-0 last:pb-0">
+                                    <HoldingRow pid holding name subtitle can_edit reload />
+                                </div>
+                            }.into_any()
+                        }
+                    }
+                />
             </CardContent>
         </Card>
     }
 }
 
+/// Columns of a position; on phones two of them, the name on its own line.
+const ROW: &str =
+    "grid grid-cols-2 items-center gap-x-3 gap-y-1 lg:grid-cols-[minmax(10rem,1fr)_6rem_9rem_8rem_8rem_9rem]";
+
+/// Quantity, price, value and gain of a position.
+fn figures(position: &Position) -> impl IntoView + use<> {
+    let parts = position.counting();
+    let first = parts[0];
+    let quantity = position
+        .quantity
+        .map_or("–".into(), |q| q.normalize().to_string().replace('.', ","));
+    // Depots can value the same security differently, e.g. one by hand.
+    let same_price = parts.iter().all(|p| p.price == first.price);
+    let source = |p: &Holding| (p.price_source.clone(), p.price_time, p.price_as_of);
+    let same_source = parts.iter().all(|p| source(p) == source(first));
+    let price = match &first.price {
+        Some(p) if same_price => money(p),
+        None if same_price => "–".into(),
+        _ => "verschieden".into(),
+    };
+    let price_note = match (&first.price_source, &first.price_time, first.price_as_of) {
+        _ if !same_price || !same_source => String::new(),
+        (Some(src), Some(t), _) => format!("{}, {}", source_label(src), local_time(t)),
+        (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format("%d.%m.%Y")),
+        _ => String::new(),
+    };
+    let quoted = first.quoted_price.as_ref().filter(|_| same_price).map(money);
+    let value = position.value.as_ref().map(money).unwrap_or_else(|| "–".into());
+    let (gain, gain_class) = position
+        .gain
+        .as_ref()
+        .map(signed)
+        .unwrap_or(("–".into(), "text-muted-foreground"));
+    let gain_pct = position.gain.and_then(|g| percent(g.amount, position.invested));
+    view! {
+        <div class="text-muted-foreground text-sm tabular-nums lg:text-right lg:text-foreground">
+            <span class="lg:hidden">"Stück: "</span>{quantity}
+        </div>
+        <div class="text-right text-sm tabular-nums">
+            <div>{price}</div>
+            {quoted.map(|q| view! { <div class="text-muted-foreground text-xs">{q}</div> })}
+            <div class="text-muted-foreground text-xs leading-tight">{price_note}</div>
+        </div>
+        <div class="font-medium tabular-nums lg:text-right">{value}</div>
+        <div class=format!("text-right text-sm tabular-nums {gain_class}")>
+            <div>{gain}</div>
+            <div class="text-xs">{gain_pct}</div>
+        </div>
+    }
+}
+
+/// What to know about the price; for several positions, of any of them.
+fn badges(position: &Position) -> impl IntoView + use<> {
+    let parts = position.counting();
+    let any = |test: fn(&Holding) -> bool| parts.iter().any(|h| test(h));
+    view! {
+        {any(|h| h.price.is_none()).then(|| view! { <Badge variant=BadgeVariant::Outline>"Kurs fehlt"</Badge> })}
+        {any(|h| h.price_stale).then(|| view! { <Badge variant=BadgeVariant::Outline>"veraltet"</Badge> })}
+        {any(|h| h.price_mode == PriceMode::Manual).then(|| view! { <Badge variant=BadgeVariant::Secondary>"manuell"</Badge> })}
+    }
+}
+
+/// A security held in several depots: its sum, and the single positions
+/// when unfolded.
+#[component]
+fn MergedRow(
+    pid: Uuid,
+    position: Position,
+    sum_key: SumKey,
+    #[prop(into)] subtitle: String,
+    /// Depot name and position.
+    parts: Vec<(String, Holding)>,
+    can_edit: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
+    let choice = DepotView::get();
+    let unfolded = choice.unfolded;
+    let first = &position.parts[0];
+    // Names a user gave can differ, or tell two positions in one depot apart.
+    let same_name = position.parts.iter().all(|h| h.name == first.name);
+    let key = StoredValue::new(sum_key);
+    let open = Memo::new(move |_| key.with_value(|key| unfolded.with(|u| u.contains(key))));
+    let toggle = move |_| {
+        unfolded.update(|u| {
+            let key = key.get_value();
+            if !u.remove(&key) {
+                u.insert(key);
+            }
+        })
+    };
+    let row = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(row) = row.get()
+            && key.with_value(|key| choice.take_revealed(key))
+        {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Center);
+            row.scroll_into_view_with_scroll_into_view_options(&options);
+        }
+    });
+    view! {
+        <div class="grid gap-3 border-b pb-3 last:border-b-0 last:pb-0">
+            <div class=ROW node_ref=row>
+                <div class="col-span-2 min-w-0 lg:col-span-1">
+                    <div class="flex items-center gap-2 font-medium">
+                        <button
+                            type="button"
+                            class="flex min-w-0 items-center gap-1 text-left underline-offset-4 hover:underline"
+                            aria-expanded=move || open.get().to_string()
+                            on:click=toggle
+                        >
+                            <span class="truncate">{first.name.clone()}</span>
+                            <svg
+                                class=move || format!("text-muted-foreground size-4 shrink-0 transition-transform {}", if open.get() { "rotate-180" } else { "" })
+                                viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"
+                            >
+                                <path d="m6 9 6 6 6-6" />
+                            </svg>
+                        </button>
+                        {badges(&position)}
+                    </div>
+                    <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
+                </div>
+                {figures(&position)}
+            </div>
+            {move || open.get().then(|| view! {
+                <div class="grid gap-3 border-l-2 pl-3">
+                    {parts.iter().cloned().map(|(depot, holding)| {
+                        let subtitle = if same_name { String::new() } else { holding.name.clone() };
+                        view! { <HoldingRow pid holding name=depot subtitle can_edit reload /> }
+                    }).collect_view()}
+                </div>
+            })}
+        </div>
+    }
+}
+
+/// One position in one depot.
 #[component]
 fn HoldingRow(
     pid: Uuid,
     holding: Holding,
-    depot: Option<String>,
+    /// What the row is called: the security, or below it the depot.
+    #[prop(into)]
+    name: String,
+    #[prop(into)] subtitle: String,
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
     let editing = RwSignal::new(false);
     let nav = super::shell::Nav::get();
     let hid = holding.id;
-    let subtitle = [
-        Some(asset_class_label(holding.asset_class).to_owned()),
-        holding.isin.clone(),
-        depot,
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
-    let price = holding.price.as_ref().map(money).unwrap_or_else(|| "–".into());
-    let price_note = match (&holding.price_source, &holding.price_time, holding.price_as_of) {
-        (Some(src), Some(t), _) => format!("{}, {}", source_label(src), local_time(t)),
-        (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format("%d.%m.%Y")),
-        _ => String::new(),
-    };
-    let quoted = holding.quoted_price.as_ref().map(money);
-    let stale = holding.price_stale;
-    let manual_mode = holding.price_mode == PriceMode::Manual;
-    let value = holding
-        .value
-        .or(holding.cost_basis)
-        .as_ref()
-        .map(money)
-        .unwrap_or_else(|| "–".into());
-    let (gain, gain_class) = holding
-        .gain
-        .as_ref()
-        .map(signed)
-        .unwrap_or(("–".into(), "text-muted-foreground"));
-    let gain_pct = match (holding.gain, holding.cost_basis) {
-        (Some(g), Some(c)) => percent(g.amount, c.amount),
-        _ => None,
-    };
-    let no_price = holding.price.is_none();
-    let quantity = holding.quantity.normalize().to_string().replace('.', ",");
+    let position = Position::of(None, vec![holding.clone()]);
     let row_error = RwSignal::new(None::<Problem>);
     let delete = move |_| {
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
-                Ok(_) => reload.run(()),
-                Err(e) => row_error.set(Some(e.into())),
+                Ok(_) => {
+                    let _ = reload.try_run(());
+                }
+                Err(e) => {
+                    let _ = row_error.try_set(Some(e.into()));
+                }
             }
         });
     };
     view! {
-        <div class="grid gap-2 border-b pb-3 last:border-b-0 last:pb-0">
-            <div class="grid grid-cols-2 items-center gap-x-3 gap-y-1 lg:grid-cols-[minmax(10rem,1fr)_5rem_9rem_8rem_8rem_9rem]">
+        <div class="grid gap-2">
+            <div class=ROW>
                 <div class="col-span-2 min-w-0 lg:col-span-1">
                     <div class="flex items-center gap-2 font-medium">
                         <button
@@ -445,33 +607,13 @@ fn HoldingRow(
                             class="truncate text-left underline-offset-4 hover:underline"
                             on:click=move |_| nav.go(super::shell::Page::Holding { portfolio: pid, id: hid })
                         >
-                            {holding.name.clone()}
+                            {name}
                         </button>
-                        <Show when=move || no_price>
-                            <Badge variant=BadgeVariant::Outline>"Kurs fehlt"</Badge>
-                        </Show>
-                        <Show when=move || stale>
-                            <Badge variant=BadgeVariant::Outline>"veraltet"</Badge>
-                        </Show>
-                        <Show when=move || manual_mode>
-                            <Badge variant=BadgeVariant::Secondary>"manuell"</Badge>
-                        </Show>
+                        {badges(&position)}
                     </div>
                     <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
                 </div>
-                <div class="text-muted-foreground text-sm tabular-nums lg:text-right lg:text-foreground">
-                    <span class="lg:hidden">"Stück: "</span>{quantity}
-                </div>
-                <div class="text-right text-sm tabular-nums">
-                    <div>{price}</div>
-                    {quoted.map(|q| view! { <div class="text-muted-foreground text-xs">{q}</div> })}
-                    <div class="text-muted-foreground text-xs leading-tight">{price_note}</div>
-                </div>
-                <div class="font-medium tabular-nums lg:text-right">{value}</div>
-                <div class=format!("text-right text-sm tabular-nums {gain_class}")>
-                    <div>{gain}</div>
-                    <div class="text-xs">{gain_pct}</div>
-                </div>
+                {figures(&position)}
                 <div class="col-span-2 flex justify-end gap-1 lg:col-span-1">
                     <Show when=move || can_edit>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| editing.update(|e| *e = !*e))>
@@ -487,7 +629,7 @@ fn HoldingRow(
             {
                 let holding = holding.clone();
                 move || editing.get().then(|| view! {
-                    <PriceForm pid holding=holding.clone() done=Callback::new(move |_| { editing.set(false); reload.run(()); }) />
+                    <PriceForm pid holding=holding.clone() open=editing reload />
                 })
             }
         </div>
@@ -495,7 +637,7 @@ fn HoldingRow(
 }
 
 #[component]
-fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
+fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback<()>) -> impl IntoView {
     let hid = holding.id;
     // Full precision, and only fields the user changed are sent, so opening
     // and saving the form never rounds a stored value.
@@ -558,8 +700,14 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
         };
         spawn_local(async move {
             match api::patch::<_, Holding>(&format!("/api/v1/portfolios/{pid}/holdings/{hid}"), &req).await {
-                Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.into())),
+                Ok(_) => {
+                    // A switched depot can have taken the form away meanwhile.
+                    let _ = open.try_set(false);
+                    let _ = reload.try_run(());
+                }
+                Err(e) => {
+                    let _ = error.try_set(Some(e.into()));
+                }
             }
         });
     };
@@ -596,23 +744,35 @@ fn PriceForm(pid: Uuid, holding: Holding, done: Callback<()>) -> impl IntoView {
     }
 }
 
+/// Why a form cannot be saved without an account.
+fn no_account(depots: &[(String, String)]) -> &'static str {
+    if depots.is_empty() {
+        "Lege zuerst ein Depot an."
+    } else {
+        "Bitte ein Depot wählen."
+    }
+}
+
 #[component]
-fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> impl IntoView {
-    let account = RwSignal::new(depots.first().map(|d| d.0.clone()).unwrap_or_default());
-    let name = RwSignal::new(String::new());
-    let isin = RwSignal::new(String::new());
-    // The quote symbol of the chosen search hit (Yahoo name hits have no ISIN).
-    // The chosen hit as (ISIN, name, symbol); its symbol only counts while
-    // ISIN and name are still the ones it came with.
-    let selected = RwSignal::new(None::<(String, String, Option<String>)>);
-    let class = RwSignal::new("etf".to_owned());
-    let quantity = RwSignal::new(String::new());
-    let cost = RwSignal::new(String::new());
-    let price = RwSignal::new(String::new());
-    let error = RwSignal::new(None::<Problem>);
+fn AddHolding(
+    pid: Uuid,
+    depots: Vec<(String, String)>,
+    form: InlineForm,
+    hit: RwSignal<Option<(String, String, Option<String>)>>,
+    done: Callback<()>,
+) -> impl IntoView {
+    let choice = DepotView::get();
+    let [account, name, isin, class, quantity, cost, price] = std::array::from_fn(|i| form.field(i));
+    if class.get_untracked().is_empty() {
+        class.set("etf".to_owned());
+        hit.set(None);
+    }
+    let pending = form.pending;
+    let error = form.error;
     let hits = RwSignal::new(Vec::<InstrumentHit>::new());
     let searching = RwSignal::new(false);
     let no_depot = depots.is_empty();
+    let no_account = no_account(&depots);
     let search = move |_| {
         let q = Some(isin.get_untracked())
             .filter(|s| !s.trim().is_empty())
@@ -622,6 +782,8 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
             return;
         }
         searching.set(true);
+        error.set(None);
+        let failed = form.failed();
         spawn_local(async move {
             let path = format!(
                 "/api/v1/instruments/search?q={}",
@@ -632,22 +794,17 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
             match res {
                 Ok(found) if found.is_empty() => {
                     hits.set(Vec::new());
-                    error.set(Some(
-                        "Nichts gefunden. Du kannst die Position trotzdem anlegen.".into(),
-                    ));
+                    failed("Nichts gefunden. Du kannst die Position trotzdem anlegen.".into());
                 }
-                Ok(found) => {
-                    error.set(None);
-                    hits.set(found);
-                }
-                Err(e) => error.set(Some(e.into())),
+                Ok(found) => hits.set(found),
+                Err(e) => failed(e.into()),
             }
         });
     };
     let choose = move |h: InstrumentHit| {
         name.set(h.name.clone());
         isin.set(h.isin.clone().unwrap_or_default());
-        selected.set(Some((
+        hit.set(Some((
             h.isin.clone().unwrap_or_default(),
             h.name.clone(),
             h.symbol.clone(),
@@ -667,8 +824,11 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
         .collect();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Ok(aid) = Uuid::parse_str(&account.get_untracked()) else {
-            error.set(Some("Lege zuerst ein Depot als Konto an.".into()));
+            error.set(Some(no_account.into()));
             return;
         };
         let Some(qty) = parse_amount(&quantity.get_untracked()) else {
@@ -685,7 +845,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
         let req = CreateHolding {
             name: name.get_untracked(),
             isin: Some(isin.get_untracked()).filter(|s| !s.trim().is_empty()),
-            symbol: selected
+            symbol: hit
                 .get_untracked()
                 .filter(|(i, n, _)| *i == isin.get_untracked() && *n == name.get_untracked())
                 .and_then(|(_, _, s)| s),
@@ -696,21 +856,29 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
             price_as_of: None,
             price_mode: None,
         };
+        pending.set(true);
+        error.set(None);
+        let failed = form.failed();
         spawn_local(async move {
-            match api::post::<_, Holding>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/holdings"), &req)
-                .await
-            {
-                Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.into())),
+            let res =
+                api::post::<_, Holding>(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/holdings"), &req)
+                    .await;
+            let _ = pending.try_set(false);
+            match res {
+                Ok(_) => {
+                    choice.show(aid);
+                    let _ = done.try_run(());
+                }
+                Err(e) => failed(e.into()),
             }
         });
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2 lg:grid-cols-3" on:submit=submit>
             <Show when=move || no_depot>
-                <p class="text-sm sm:col-span-2 lg:col-span-3">"Lege unten zuerst ein Konto der Art „Depot“ an."</p>
+                <p class="text-sm sm:col-span-2 lg:col-span-3">"Lege oben zuerst ein Depot an."</p>
             </Show>
-            <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots /></Field>
+            <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots on:change=move |_| account_picked(form) /></Field>
             <Field label="Name" r#for="h_name"><Input id="h_name" value=name required=true placeholder="z. B. MSCI World" /></Field>
             <Field label="ISIN" r#for="h_isin">
                 <div class="flex gap-2">
@@ -745,7 +913,7 @@ fn AddHolding(pid: Uuid, depots: Vec<(String, String)>, done: Callback<()>) -> i
             <Field label="Einstand gesamt (optional)" r#for="h_cost"><Input id="h_cost" value=cost placeholder="5.000,00" /></Field>
             <Field label="Kurs (leer = automatisch)" r#for="h_price"><Input id="h_price" value=price placeholder="98,45" /></Field>
             <div class="sm:col-span-2 lg:col-span-3"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-2 lg:col-span-3"><Button submit=true>"Position anlegen"</Button></div>
+            <div class="sm:col-span-2 lg:col-span-3"><Button submit=true disabled=pending>"Position anlegen"</Button></div>
         </form>
     }
 }
@@ -756,12 +924,23 @@ pub fn SavingsPlans(
     plans: Vec<SavingsPlan>,
     holdings: Vec<Holding>,
     accounts: Vec<Account>,
+    #[prop(into)] shown: Signal<Shown>,
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let adding = RwSignal::new(false);
-    let empty = plans.is_empty();
-    let depot_options = depots(&accounts);
+    let form = expect_context::<DepotForms>().plan;
+    let adding = form.open;
+    let named = shown.with_untracked(|s| s.names_accounts(plans.iter().map(|p| p.account_id)));
+    let listed = Memo::new(move |_| {
+        shown.with(|s| {
+            plans
+                .iter()
+                .filter(|p| s.covers(p.account_id))
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+    });
+    let for_form = StoredValue::new((accounts.clone(), holdings));
     view! {
         <Card>
             <CardHeader>
@@ -771,31 +950,48 @@ pub fn SavingsPlans(
                     <CardDescription>"Was regelmäßig ins Depot fließt."</CardDescription>
                 </div>
                 <Show when=move || can_edit>
-                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
+                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
                         {move || if adding.get() { "Abbrechen" } else { "Sparplan hinzufügen" }}
                     </Button>
                 </Show>
                 </div>
             </CardHeader>
             <CardContent class="grid gap-3">
-                {
-                    let depot_options = depot_options.clone();
-                    let holdings = holdings.clone();
-                    move || adding.get().then(|| view! {
-                        <AddPlan pid depots=depot_options.clone() holdings=holdings.clone() done=Callback::new(move |_| { adding.set(false); reload.run(()); }) />
-                    })
-                }
-                <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">"Noch keine Sparpläne."</p>
+                {move || adding.get().then(|| {
+                    let (accounts, holdings) = for_form.get_value();
+                    let depots = draft_depots(form, &accounts, &holdings, shown);
+                    view! { <AddPlan pid depots holdings form done=form.done(reload) /> }
+                })}
+                <Show when=move || listed.with(Vec::is_empty)>
+                    <p class="text-muted-foreground text-sm">
+                        {move || shown.with(|s| s.empty_text("Sparpläne", "Noch keine Sparpläne."))}
+                    </p>
                 </Show>
-                {plans.into_iter().map(|p| view! { <PlanRow pid plan=p can_edit reload /> }).collect_view()}
+                <For
+                    each=move || listed.get()
+                    key=|p| p.id
+                    children=move |p| {
+                        let depot = accounts
+                            .iter()
+                            .find(|a| named && a.id == p.account_id)
+                            .map(|a| a.name.clone());
+                        view! { <PlanRow pid plan=p depot can_edit reload /> }
+                    }
+                />
             </CardContent>
         </Card>
     }
 }
 
 #[component]
-fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -> impl IntoView {
+fn PlanRow(
+    pid: Uuid,
+    plan: SavingsPlan,
+    /// Its name, unless there is only one.
+    depot: Option<String>,
+    can_edit: bool,
+    reload: Callback<()>,
+) -> impl IntoView {
     let id = plan.id;
     let active = plan.active;
     let next = plan
@@ -804,7 +1000,7 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
         .unwrap_or_else(|| "pausiert".into());
     let monthly = (plan.interval != SavingsInterval::Monthly && active)
         .then(|| format!("≈ {} / Monat", money(&plan.monthly)));
-    let subtitle = [plan.isin.clone(), Some(next)]
+    let subtitle = [plan.isin.clone(), depot, Some(next)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -825,8 +1021,12 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
             match api::patch::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}"), &req)
                 .await
             {
-                Ok(_) => reload.run(()),
-                Err(e) => row_error.set(Some(e.into())),
+                Ok(_) => {
+                    let _ = reload.try_run(());
+                }
+                Err(e) => {
+                    let _ = row_error.try_set(Some(e.into()));
+                }
             }
         });
     };
@@ -834,8 +1034,12 @@ fn PlanRow(pid: Uuid, plan: SavingsPlan, can_edit: bool, reload: Callback<()>) -
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}")).await {
-                Ok(_) => reload.run(()),
-                Err(e) => row_error.set(Some(e.into())),
+                Ok(_) => {
+                    let _ = reload.try_run(());
+                }
+                Err(e) => {
+                    let _ = row_error.try_set(Some(e.into()));
+                }
             }
         });
     };
@@ -872,15 +1076,19 @@ fn AddPlan(
     pid: Uuid,
     depots: Vec<(String, String)>,
     holdings: Vec<Holding>,
+    form: InlineForm,
     done: Callback<()>,
 ) -> impl IntoView {
-    let account = RwSignal::new(depots.first().map(|d| d.0.clone()).unwrap_or_default());
-    let holding = RwSignal::new(String::new());
-    let name = RwSignal::new(String::new());
-    let amount_text = RwSignal::new(String::new());
-    let interval = RwSignal::new("monthly".to_owned());
-    let day = RwSignal::new("1".to_owned());
-    let error = RwSignal::new(None::<Problem>);
+    let choice = DepotView::get();
+    let [account, holding, name, amount_text, interval, day] = std::array::from_fn(|i| form.field(i));
+    if interval.get_untracked().is_empty() {
+        interval.set("monthly".to_owned());
+        day.set("1".to_owned());
+    }
+    let pending = form.pending;
+    let error = form.error;
+    let no_account = no_account(&depots);
+    keep_position(form, &holdings);
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
         .map(|i| (key(i), interval_label(*i).to_owned()))
@@ -908,8 +1116,11 @@ fn AddPlan(
     let free_name = move || holding.get().is_empty();
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
+        if pending.get_untracked() {
+            return;
+        }
         let Ok(account_id) = Uuid::parse_str(&account.get_untracked()) else {
-            error.set(Some("Lege zuerst ein Depot als Konto an.".into()));
+            error.set(Some(no_account.into()));
             return;
         };
         let Some(value) = parse_amount(&amount_text.get_untracked()) else {
@@ -931,19 +1142,27 @@ fn AddPlan(
             interval: from_key(&interval.get_untracked()).unwrap_or(SavingsInterval::Monthly),
             day_of_month: day.get_untracked().parse().ok(),
         };
+        pending.set(true);
+        error.set(None);
+        let failed = form.failed();
         spawn_local(async move {
-            match api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await
-            {
-                Ok(_) => done.run(()),
-                Err(e) => error.set(Some(e.into())),
+            let res =
+                api::post::<_, SavingsPlan>(&format!("/api/v1/portfolios/{pid}/savings-plans"), &req).await;
+            let _ = pending.try_set(false);
+            match res {
+                Ok(_) => {
+                    choice.show(account_id);
+                    let _ = done.try_run(());
+                }
+                Err(e) => failed(e.into()),
             }
         });
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2" on:submit=submit>
-            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots /></Field>
+            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots on:change=move |_| account_picked(form) /></Field>
             <Field label="Position" r#for="sp_holding">
-                {move || view! { <Select id="sp_holding" value=holding options=holding_options.get() /> }}
+                {move || view! { <Select id="sp_holding" value=holding options=holding_options.get() on:change=move |_| error.set(None) /> }}
             </Field>
             <Show when=free_name>
                 <div class="sm:col-span-2">
@@ -954,7 +1173,22 @@ fn AddPlan(
             <Field label="Rhythmus" r#for="sp_interval"><Select id="sp_interval" value=interval options=interval_options /></Field>
             <Field label="Ausführungstag" r#for="sp_day"><Select id="sp_day" value=day options=day_options /></Field>
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-2"><Button submit=true>"Sparplan anlegen"</Button></div>
+            <div class="sm:col-span-2"><Button submit=true disabled=pending>"Sparplan anlegen"</Button></div>
         </form>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percentages_are_signed_and_none_without_a_usable_base() {
+        let pct = |part, whole| percent(Decimal::new(part, 2), Decimal::new(whole, 2));
+        assert_eq!(pct(500, 10_000).as_deref(), Some("+5,0 %"));
+        assert_eq!(pct(-1_234, 10_000).as_deref(), Some("-12,3 %"));
+        assert_eq!(pct(500, 0), None);
+        assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::ONE), None);
+        assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::new(1, 2)), None);
     }
 }

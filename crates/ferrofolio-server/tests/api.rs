@@ -2105,6 +2105,173 @@ async fn performance_of_the_securities() {
 }
 
 #[tokio::test]
+async fn one_security_in_several_depots() {
+    use chrono::{Days, Utc};
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = async |name: &str| {
+        let res = s
+            .post("/api/v1/portfolios", Some(&t), json!({ "name": name }))
+            .await;
+        format!("/api/v1/portfolios/{}", res.body["id"].as_str().unwrap())
+    };
+    let account = async |base: &str, name: &str, kind: &str| {
+        let res = s
+            .post(
+                &format!("{base}/accounts"),
+                Some(&t),
+                json!({ "name": name, "kind": kind }),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        res.body["id"].as_str().unwrap().to_owned()
+    };
+    let base = portfolio("Mine").await;
+    let bank = account(&base, "Bank", "brokerage").await;
+    let broker = account(&base, "Broker", "brokerage").await;
+    let giro = account(&base, "Giro", "checking").await;
+
+    let today = Utc::now().date_naive();
+    let buy = async |depot: &str, units: &str, paid: &str, price: &str| {
+        let res = s
+            .post(
+                &format!("{base}/accounts/{depot}/holdings"),
+                Some(&t),
+                json!({"name": "Apple", "isin": "US0378331005", "asset_class": "stock", "quantity": "0",
+                       "price": price, "price_as_of": today, "price_mode": "manual"}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let id = res.body["id"].as_str().unwrap().to_owned();
+        let res = s
+            .post(
+                &format!("{base}/holdings/{id}/transactions"),
+                Some(&t),
+                json!({"kind": "buy", "day": today - Days::new(30), "quantity": units, "price": paid}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    };
+    buy(&bank, "10", "100", "120").await;
+    buy(&broker, "4", "200", "150").await;
+    let res = s
+        .post(
+            &format!("{base}/accounts/{bank}/holdings"),
+            Some(&t),
+            json!({"name": "Unlisted", "asset_class": "other", "quantity": "0"}),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let holdings = s.get(&format!("{base}/holdings"), &t).await;
+    let find = |account: &str, name: &str| {
+        holdings
+            .body
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["account_id"] == account && h["name"] == name)
+            .unwrap()
+    };
+    let (at_bank, at_broker) = (find(&bank, "Apple"), find(&broker, "Apple"));
+    assert_eq!(at_bank["quantity"], "10");
+    assert_eq!(at_broker["quantity"], "4");
+    assert_eq!(at_bank["instrument"], "US0378331005");
+    assert_eq!(at_broker["instrument"], "US0378331005");
+    assert!(find(&bank, "Unlisted")["instrument"].is_null());
+
+    let performance = async |query: &str| s.get(&format!("{base}/performance{query}"), &t).await;
+    let all = performance("").await;
+    assert_eq!(all.body["total"]["gain"]["amount"], "0", "{}", all.body);
+    assert_eq!(all.body["accounts"].as_array().unwrap().len(), 2);
+
+    let one = performance(&format!("?range=max&accounts={bank}")).await;
+    assert_eq!(one.status, 200, "{}", one.body);
+    assert_eq!(one.body["total"]["net_inflow"]["amount"], "1000");
+    assert_eq!(one.body["total"]["gain"]["amount"], "200");
+    assert_eq!(one.body["accounts"].as_array().unwrap().len(), 1);
+    assert_eq!(one.body["accounts"][0]["account_id"], bank.as_str());
+    let positions = one.body["holdings"].as_array().unwrap();
+    assert!(positions.iter().all(|h| h["account_id"] == bank.as_str()));
+
+    let both = performance(&format!("?accounts={bank},{broker}")).await;
+    assert_eq!(both.body["total"], all.body["total"]);
+
+    let cash = performance(&format!("?accounts={giro}")).await;
+    assert_eq!(cash.status, 200, "{}", cash.body);
+    assert!(cash.body["total"].is_null());
+
+    let twice = performance(&format!("?accounts={bank},{bank}")).await;
+    assert_eq!(twice.body["total"], one.body["total"]);
+
+    let foreign = account(&portfolio("Other").await, "Depot", "brokerage").await;
+    let unknown = uuid::Uuid::now_v7();
+    assert_eq!(
+        performance(&format!("?accounts={bank},{foreign}")).await.status,
+        404
+    );
+    assert_eq!(performance(&format!("?accounts={unknown}")).await.status, 404);
+    for (case, ids) in [
+        ("none", String::new()),
+        ("no id", "x".into()),
+        ("trailing comma", format!("{bank},")),
+        ("wrong separator", format!("{bank};{broker}")),
+    ] {
+        let res = performance(&format!("?accounts={ids}")).await;
+        assert_eq!(res.status, 422, "{case}: {}", res.body);
+    }
+
+    let res = s
+        .send(
+            Method::PATCH,
+            &format!("{base}/accounts/{broker}"),
+            Some(&t),
+            Some(json!({"archived": true})),
+        )
+        .await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let archived = performance(&format!("?accounts={broker}")).await;
+    assert_eq!(archived.status, 200, "{}", archived.body);
+    assert!(archived.body["total"].is_null());
+}
+
+/// Positions entered before prices were fetched automatically were linked to
+/// an instrument only if they had an ISIN.
+#[tokio::test]
+async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Mine"}))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", portfolio.body["id"].as_str().unwrap());
+    let depot = s
+        .post(
+            &format!("{base}/accounts"),
+            Some(&t),
+            json!({"name": "Depot", "kind": "brokerage"}),
+        )
+        .await;
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{}/holdings", depot.body["id"].as_str().unwrap()),
+            Some(&t),
+            json!({"name": "Bitcoin", "symbol": "btc-eur", "asset_class": "crypto", "quantity": "1",
+                   "price": "100", "price_mode": "manual"}),
+        )
+        .await;
+    assert_eq!(holding.body["instrument"], "CRYPTO:BTC-EUR", "{}", holding.body);
+
+    sqlx::query("UPDATE holdings SET instrument_id = NULL")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let holdings = s.get(&format!("{base}/holdings"), &t).await;
+    assert_eq!(holdings.body[0]["instrument"], "CRYPTO:BTC-EUR");
+}
+
+#[tokio::test]
 async fn csv_import_of_broker_and_bank_exports() {
     use base64::Engine;
     let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);

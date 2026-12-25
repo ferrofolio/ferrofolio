@@ -89,7 +89,8 @@ fn attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// Converts `amount` from one currency to another with EUR-based rates.
-/// `rate_of` returns units per euro; EUR itself is 1.
+/// `rate_of` returns units per euro; EUR itself is 1. `None` without a usable
+/// rate, or if the result is too large to represent.
 pub fn convert(
     amount: Decimal,
     from: &str,
@@ -107,10 +108,7 @@ pub fn convert(
         }
     };
     let (f, t) = (per_eur(from)?, per_eur(to)?);
-    if f.is_zero() {
-        return None;
-    }
-    Some(amount / f * t)
+    amount.checked_div(f)?.checked_mul(t)
 }
 
 #[cfg(test)]
@@ -154,5 +152,8 @@ mod tests {
         assert_eq!(convert(dec!(125), "USD", "GBP", rate), Some(dec!(80.0)));
         assert_eq!(convert(dec!(1), "JPY", "EUR", rate), None);
         assert_eq!(convert(dec!(7), "EUR", "EUR", rate), Some(dec!(7)));
+        assert_eq!(convert(dec!(1), "USD", "EUR", |_| Some(Decimal::ZERO)), None);
+        assert_eq!(convert(Decimal::MAX, "EUR", "USD", rate), None);
+        assert_eq!(convert(Decimal::MAX, "GBP", "EUR", rate), None);
     }
 }

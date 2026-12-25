@@ -17,8 +17,23 @@ interface Snapshot {
 }
 
 const data = snapshot as Snapshot;
+// The web UI's HTTP client sends a trailing "&" ("?range=1y&"), and the order
+// of parameters does not matter to the real backend either.
+const responses = new Map(
+  Object.entries(data.responses).map(([request, recorded]) => {
+    const [path, query] = request.split("?");
+    return [`${path}${normalised(query)}`, recorded];
+  }),
+);
 const COOKIE = "ferrofolio_demo";
 const DAY = 86_400;
+
+function normalised(query = ""): string {
+  const params = new URLSearchParams(query);
+  params.sort();
+  const sorted = params.toString();
+  return sorted ? `?${sorted}` : "";
+}
 
 function json(body: unknown, status = 200, headers: HeadersInit = {}): Response {
   return Response.json(body, {
@@ -73,12 +88,11 @@ function api(request: Request, url: URL): Promise<Response> | Response {
   }
   if (pathname === "/api/v1/instruments/search") return json([]);
 
-  // Recorded with the query string where it matters (e.g. ?range=1y). The
-  // web UI's HTTP client sends a trailing "&" ("?range=1y&"), so the query is
-  // normalised before the lookup.
-  const query = new URLSearchParams(url.search).toString();
+  // Recorded with the query string where it matters (e.g. ?range=1y). Figures
+  // of all accounts must not pass for those of the accounts asked for.
   const recorded =
-    data.responses[`GET ${pathname}${query ? `?${query}` : ""}`] ?? data.responses[`GET ${pathname}`];
+    responses.get(`GET ${pathname}${normalised(url.search)}`) ??
+    (url.searchParams.has("accounts") ? undefined : responses.get(`GET ${pathname}`));
   if (!recorded) return apiError(404, "not_found", "Gibt es in der Demo nicht.");
   return json(recorded.body, recorded.status);
 }

@@ -19,7 +19,7 @@ pub use button::{Button, ButtonSize, ButtonVariant};
 #[allow(unused_imports)]
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle};
 #[allow(unused_imports)]
-pub use form::{Field, Input, Label, PasswordInput, Progress, Select, Separator};
+pub use form::{Field, Input, Label, PasswordInput, Progress, Select, Separator, Switch};
 pub use list::LongList;
 pub use logo::Logo;
 
