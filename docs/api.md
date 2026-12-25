@@ -21,7 +21,7 @@ show both rules before the user submits.
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
-| Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE`), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
+| Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE` also disconnects its banks), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects; like removing the application, it lists consents the bank may still honour in `open_consents`), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
 | CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=de\|en` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position |
