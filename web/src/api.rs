@@ -85,6 +85,12 @@ impl Error {
         self.status == 401 && self.code != FOREIGN
     }
 
+    /// No answer from the backend, which may have done what was asked all the
+    /// same.
+    pub fn is_unanswered(&self) -> bool {
+        self.status == 0 || self.code == FOREIGN
+    }
+
     /// The backend says that this login cannot see what was asked for.
     pub fn is_out_of_reach(&self) -> bool {
         matches!(self.status, 401 | 403 | 404) && self.code != FOREIGN
