@@ -90,6 +90,11 @@ impl State {
         goals.iter().all(|g| now.contains(g)) && now.iter().all(|g| goals.contains(g) || !weighted(g.0))
     }
 
+    /// Whether the server has a write already, though its answer got lost.
+    fn has(&self, write: &Write) -> bool {
+        matches!(write, Write::Delete(id) if self.goals.iter().all(|g| g.id != *id))
+    }
+
     /// Does what the server does with a write.
     fn apply(&mut self, write: &Write) {
         match write {
@@ -292,11 +297,16 @@ impl Savings {
             .with(|l| l.iter().find(|s| s.goal.id == id).cloned())
     }
 
-    fn save(self, write: Write) {
-        let sync = self.sync.get_value();
-        if !sync.borrow().stale {
+    /// The reason why changes wait stays.
+    fn clear_error(self) {
+        if !self.sync.get_value().borrow().stale {
             self.error.set(None);
         }
+    }
+
+    fn save(self, write: Write) {
+        self.clear_error();
+        let sync = self.sync.get_value();
         sync.borrow_mut().push(write);
         self.show(&sync.borrow());
         self.send_waiting();
@@ -315,10 +325,17 @@ impl Savings {
             while self.recover(&sync).await {
                 let next = sync.borrow().waiting.front().cloned();
                 let Some(write) = next else { break };
+                if sync.borrow().stored.has(&write) {
+                    sync.borrow_mut().settle(true);
+                    continue;
+                }
                 if !sync.borrow().stored.fits(&write) {
                     sync.borrow_mut().settle(false);
                     self.show(&sync.borrow());
-                    self.explain(GOALS_CHANGED.into());
+                    // A message shown already is the cause.
+                    if self.error.try_get_untracked().flatten().is_none() {
+                        let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
+                    }
                     continue;
                 }
                 let result = write.send(self.pid).await;
@@ -334,24 +351,24 @@ impl Savings {
         });
     }
 
-    /// Shows a problem unless there is one already, which is then its cause.
-    fn explain(self, problem: Problem) {
-        if self.error.try_get_untracked().flatten().is_none() {
-            let _ = self.error.try_set(Some((self.pid, problem)));
-        }
-    }
-
     /// After a change failed, waits until the goals could be read again:
     /// someone else may have changed them, or only the answer got lost. False
     /// if nothing can be saved any more.
     async fn recover(self, sync: &RefCell<Sync>) -> bool {
         let mut told = None;
         while sync.borrow().stale {
-            let Err(e) = self.refresh().await else { break };
-            if e.is_out_of_reach() || self.sync.try_get_value().is_none() {
-                sync.borrow_mut().waiting.clear();
+            let read = self.refresh().await;
+            let signed_out = self.sync.try_get_value().is_none();
+            if signed_out {
+                return false;
+            }
+            let Err(e) = read else { break };
+            if e.is_out_of_reach() {
+                let lost = std::mem::take(&mut sync.borrow_mut().waiting);
                 self.show(&sync.borrow());
-                self.explain(e.into());
+                if !lost.is_empty() {
+                    let _ = self.error.try_set(Some((self.pid, e.into())));
+                }
                 return false;
             }
             let waiting = !sync.borrow().waiting.is_empty();
@@ -847,7 +864,7 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
             return;
         }
         pending.set(true);
-        savings.error.set(None);
+        savings.clear_error();
         spawn_local(async move {
             let new = CreateSavingsGoal {
                 name: goal.name,
@@ -1767,6 +1784,14 @@ mod tests {
         assert!(fits_without(link(&[1, 2]), 1));
         assert!(fits_without(Write::Goal(goal, name), 1));
         assert!(fits_without(Write::Delete(goal), 2));
+    }
+
+    #[test]
+    fn a_goal_that_is_gone_is_not_deleted_again() {
+        let open = sync(&[1], &[]);
+        assert!(!open.stored.has(&Write::Delete(Uuid::from_u128(9))));
+        assert!(open.stored.has(&Write::Delete(Uuid::from_u128(8))));
+        assert!(!open.stored.has(&link(&[1])));
     }
 
     #[test]
