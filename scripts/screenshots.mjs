@@ -49,7 +49,7 @@ for (const colorScheme of ["light", "dark"]) {
   await shot(page, `overview-${colorScheme}`, "#/");
   if (colorScheme === "light") {
     await shot(page, "depot", "#/depot");
-    await shot(page, "reserves", "#/konten/ruecklagen");
+    await shot(page, "savings-goals", "#/konten/sparziele");
     await page.evaluate(() => (location.hash = "#/depot"));
     await page.getByText("iShares Core MSCI World", { exact: true }).first().click();
     await shot(page, "position");
@@ -76,7 +76,7 @@ const magick = ["magick", "convert"].find((cmd) => {
   }
 });
 if (!magick) throw new Error(`ImageMagick not found; the PNGs are in ${tmp}`);
-for (const name of ["overview-light", "overview-dark", "depot", "position", "reserves", "mobile"]) {
+for (const name of ["overview-light", "overview-dark", "depot", "position", "savings-goals", "mobile"]) {
   const resize = name === "mobile" ? [] : ["-resize", "1600x"];
   execFileSync(magick, [join(tmp, `${name}.png`), ...resize, "-quality", "85", join(out, `${name}.webp`)]);
   console.log(`docs/images/${name}.webp`);

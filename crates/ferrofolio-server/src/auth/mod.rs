@@ -453,8 +453,10 @@ pub async fn insert_user(
 }
 
 pub async fn begin_immediate(state: &AppState) -> ApiResult<sqlx::Transaction<'static, Sqlite>> {
-    // IMMEDIATE takes the write lock up front, so two sign-ups on an empty
-    // server cannot both become the first admin.
+    // IMMEDIATE takes the write lock up front, so what the transaction reads
+    // stays true until it writes: two sign-ups on an empty server cannot both
+    // become the first admin. Without it, a write fails with "database is
+    // locked" if someone else wrote since the transaction's first read.
     Ok(state.db.begin_with("BEGIN IMMEDIATE").await?)
 }
 

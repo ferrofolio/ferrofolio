@@ -18,6 +18,7 @@ pub mod logging;
 pub mod market;
 pub mod performance;
 pub mod portfolios;
+pub mod savings_goals;
 pub mod transactions;
 pub mod update;
 pub mod util;

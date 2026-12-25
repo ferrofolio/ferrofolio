@@ -450,6 +450,40 @@ pub fn backend_message(message: &str) -> Problem {
         ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
         (
+            "the target must be positive",
+            "Der Zielbetrag muss über 0 liegen und darf nicht zu groß sein.",
+        ),
+        (
+            "a portfolio can have at most 50 savings goals",
+            "Mehr als 50 Sparziele sind nicht möglich.",
+        ),
+        (
+            "a savings goal can use at most 20 accounts",
+            "Ein Sparziel kann höchstens 20 Konten nutzen.",
+        ),
+        (
+            "the accounts must be in the target's currency",
+            "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
+        ),
+        (
+            "a credit card cannot hold savings",
+            "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
+        ),
+        ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+        (
+            "the savings goal was deleted",
+            "Dieses Sparziel gibt es nicht mehr.",
+        ),
+        ("account not found", "Dieses Konto gibt es nicht mehr."),
+        (
+            "portfolio not found",
+            "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
+        ),
+        (
+            "name is longer than 100 characters",
+            "Der Name darf höchstens 100 Zeichen lang sein.",
+        ),
+        (
             "internal server error",
             "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache.",
         ),
@@ -771,6 +805,36 @@ mod tests {
     }
 
     #[test]
+    fn refused_savings_goals_are_explained_in_german() {
+        for (message, text) in [
+            ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+            (
+                "the savings goal was deleted",
+                "Dieses Sparziel gibt es nicht mehr.",
+            ),
+            ("account not found", "Dieses Konto gibt es nicht mehr."),
+            (
+                "portfolio not found",
+                "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
+            ),
+            (
+                "name is longer than 100 characters",
+                "Der Name darf höchstens 100 Zeichen lang sein.",
+            ),
+            (
+                "the accounts must be in the target's currency",
+                "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
+            ),
+            (
+                "a credit card cannot hold savings",
+                "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
+            ),
+        ] {
+            assert_eq!(backend_message(message).message, text);
+        }
+    }
+
+    #[test]
     fn bank_errors_keep_the_original_as_details() {
         let p = backend_message("cannot reach Enable Banking: dns error");
         assert!(p.message.contains("api.enablebanking.com"));
@@ -920,12 +984,9 @@ mod tests {
             body: r#"{"code":"unauthorized","message":"sign in required"}"#.into(),
             ..Answer::default()
         });
-        assert!(own.is_unauthorized());
-        assert!(
-            !system()
-                .failure(&html(401, "<title>401</title>"))
-                .is_unauthorized()
-        );
+        assert!(own.is_unauthorized() && own.is_out_of_reach());
+        let proxy = system().failure(&html(401, "<title>401</title>"));
+        assert!(!proxy.is_unauthorized() && !proxy.is_out_of_reach());
     }
 
     #[test]
