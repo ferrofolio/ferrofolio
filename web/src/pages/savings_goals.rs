@@ -160,6 +160,29 @@ impl State {
         known && done == *self
     }
 
+    /// Whether what a write changes is not the same as in an older state.
+    fn differs(&self, old: &State, write: &Write) -> bool {
+        match write {
+            Write::Goal(id, change, _) => {
+                let find = |state: &State| state.goals.iter().find(|g| g.id == *id).cloned();
+                find(self).zip(find(old)).is_some_and(|(now, old)| {
+                    change.name.is_some() && now.name != old.name
+                        || change.priority.is_some() && now.priority != old.priority
+                        || change.target.is_some() && now.target != old.target
+                        || change.account_ids.is_some() && now.account_ids != old.account_ids
+                })
+            }
+            Write::Delete(_) => false,
+            Write::Weighting(id, ..) => {
+                let find = |state: &State| {
+                    let account = state.accounts.iter().find(|a| a.id == *id);
+                    account.map(|a| a.goal_weighting.clone())
+                };
+                find(self) != find(old)
+            }
+        }
+    }
+
     /// Does what the server does with a write.
     fn apply(&mut self, write: &Write) {
         match write {
@@ -208,8 +231,8 @@ struct Sync {
     waiting: VecDeque<Write>,
     /// The first waiting change may be on its way.
     sending: bool,
-    /// The change that failed last, until the goals are read again.
-    failed: Option<Write>,
+    /// The change that failed last and why, until the goals are read again.
+    failed: Option<(Write, Problem)>,
     /// New goals on their way.
     creating: usize,
     /// A weighting still being dragged.
@@ -238,12 +261,15 @@ impl Sync {
         self.waiting.push_back(write);
     }
 
-    fn store(&mut self, stored: State) {
+    /// Takes over what the server has. If that drops changes because an earlier
+    /// one failed, the answer is why that one did.
+    fn store(&mut self, stored: State) -> Option<Problem> {
         self.stored = stored;
         self.stale = false;
-        if let Some(failed) = self.failed.take() {
-            self.drop_followers(&failed);
-        }
+        let (failed, reason) = self.failed.take()?;
+        let before = self.waiting.len();
+        self.drop_followers(&failed);
+        (self.waiting.len() < before).then_some(reason)
     }
 
     /// Drops the changes that only made sense after one that failed.
@@ -356,7 +382,8 @@ impl Savings {
         loop {
             let before = self.answered.try_get_untracked();
             let data = load().await;
-            if self.answered.try_get_untracked() == before {
+            let now = self.answered.try_get_untracked();
+            if now == before || now.is_none() {
                 return data;
             }
         }
@@ -369,8 +396,11 @@ impl Savings {
                 accounts: summary.accounts,
                 goals: summary.savings_goals.into_iter().map(|s| s.goal).collect(),
             };
-            sync.borrow_mut().store(stored);
+            let dropped = sync.borrow_mut().store(stored);
             self.show(&sync.borrow());
+            if let Some(reason) = dropped {
+                let _ = self.error.try_set(Some((self.pid, reason)));
+            }
         }
     }
 
@@ -418,33 +448,36 @@ impl Savings {
             return;
         }
         spawn_local(async move {
-            let mut again = false;
+            // What the server had before the first try got no answer.
+            let mut tried: Option<State> = None;
             while self.recover(&sync).await {
                 let next = sync.borrow().waiting.front().cloned();
                 let Some(write) = next else { break };
                 if sync.borrow().stored.has(&write) {
                     sync.borrow_mut().settle(true);
                     self.count_answer();
-                    again = false;
+                    tried = None;
                     continue;
                 }
-                if !sync.borrow().stored.fits(&write) {
+                let first = tried.is_none();
+                let changed = tried
+                    .take()
+                    .is_some_and(|old| sync.borrow().stored.differs(&old, &write));
+                if changed || !sync.borrow().stored.fits(&write) {
                     sync.borrow_mut().settle(false);
                     self.show(&sync.borrow());
                     let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
-                    again = false;
                     continue;
                 }
                 let result = write.clone().send(self.pid).await;
                 self.count_answer();
                 let unanswered = matches!(&result, Err(e) if e.is_unanswered());
-                if unanswered && !again {
+                if unanswered && first {
                     // Stays the first one until the goals could be read.
+                    tried = Some(sync.borrow().stored.clone());
                     sync.borrow_mut().stale = true;
-                    again = true;
                     continue;
                 }
-                again = false;
                 match result {
                     Ok(saved) => {
                         sync.borrow_mut().settle(true);
@@ -452,11 +485,12 @@ impl Savings {
                         sync.borrow_mut().stale |= !agrees;
                     }
                     Err(e) => {
+                        let reason = Problem::from(e);
                         sync.borrow_mut().settle(false);
-                        sync.borrow_mut().failed = Some(write);
+                        sync.borrow_mut().failed = Some((write, reason.clone()));
                         sync.borrow_mut().stale = true;
                         self.show(&sync.borrow());
-                        let _ = self.error.try_set(Some((self.pid, e.into())));
+                        let _ = self.error.try_set(Some((self.pid, reason)));
                     }
                 }
             }
@@ -541,6 +575,7 @@ impl Savings {
                 self.show(&sync.borrow());
                 created
             }
+            Err(e) if self.signed_out() => return Err(e),
             Err(e) => {
                 sync.borrow_mut().stale = true;
                 let read = self.refresh().await.is_ok();
@@ -1988,8 +2023,9 @@ mod tests {
         let left = |failed: Write, waiting: Vec<Write>, stored: &[u128]| {
             let mut open = sync(&[1], &[]);
             open.waiting = waiting.into();
-            open.failed = Some(failed);
-            open.store(sync(stored, &[]).stored);
+            open.failed = Some((failed, "Warum".into()));
+            let reason = open.store(sync(stored, &[]).stored);
+            assert_eq!(reason.is_some(), open.waiting.len() == 1);
             open.waiting.len()
         };
         let other = || Write::Delete(Uuid::from_u128(8));
@@ -2024,6 +2060,28 @@ mod tests {
             ..stored
         };
         assert!(!gone.has(&link(&[1])));
+    }
+
+    #[test]
+    fn a_second_try_does_not_undo_what_someone_else_did_meanwhile() {
+        let old = sync(&[1], &[60]).stored;
+        let with = |name: &str, priority| {
+            let mut state = old.clone();
+            state.goals[0].name = name.into();
+            state.goals[0].priority = priority;
+            state
+        };
+        let rename = UpdateSavingsGoal {
+            name: Some("Reise".into()),
+            ..UpdateSavingsGoal::default()
+        };
+        let rename = Write::Goal(Uuid::from_u128(9), rename, ids(&[1]));
+        assert!(!with("Urlaub", 3).differs(&old, &rename));
+        assert!(with("Ferien", 2).differs(&old, &rename));
+        let weighting = old.accounts[0].goal_weighting.clone();
+        let weigh = Write::Weighting(Uuid::from_u128(1), weighting, Vec::new());
+        assert!(!with("Ferien", 3).differs(&old, &weigh));
+        assert!(sync(&[1], &[50]).stored.differs(&old, &weigh));
     }
 
     #[test]
