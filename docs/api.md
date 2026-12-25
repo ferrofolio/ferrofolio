@@ -6,6 +6,13 @@ Everything lives under `/api/v1` and is described in
 `Authorization: Bearer <token>`, browsers get it as an HttpOnly cookie and add
 the header `X-Ferrofolio-Csrf: 1` to requests that change data.
 
+A new password needs at least 14 characters and at most 1024 bytes (`422` with
+code `invalid`) and must be hard to guess (`422` with code `weak_password`):
+common passwords, simple patterns and the user's own names are refused. Only
+the first 32 characters are judged, so a longer password is refused if those
+alone are easy to guess. Clients can check the length themselves and should
+show both rules before the user submits.
+
 | Area | Routes |
 | --- | --- |
 | Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |

@@ -4,7 +4,7 @@
 //! the title of a page and the cause the backend tells admins: people paste
 //! those lines into public bug reports.
 
-use ferrofolio_types::ApiError;
+use ferrofolio_types::{ApiError, password};
 use serde::de::DeserializeOwned;
 
 use crate::api::{Error, FOREIGN};
@@ -466,7 +466,14 @@ pub fn backend_message(message: &str) -> Problem {
         return (*de).into();
     }
     if message.starts_with("password must have at least") {
-        return "Das Passwort braucht mindestens 10 Zeichen.".into();
+        return format!(
+            "Das Passwort braucht mindestens {} Zeichen.",
+            password::MIN_LENGTH
+        )
+        .into();
+    }
+    if message.starts_with("password must have at most") {
+        return "Das Passwort ist zu lang.".into();
     }
     if message.starts_with("username must be") {
         return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."

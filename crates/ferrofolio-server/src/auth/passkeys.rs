@@ -30,8 +30,8 @@ use webauthn_rs::prelude::{
 
 use super::pending::Pending;
 use super::{
-    CurrentUser, admission, begin_immediate, insert_user, start_session, start_session_checked,
-    validate_username,
+    CurrentUser, admission, begin_immediate, ensure_username_free, insert_user, start_session,
+    start_session_checked, validate_username,
 };
 use crate::Config;
 use crate::app::AppState;
@@ -217,13 +217,7 @@ pub async fn signup_start(
     // Fail early; the checks run again when the account is created.
     let mut conn = state.db.acquire().await?;
     admission(&mut conn, &state, &username, req.invitation.as_deref(), false).await?;
-    let taken = sqlx::query("SELECT 1 FROM users WHERE username = ?")
-        .bind(&username)
-        .fetch_optional(&mut *conn)
-        .await?;
-    if taken.is_some() {
-        return Err(AppError::Conflict("this username is taken".into()));
-    }
+    ensure_username_free(&mut conn, &username).await?;
     let webauthn_id = Uuid::new_v4();
     let (options, reg) = webauthn
         .start_passkey_registration(webauthn_id, &username, &display_name, None)

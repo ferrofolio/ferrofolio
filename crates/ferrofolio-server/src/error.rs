@@ -34,6 +34,8 @@ pub enum AppError {
     Conflict(String),
     #[error("{0}")]
     Invalid(String),
+    #[error("password is too easy to guess; use a generated one or several random words")]
+    WeakPassword,
     /// A service the server depends on (e.g. a bank) refused the request.
     #[error("{0}")]
     Refused(Quoted),
@@ -84,6 +86,7 @@ impl AppError {
             Self::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             Self::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             Self::Invalid(_) | Self::Refused(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
+            Self::WeakPassword => (StatusCode::UNPROCESSABLE_ENTITY, "weak_password"),
             Self::Upstream(_) => (StatusCode::BAD_GATEWAY, "upstream"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
