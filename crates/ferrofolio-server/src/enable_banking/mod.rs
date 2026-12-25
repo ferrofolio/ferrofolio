@@ -30,8 +30,8 @@ use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Days, NaiveDate, Utc};
 use ferrofolio_core::{AccountKind, Action, Currency, PortfolioRole};
 use ferrofolio_types::banking::{
-    Bank, BankConnection, ConnectedAccount, ConnectionStatus, EnableBankingApp, EnableBankingSetup,
-    SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
+    Bank, BankConnection, ConnectedAccount, ConnectionStatus, Disconnected, EnableBankingApp,
+    EnableBankingSetup, OpenConsent, SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
 };
 use ferrofolio_types::portfolio::BookingKind;
 use rust_decimal::Decimal;
@@ -489,34 +489,60 @@ pub async fn save_app(
     delete,
     path = "/api/v1/enable-banking/app",
     tag = "connections",
-    responses((status = 204, description = "Removed")),
+    responses(
+        (status = 200, description = "Removed", body = Disconnected),
+        (status = 502, description = "Enable Banking cannot be reached; the application and its connections stay")
+    ),
     security(("session" = []))
 )]
-pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<StatusCode> {
+pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Disconnected>> {
     let user_id = user.id.to_string();
-    let sessions: Vec<(String, Option<String>)> =
-        sqlx::query_as("SELECT id, session_id FROM bank_connections WHERE created_by = ?")
+    let mut open_consents = Vec::new();
+    let saved: Option<(String,)> = sqlx::query_as("SELECT app_id FROM enable_banking_apps WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let Some((app_id,)) = saved else {
+        return Ok(Json(Disconnected { open_consents }));
+    };
+    let mut handled = HashSet::new();
+    // Ending a consent can take a while. The user may finish connecting
+    // another bank meanwhile, so nothing is removed until no consent is left
+    // to end, or even replace the application, which then stays.
+    let mut tx = loop {
+        let mut tx = state.db.begin().await?;
+        let app = sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ? AND app_id = ?")
             .bind(&user_id)
-            .fetch_all(&state.db)
+            .bind(&app_id)
+            .execute(&mut *tx)
             .await?;
-    if state.banking.is_some() {
-        for (id, session) in &sessions {
-            if let Some(session) = session {
-                end_session(&state, id, session).await?;
-            }
+        if app.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(Json(Disconnected { open_consents }));
         }
-    }
-    let mut tx = state.db.begin().await?;
+        let connected: Vec<Consent> = sqlx::query_as(
+            "DELETE FROM bank_connections WHERE created_by = ? AND session_id IS NOT NULL
+             RETURNING id, created_by, bank_name, session_id, status, valid_until",
+        )
+        .bind(&user_id)
+        .fetch_all(&mut *tx)
+        .await?;
+        let next = connected
+            .into_iter()
+            .find(|c| !handled.contains(&c.connection_id));
+        let Some(consent) = next else {
+            break tx;
+        };
+        tx.rollback().await?;
+        handled.insert(consent.connection_id.clone());
+        open_consents.extend(end_consent(&state, consent).await?);
+    };
     sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ?")
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
     tx.commit().await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(Disconnected { open_consents }))
 }
 
 /// Connect a bank: returns the bank's login page. Connecting a bank again
@@ -960,45 +986,95 @@ pub async fn sync_now(
         ("id" = Uuid, Path, description = "Portfolio id"),
         ("connection_id" = Uuid, Path, description = "Connection id")
     ),
-    responses((status = 204, description = "Disconnected")),
+    responses(
+        (status = 200, description = "Disconnected", body = Disconnected),
+        (status = 502, description = "Enable Banking cannot be reached; the connection stays")
+    ),
     security(("session" = []))
 )]
 pub async fn delete_connection(
     State(state): State<AppState>,
     user: CurrentUser,
     Path((id, connection_id)): Path<(Uuid, Uuid)>,
-) -> ApiResult<StatusCode> {
+) -> ApiResult<Json<Disconnected>> {
     authorize(&state.db, id, &user, Action::EditData).await?;
     ensure_connection(&state.db, id, connection_id).await?;
-    let session: Option<(Option<String>,)> =
-        sqlx::query_as("SELECT session_id FROM bank_connections WHERE id = ?")
-            .bind(connection_id.to_string())
-            .fetch_optional(&state.db)
-            .await?;
-    if let Some((Some(session_id),)) = session {
-        end_session(&state, &connection_id.to_string(), &session_id).await?;
+    let consent: Option<Consent> = sqlx::query_as(
+        "SELECT id, created_by, bank_name, session_id, status, valid_until FROM bank_connections
+         WHERE id = ? AND session_id IS NOT NULL",
+    )
+    .bind(connection_id.to_string())
+    .fetch_optional(&state.db)
+    .await?;
+    let mut open_consents = Vec::new();
+    if let Some(consent) = consent {
+        open_consents.extend(end_consent(&state, consent).await?);
     }
     sqlx::query("DELETE FROM bank_connections WHERE id = ?")
         .bind(connection_id.to_string())
         .execute(&state.db)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    Ok(Json(Disconnected { open_consents }))
 }
 
-/// Ends a session at the bank. A session that already ended, or that
-/// Enable Banking refuses for good, counts as ended; when Enable Banking
-/// cannot be reached the connection stays, so ending it can be retried.
-async fn end_session(state: &AppState, connection_id: &str, session_id: &str) -> ApiResult<()> {
-    let eb = match connection_client(state, connection_id).await {
+/// The consent behind a connection.
+#[derive(sqlx::FromRow)]
+struct Consent {
+    #[sqlx(rename = "id")]
+    connection_id: String,
+    created_by: String,
+    bank_name: String,
+    session_id: String,
+    status: String,
+    valid_until: Option<i64>,
+}
+
+impl Consent {
+    /// What to tell the user when it could not be ended: nothing if it ran
+    /// out or was revoked before.
+    fn left_open(self) -> Option<OpenConsent> {
+        let over = self.status == "expired" || self.valid_until.is_some_and(|v| v <= now());
+        (!over).then(|| OpenConsent {
+            bank_name: self.bank_name,
+            valid_until: timestamp(self.valid_until),
+        })
+    }
+}
+
+/// Ends a consent at the bank; returns it if it may still be valid there.
+/// A refusal is final, for example after the application was deleted at
+/// Enable Banking, and must not keep the user from disconnecting. When
+/// Enable Banking cannot be reached this fails, so the connection stays for
+/// a retry.
+async fn end_consent(state: &AppState, consent: Consent) -> ApiResult<Option<OpenConsent>> {
+    match end_session(state, &consent).await {
+        Ok(true) => Ok(None),
+        Ok(false) => Ok(consent.left_open()),
+        Err(e) => match consent.left_open() {
+            Some(_) => Err(e),
+            None => {
+                tracing::warn!(error = %e.for_log(), "ending a bank session that is over failed");
+                Ok(None)
+            }
+        },
+    }
+}
+
+/// Whether Enable Banking ended the session or says that it is over.
+async fn end_session(state: &AppState, consent: &Consent) -> ApiResult<bool> {
+    if state.banking.is_none() {
+        return Ok(false);
+    }
+    let eb = match client_of(state, &consent.created_by).await {
         Ok(eb) => eb,
-        Err(AppError::Conflict(_)) => return Ok(()),
+        Err(AppError::Conflict(_)) => return Ok(false),
         Err(e) => return Err(e),
     };
-    match eb.delete_session(session_id).await {
-        Ok(()) | Err(EbError::Expired) => Ok(()),
-        Err(e @ EbError::Api { status, .. }) if (400..500).contains(&status) && status != 429 => {
+    match eb.delete_session(&consent.session_id).await {
+        Ok(()) | Err(EbError::Expired) => Ok(true),
+        Err(e) if e.is_refusal() => {
             tracing::info!(error = %e.for_log(), "Enable Banking refused to end the bank session");
-            Ok(())
+            Ok(false)
         }
         Err(e) => Err(AppError::Upstream(Quoted {
             message: format!("the bank consent could not be ended, try again later: {e}"),
@@ -1689,6 +1765,21 @@ pub fn spawn_scheduler(state: AppState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expired_consents_are_not_reported() {
+        let consent = |valid_until| Consent {
+            connection_id: "c".into(),
+            created_by: "u".into(),
+            bank_name: "Testbank".into(),
+            session_id: "s".into(),
+            status: "active".into(),
+            valid_until,
+        };
+        assert!(consent(Some(now() - 1)).left_open().is_none());
+        assert!(consent(Some(now() + 60)).left_open().is_some());
+        assert!(consent(None).left_open().is_some());
+    }
 
     fn tx(indicator: &str, remittance: &[&str], code: Option<&str>) -> EbTransaction {
         serde_json::from_value(serde_json::json!({

@@ -1,8 +1,8 @@
 //! Bank connections (Enable Banking) on the Konten page.
 
 use ferrofolio_types::banking::{
-    Bank, BankConnection, ConnectionStatus, EnableBankingApp, EnableBankingSetup, SaveEnableBankingApp,
-    StartConnection, StartedConnection, SyncReport,
+    Bank, BankConnection, ConnectionStatus, Disconnected, EnableBankingApp, EnableBankingSetup, OpenConsent,
+    SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -149,13 +149,15 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
         async move { api::get::<EnableBankingSetup>("/api/v1/enable-banking/app").await }
     });
     let has_app = move || matches!(setup.get(), Some(Ok(EnableBankingSetup { app: Some(_), .. })));
-    let reload_setup = Callback::new(move |_: ()| {
-        setup_version.update(|v| *v += 1);
-        version.update(|v| *v += 1);
-    });
     let adding = RwSignal::new(false);
     let message = RwSignal::new(None::<String>);
     let error = RwSignal::new(None::<Problem>);
+    let reload_setup = Callback::new(move |_: ()| {
+        error.set(None);
+        setup_version.update(|v| *v += 1);
+        version.update(|v| *v += 1);
+    });
+    let open_consents = expect_context::<OpenConsents>().0;
     match outcome_from_hash() {
         Some(Ok(id)) => {
             message.set(Some(
@@ -192,6 +194,12 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                 {move || message.get().map(|m| view! {
                     <div role="status" class="rounded-lg border px-4 py-3 text-sm">{m}</div>
                 })}
+                {move || open_consents_notice(&open_consents.read()).map(|n| view! {
+                    <div class="flex flex-wrap items-start justify-between gap-2 rounded-lg border px-4 py-3 text-sm">
+                        <p role="status" class="min-w-0 flex-1 basis-56">{n}</p>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| open_consents.set(Vec::new()))>"Ausblenden"</Button>
+                    </div>
+                })}
                 <ErrorAlert message=error.into() />
                 {move || match setup.get() {
                     None => None,
@@ -214,6 +222,36 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
             </CardContent>
         </Card>
     }
+}
+
+/// Consents that could not be ended. The backend does not know them any
+/// more, so they outlive the page that asked for it.
+#[derive(Clone, Copy, Default)]
+pub struct OpenConsents(RwSignal<Vec<OpenConsent>>);
+
+impl OpenConsents {
+    fn add(self, consents: Vec<OpenConsent>) {
+        let _ = self.0.try_update(|open| open.extend(consents));
+    }
+}
+
+fn open_consents_notice(open: &[OpenConsent]) -> Option<String> {
+    if open.is_empty() {
+        return None;
+    }
+    let banks: Vec<String> = open
+        .iter()
+        .map(|c| match c.valid_until {
+            Some(v) => format!("{} (bis {})", c.bank_name, v.format("%d.%m.%Y")),
+            None => c.bank_name.clone(),
+        })
+        .collect();
+    Some(format!(
+        "Der Zugriff ließ sich über Enable Banking nicht beenden und gilt womöglich noch bei: {}. \
+         Viele Banken zeigen solche Zugriffe im Online-Banking an. Widerrufen kann sie dort, wer die \
+         Bank verbunden hat.",
+        banks.join(", ")
+    ))
 }
 
 /// The user's own Enable Banking application: a guide and the form until
@@ -254,6 +292,7 @@ fn AppStatus(
     reload: Callback<()>,
     on_edit: Callback<()>,
 ) -> impl IntoView {
+    let open_consents = expect_context::<OpenConsents>();
     let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
     let confirm_remove = RwSignal::new(false);
@@ -294,8 +333,9 @@ fn AppStatus(
         }
         busy.set(true);
         spawn_local(async move {
-            match api::delete("/api/v1/enable-banking/app").await {
-                Ok(()) => {
+            match api::delete_with_answer::<Disconnected>("/api/v1/enable-banking/app").await {
+                Ok(d) => {
+                    open_consents.add(d.open_consents);
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
@@ -555,6 +595,7 @@ fn ConnectionRow(
     message: RwSignal<Option<String>>,
     error: RwSignal<Option<Problem>>,
 ) -> impl IntoView {
+    let open_consents = expect_context::<OpenConsents>();
     let cid = connection.id;
     let busy = RwSignal::new(false);
     let now = chrono::DateTime::from_timestamp_millis(js_sys::Date::now() as i64).unwrap_or_default();
@@ -643,11 +684,17 @@ fn ConnectionRow(
         confirming.set(false);
         busy.set(true);
         spawn_local(async move {
-            match api::delete(&format!("/api/v1/portfolios/{pid}/connections/{cid}")).await {
-                Ok(()) => {
+            match api::delete_with_answer::<Disconnected>(&format!(
+                "/api/v1/portfolios/{pid}/connections/{cid}"
+            ))
+            .await
+            {
+                Ok(d) => {
                     let _ = message.try_set(Some(
                         "Verbindung getrennt. Die Konten bleiben mit ihren Daten erhalten.".into(),
                     ));
+                    let _ = error.try_set(None);
+                    open_consents.add(d.open_consents);
                 }
                 Err(e) => {
                     let _ = error.try_set(Some(e.into()));
@@ -819,6 +866,24 @@ MBgCAQACAQECAQECAQECAQECAQECAQECAQE=
 MC4CAQAwBQYDK2VwBCIEIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
 -----END PRIVATE KEY-----
 ";
+
+    #[test]
+    fn open_consents_name_the_banks_and_how_long() {
+        assert_eq!(open_consents_notice(&[]), None);
+        let consent = |bank: &str, until: Option<&str>| OpenConsent {
+            bank_name: bank.into(),
+            valid_until: until.map(|u| u.parse().unwrap()),
+        };
+        let notice = open_consents_notice(&[
+            consent("Testbank", Some("2027-03-12T00:00:00Z")),
+            consent("Andere Bank", None),
+        ])
+        .unwrap();
+        assert!(
+            notice.contains(": Testbank (bis 12.03.2027), Andere Bank."),
+            "{notice}"
+        );
+    }
 
     #[test]
     fn key_file_gives_application_id_and_key() {
