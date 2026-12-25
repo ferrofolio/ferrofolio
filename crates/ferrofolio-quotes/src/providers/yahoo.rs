@@ -225,7 +225,6 @@ fn pick(hits: &[SearchQuote], currency: &str) -> Option<String> {
 fn parse_latest(r: &ChartResult) -> Result<Quote, Error> {
     let (currency, scale) = currency_scale(r.meta.currency.as_deref().ok_or(Error::NotFound)?);
     let bars = r.indicators.quote.first();
-    // The newest bar with a close, as (timestamp, close) of the same index.
     let last_bar = bars.and_then(|b| {
         b.close
             .iter()
