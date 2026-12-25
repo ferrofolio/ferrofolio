@@ -47,8 +47,15 @@ fn depot_options(accounts: &[Account], holdings: &[Holding], picked: Option<Uuid
 }
 
 /// The account a form selected by itself; no longer set once the user picks.
-pub fn suggested_account(form: InlineForm) -> RwSignal<String> {
+fn suggested_account(form: InlineForm) -> RwSignal<String> {
     form.field(7)
+}
+
+/// What the user picks replaces the suggestion, and answers the question for
+/// another account.
+pub fn account_picked(form: InlineForm) {
+    suggested_account(form).set(String::new());
+    form.error.set(None);
 }
 
 /// Selected in a form instead of an account the user picked that is gone.
@@ -92,6 +99,26 @@ pub fn draft_depots(
         account.set(first);
     }
     options
+}
+
+/// Drops the position picked for a savings plan if its depot no longer has it.
+pub fn keep_position(form: InlineForm, holdings: &[Holding]) {
+    let [account, holding, name] = std::array::from_fn(|i| form.field(i));
+    let (depot, picked) = (account.get_untracked(), holding.get_untracked());
+    let offered = |h: &Holding| h.id.to_string() == picked && h.account_id.to_string() == depot;
+    if picked.is_empty() || holdings.iter().any(offered) {
+        return;
+    }
+    holding.set(String::new());
+    // A name typed before the position was picked would let the plan be saved
+    // without it.
+    name.set(String::new());
+    if depot != GONE {
+        form.error.set(Some(
+            "Die gewählte Position steht nicht mehr zur Auswahl. Wähle eine andere oder benenne den Sparplan."
+                .into(),
+        ));
+    }
 }
 
 /// The depots that are not hidden. A single depot cannot be hidden: there
@@ -182,17 +209,15 @@ impl Position {
         let value = sum(|h| h.value.or(h.cost_basis));
         // The server converts only prices; the rate behind them also holds
         // for a part that counts at cost.
-        let value_base = sum(|h| h.value_base).zip(value).map(|(priced, value)| {
-            let rate = |h: &Holding| h.value_base?.amount.checked_div(h.value?.amount);
-            let amount = if priced.currency == value.currency {
+        let value_base = sum(|h| h.value_base).zip(value).map(|(base, value)| {
+            let amount = if base.currency == value.currency {
                 Some(value.amount)
             } else {
-                parts
-                    .iter()
-                    .find_map(rate)
-                    .and_then(|r| value.amount.checked_mul(r))
+                sum(|h| h.value_base.and(h.value))
+                    .and_then(|priced| base.amount.checked_div(priced.amount))
+                    .and_then(|rate| value.amount.checked_mul(rate))
             };
-            Money::new(amount.unwrap_or(priced.amount), priced.currency)
+            Money::new(amount.unwrap_or(base.amount), base.currency)
         });
         Self {
             quantity: parts.iter().map(|h| h.quantity).sum(),
@@ -316,6 +341,8 @@ pub struct DepotView {
     hidden: RwSignal<HashSet<Uuid>>,
     /// Securities whose single positions are unfolded.
     pub unfolded: RwSignal<HashSet<SumKey>>,
+    /// The security to scroll to once the depot page lists it.
+    revealed: RwSignal<Option<SumKey>>,
 }
 
 impl DepotView {
@@ -338,6 +365,7 @@ impl DepotView {
         provide_context(Self {
             hidden,
             unfolded: RwSignal::new(HashSet::new()),
+            revealed: RwSignal::new(None),
         });
     }
 
@@ -379,11 +407,22 @@ impl DepotView {
         });
     }
 
-    /// Makes sure the depot page shows a position in all its depots.
+    /// Makes sure the depot page shows a position in all its depots, and
+    /// scrolls to it.
     pub fn reveal(self, position: &Position) {
         self.hidden
             .update(|h| h.retain(|id| position.parts.iter().all(|p| p.account_id != *id)));
         self.unfolded.update(|u| u.extend(position.key.clone()));
+        self.revealed.set(position.key.clone());
+    }
+
+    /// Whether to scroll to this security now; only true once.
+    pub fn take_revealed(self, key: &SumKey) -> bool {
+        let found = self.revealed.with_untracked(|r| r.as_ref() == Some(key));
+        if found {
+            self.revealed.set(None);
+        }
+        found
     }
 }
 
@@ -419,7 +458,7 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
                 <div class="min-w-0 flex-1">
                     <button
                         type="button"
-                        class="block max-w-full truncate text-left font-medium underline-offset-4 hover:underline"
+                        class="text-left font-medium wrap-anywhere underline-offset-4 hover:underline"
                         title="Details öffnen"
                         on:click=move |_| nav.go(Page::Depot { portfolio: pid, id })
                     >
@@ -718,6 +757,17 @@ mod tests {
     }
 
     #[test]
+    fn a_tiny_part_does_not_set_the_rate_for_the_others() {
+        let (a, b) = (depot(1, usd("0")), depot(2, usd("0")));
+        let mut tiny = holding(&a, "Apple", Some(1), "0.001", "1");
+        tiny.value_base = Some(eur("0.01"));
+        let mut large = holding(&b, "Apple", Some(1), "1000", "1");
+        large.value_base = Some(eur("9000"));
+        let all = positions(&[tiny, large], &[a, b]);
+        assert_eq!(all[0].value_base, Some(eur("9000.01")));
+    }
+
+    #[test]
     fn a_sold_out_part_does_not_hide_the_cost_of_an_unpriced_one() {
         let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
         let sold_out = holding(&a, "Apple", Some(1), "0", "0");
@@ -783,7 +833,7 @@ mod tests {
         };
         let pick = |form: InlineForm, a: &Account| {
             form.field(0).set(id(a));
-            suggested_account(form).set(String::new());
+            account_picked(form);
         };
 
         let untouched = InlineForm::new();
@@ -814,7 +864,7 @@ mod tests {
         let both = [a.clone(), b.clone()];
         offer(&both);
         form.field(0).set(b.id.to_string());
-        suggested_account(form).set(String::new());
+        account_picked(form);
 
         for _reload in 0..2 {
             let options = offer(std::slice::from_ref(&a));
@@ -826,8 +876,42 @@ mod tests {
         }
 
         form.field(0).set(a.id.to_string());
+        account_picked(form);
+        assert!(form.error.get_untracked().is_none());
         assert_eq!(offer(std::slice::from_ref(&a)).len(), 1);
         assert_eq!(form.field(0).get_untracked(), a.id.to_string());
+    }
+
+    #[test]
+    fn a_plan_draft_forgets_a_position_that_is_gone() {
+        let owner = Owner::new();
+        owner.set();
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let gold = holding(&a, "Gold", Some(1), "1", "5");
+        let draft = |account: &str, position: Option<&Holding>| {
+            let form = InlineForm::new();
+            form.field(0).set(account.to_owned());
+            form.field(1)
+                .set(position.map(|h| h.id.to_string()).unwrap_or_default());
+            form.field(2).set("Name".into());
+            keep_position(form, std::slice::from_ref(&gold));
+            (
+                form.field(1).get_untracked(),
+                form.field(2).get_untracked(),
+                form.error.get_untracked().is_some(),
+            )
+        };
+        let (at_a, at_b) = (a.id.to_string(), b.id.to_string());
+        let gone = holding(&a, "Silber", Some(2), "1", "5");
+        assert_eq!(
+            draft(&at_a, Some(&gold)),
+            (gold.id.to_string(), "Name".into(), false)
+        );
+        assert_eq!(draft(&at_a, None), (String::new(), "Name".into(), false));
+        assert_eq!(draft(&at_a, Some(&gone)), (String::new(), String::new(), true));
+        assert_eq!(draft(&at_b, Some(&gold)), (String::new(), String::new(), true));
+        // The missing depot has a message of its own.
+        assert_eq!(draft(GONE, Some(&gold)), (String::new(), String::new(), false));
     }
 
     #[test]
@@ -839,6 +923,7 @@ mod tests {
         let view = DepotView {
             hidden: RwSignal::new(HashSet::from([elsewhere])),
             unfolded: RwSignal::new(HashSet::new()),
+            revealed: RwSignal::new(None),
         };
         let shown = || ids(&view.shown(&all).depots);
         view.toggle(all[0].id);
@@ -856,10 +941,11 @@ mod tests {
         let apple = &positions(&holdings, &all)[0];
         view.reveal(apple);
         assert_eq!(shown(), [1, 2, 3]);
-        assert_eq!(
-            view.unfolded.get_untracked(),
-            HashSet::from([("SYMBOL:1".into(), Currency::EUR)])
-        );
+        let key = ("SYMBOL:1".to_owned(), Currency::EUR);
+        assert_eq!(view.unfolded.get_untracked(), HashSet::from([key.clone()]));
+        assert!(!view.take_revealed(&("SYMBOL:1".into(), Currency::USD)));
+        assert!(view.take_revealed(&key));
+        assert!(!view.take_revealed(&key));
 
         view.show_only(all[2].id, &all);
         view.show_all(&all);

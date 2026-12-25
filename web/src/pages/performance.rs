@@ -117,7 +117,7 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
                         <CardTitle>"Rendite"</CardTitle>
-                        <CardDescription>
+                        <CardDescription class="wrap-anywhere">
                             {move || match data.get().flatten() {
                                 Some((Ok(PortfolioPerformance { total: Some(m), .. }), label)) => format!(
                                     "{label}, {} bis {}",

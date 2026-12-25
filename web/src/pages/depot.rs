@@ -48,7 +48,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
                 let sums = DepotTotals::of(&shown.depots, &d.holdings);
                 view! {
                     <div class="text-right">
-                        {shown.filter.is_some().then(|| view! { <div class="text-muted-foreground text-sm">{shown.label}</div> })}
+                        {shown.filter.is_some().then(|| view! { <div class="text-muted-foreground text-sm wrap-anywhere">{shown.label}</div> })}
                         <div class="text-xl font-semibold tabular-nums">{totals(&sums.value)}</div>
                         {sums.gain_lines()}
                     </div>

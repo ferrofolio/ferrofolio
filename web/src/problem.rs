@@ -483,6 +483,8 @@ pub fn backend_message(message: &str) -> Problem {
             "Dieses Sparziel gibt es nicht mehr.",
         ),
         ("account not found", "Dieses Konto oder Depot gibt es nicht mehr."),
+        ("holding not found", "Diese Position gibt es nicht mehr."),
+        ("savings plan not found", "Diesen Sparplan gibt es nicht mehr."),
         (
             "portfolio not found",
             "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
@@ -813,7 +815,7 @@ mod tests {
     }
 
     #[test]
-    fn refused_savings_goals_are_explained_in_german() {
+    fn refusals_are_explained_in_german() {
         for (message, text) in [
             ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
             (
@@ -821,6 +823,8 @@ mod tests {
                 "Dieses Sparziel gibt es nicht mehr.",
             ),
             ("account not found", "Dieses Konto oder Depot gibt es nicht mehr."),
+            ("holding not found", "Diese Position gibt es nicht mehr."),
+            ("savings plan not found", "Diesen Sparplan gibt es nicht mehr."),
             (
                 "portfolio not found",
                 "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",

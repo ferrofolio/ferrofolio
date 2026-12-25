@@ -13,7 +13,9 @@ use rust_decimal::prelude::ToPrimitive;
 use uuid::Uuid;
 
 use super::dashboard::{chrono_date, from_key, key};
-use super::depots::{DepotView, Position, Shown, SumKey, draft_depots, positions, suggested_account};
+use super::depots::{
+    DepotView, Position, Shown, SumKey, account_picked, draft_depots, keep_position, positions,
+};
 use super::detail::InlineForm;
 use crate::api;
 use crate::format::{edit_amount, money, parse_amount};
@@ -496,8 +498,11 @@ fn MergedRow(
     can_edit: bool,
     reload: Callback<()>,
 ) -> impl IntoView {
-    let unfolded = DepotView::get().unfolded;
+    let choice = DepotView::get();
+    let unfolded = choice.unfolded;
     let first = &position.parts[0];
+    // Names a user gave can differ, or tell two positions in one depot apart.
+    let same_name = position.parts.iter().all(|h| h.name == first.name);
     let key = StoredValue::new(sum_key);
     let open = Memo::new(move |_| key.with_value(|key| unfolded.with(|u| u.contains(key))));
     let toggle = move |_| {
@@ -508,9 +513,19 @@ fn MergedRow(
             }
         })
     };
+    let row = NodeRef::<leptos::html::Div>::new();
+    Effect::new(move |_| {
+        if let Some(row) = row.get()
+            && key.with_value(|key| choice.take_revealed(key))
+        {
+            let options = web_sys::ScrollIntoViewOptions::new();
+            options.set_block(web_sys::ScrollLogicalPosition::Center);
+            row.scroll_into_view_with_scroll_into_view_options(&options);
+        }
+    });
     view! {
         <div class="grid gap-3 border-b pb-3 last:border-b-0 last:pb-0">
-            <div class=ROW>
+            <div class=ROW node_ref=row>
                 <div class="col-span-2 min-w-0 lg:col-span-1">
                     <div class="flex items-center gap-2 font-medium">
                         <button
@@ -535,8 +550,9 @@ fn MergedRow(
             </div>
             {move || open.get().then(|| view! {
                 <div class="grid gap-3 border-l-2 pl-3">
-                    {parts.iter().cloned().map(|(depot, holding)| view! {
-                        <HoldingRow pid holding name=depot subtitle="" can_edit reload />
+                    {parts.iter().cloned().map(|(depot, holding)| {
+                        let subtitle = if same_name { String::new() } else { holding.name.clone() };
+                        view! { <HoldingRow pid holding name=depot subtitle can_edit reload /> }
                     }).collect_view()}
                 </div>
             })}
@@ -740,7 +756,6 @@ fn AddHolding(
 ) -> impl IntoView {
     let choice = DepotView::get();
     let [account, name, isin, class, quantity, cost, price] = std::array::from_fn(|i| form.field(i));
-    let suggested = suggested_account(form);
     if class.get_untracked().is_empty() {
         class.set("etf".to_owned());
         hit.set(None);
@@ -835,6 +850,7 @@ fn AddHolding(
             price_mode: None,
         };
         pending.set(true);
+        error.set(None);
         let failed = form.failed();
         spawn_local(async move {
             let res =
@@ -855,7 +871,7 @@ fn AddHolding(
             <Show when=move || no_depot>
                 <p class="text-sm sm:col-span-2 lg:col-span-3">"Lege oben zuerst ein Depot an."</p>
             </Show>
-            <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots on:change=move |_| suggested.set(String::new()) /></Field>
+            <Field label="Depot" r#for="h_account"><Select id="h_account" value=account options=depots on:change=move |_| account_picked(form) /></Field>
             <Field label="Name" r#for="h_name"><Input id="h_name" value=name required=true placeholder="z. B. MSCI World" /></Field>
             <Field label="ISIN" r#for="h_isin">
                 <div class="flex gap-2">
@@ -1058,7 +1074,6 @@ fn AddPlan(
 ) -> impl IntoView {
     let choice = DepotView::get();
     let [account, holding, name, amount_text, interval, day] = std::array::from_fn(|i| form.field(i));
-    let suggested = suggested_account(form);
     if interval.get_untracked().is_empty() {
         interval.set("monthly".to_owned());
         day.set("1".to_owned());
@@ -1066,20 +1081,7 @@ fn AddPlan(
     let pending = form.pending;
     let error = form.error;
     let no_account = no_account(&depots);
-    let picked = holding.get_untracked();
-    let depot = account.get_untracked();
-    let offered = |h: &Holding| h.id.to_string() == picked && h.account_id.to_string() == depot;
-    if !picked.is_empty() && !holdings.iter().any(offered) {
-        holding.set(String::new());
-        // A name typed before the position was picked would let the plan be
-        // saved without it.
-        name.set(String::new());
-        if Uuid::parse_str(&depot).is_ok() {
-            error.set(Some(
-                "Die gewählte Position steht nicht mehr zur Auswahl. Wähle eine andere oder benenne den Sparplan.".into(),
-            ));
-        }
-    }
+    keep_position(form, &holdings);
     let interval_options: Vec<(String, String)> = INTERVALS
         .iter()
         .map(|i| (key(i), interval_label(*i).to_owned()))
@@ -1134,6 +1136,7 @@ fn AddPlan(
             day_of_month: day.get_untracked().parse().ok(),
         };
         pending.set(true);
+        error.set(None);
         let failed = form.failed();
         spawn_local(async move {
             let res =
@@ -1150,9 +1153,9 @@ fn AddPlan(
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2" on:submit=submit>
-            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots on:change=move |_| suggested.set(String::new()) /></Field>
+            <Field label="Depot" r#for="sp_account"><Select id="sp_account" value=account options=depots on:change=move |_| account_picked(form) /></Field>
             <Field label="Position" r#for="sp_holding">
-                {move || view! { <Select id="sp_holding" value=holding options=holding_options.get() /> }}
+                {move || view! { <Select id="sp_holding" value=holding options=holding_options.get() on:change=move |_| error.set(None) /> }}
             </Field>
             <Show when=free_name>
                 <div class="sm:col-span-2">
