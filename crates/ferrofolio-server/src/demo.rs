@@ -160,6 +160,7 @@ pub async fn snapshot(state: &AppState) -> anyhow::Result<Value> {
             record(format!("{account}/interest")).await?;
             if a["kind"] == "brokerage" {
                 let id = a["id"].as_str().unwrap_or_default();
+                record(format!("{base}/performance?accounts={id}")).await?;
                 for range in ["1m", "ytd", "1y", "3y", "max"] {
                     record(format!("{base}/performance?range={range}&accounts={id}")).await?;
                 }
@@ -746,8 +747,15 @@ mod tests {
             .collect();
         assert_eq!(depots.len(), 2);
         for depot in depots {
-            for range in ["1m", "ytd", "1y", "3y", "max"] {
-                let path = format!("GET /api/v1/portfolios/{pid}/performance?range={range}&accounts={depot}");
+            for range in [
+                "",
+                "range=1m&",
+                "range=ytd&",
+                "range=1y&",
+                "range=3y&",
+                "range=max&",
+            ] {
+                let path = format!("GET /api/v1/portfolios/{pid}/performance?{range}accounts={depot}");
                 let body = &responses[&path]["body"];
                 assert_eq!(body["accounts"].as_array().unwrap().len(), 1, "{path}: {body}");
             }

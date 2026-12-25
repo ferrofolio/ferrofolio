@@ -12,6 +12,8 @@ so the demo is a snapshot taken with the real backend:
 3. The Worker (`src/index.ts`) serves `web/dist` as static assets and answers
    `/api/*` from the snapshot. Login takes the demo credentials and sets a
    cookie; anything that would change data gets a 403 "read-only" answer.
+   Performance limited to `accounts` is recorded per depot; other choices of
+   accounts get a 404.
 
 ## Deploying with Workers Builds
 

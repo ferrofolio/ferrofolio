@@ -32,61 +32,65 @@ pub fn depots(accounts: &[Account], holdings: &[Holding]) -> Vec<Account> {
         .collect()
 }
 
-/// The accounts to add positions and savings plans to: the depots, or any
-/// account as long as there is no securities account. One `picked` then
-/// stays on offer.
-fn depot_options(accounts: &[Account], holdings: &[Holding], picked: Option<Uuid>) -> Vec<(String, String)> {
-    let any = !accounts
-        .iter()
-        .any(|a| !a.archived && a.kind == AccountKind::Brokerage);
+fn first_securities_account(accounts: &[Account]) -> Option<&Account> {
     accounts
         .iter()
-        .filter(|a| !a.archived && (any || is_depot(a, holdings) || picked == Some(a.id)))
+        .find(|a| !a.archived && a.kind == AccountKind::Brokerage)
+}
+
+/// The accounts to add positions and savings plans to: the depots, or any
+/// account as long as there is no securities account. The one to `keep` stays
+/// on offer after that.
+fn depot_options(accounts: &[Account], holdings: &[Holding], keep: Option<Uuid>) -> Vec<(String, String)> {
+    let any = first_securities_account(accounts).is_none();
+    accounts
+        .iter()
+        .filter(|a| !a.archived && (any || is_depot(a, holdings) || keep == Some(a.id)))
         .map(|a| (a.id.to_string(), a.name.clone()))
         .collect()
 }
 
-/// The account a form selected by itself; no longer set once the user picks.
-fn suggested_account(form: InlineForm) -> RwSignal<String> {
+/// The account a form selected for lack of a securities account; empty once
+/// the user picks one.
+fn stopgap_account(form: InlineForm) -> RwSignal<String> {
     form.field(7)
 }
 
-/// What the user picks replaces the suggestion, and answers the question for
-/// another account.
+/// What the user picks stays, and answers the question for another account.
 pub fn account_picked(form: InlineForm) {
-    suggested_account(form).set(String::new());
+    stopgap_account(form).set(String::new());
     form.error.set(None);
 }
 
-/// Selected in a form instead of an account the user picked that is gone.
+/// Selected in a form instead of an account that is gone.
 const GONE: &str = "gone";
 
-/// The depots to offer in a form, one of them selected: the one the user
-/// picked, or else the first one shown. If the picked one is gone, the user
-/// has to choose again: the draft must not end up in another depot unnoticed.
+/// The depots to offer in a form, one of them selected: at first one that is
+/// shown. The draft must not end up in another account unnoticed, so the user
+/// has to choose again if the selected one is gone. Only the first securities
+/// account takes the place of an account selected for lack of one.
 pub fn draft_depots(
     form: InlineForm,
     accounts: &[Account],
     holdings: &[Holding],
     shown: Signal<Shown>,
 ) -> Vec<(String, String)> {
-    let (account, suggested) = (form.field(0), suggested_account(form));
+    let (account, stopgap) = (form.field(0), stopgap_account(form));
     let current = account.get_untracked();
-    let picked = !current.is_empty() && current != suggested.get_untracked();
-    let keep = Uuid::parse_str(&current).ok().filter(|_| picked);
+    let active = accounts
+        .iter()
+        .any(|a| !a.archived && a.id.to_string() == current);
+    let gives_way = active && current == stopgap.get_untracked();
+    let keep = Uuid::parse_str(&current).ok().filter(|_| !gives_way);
     let mut options = depot_options(accounts, holdings, keep);
+    let depot = first_securities_account(accounts).map(|a| a.id.to_string());
+    if depot.is_some() {
+        stopgap.set(String::new());
+    }
     if options.iter().any(|(id, _)| *id == current) {
         return options;
     }
-    if picked {
-        account.set(GONE.to_owned());
-        if !options.is_empty() {
-            options.insert(0, (GONE.to_owned(), "Bitte wählen".to_owned()));
-            form.error.set(Some(
-                "Das gewählte Depot steht nicht mehr zur Auswahl. Wähle ein anderes.".into(),
-            ));
-        }
-    } else {
+    if current.is_empty() {
         let shown: Vec<String> =
             shown.with_untracked(|s| s.depots.iter().map(|a| a.id.to_string()).collect());
         let first = options
@@ -95,8 +99,20 @@ pub fn draft_depots(
             .or(options.first())
             .map(|(id, _)| id.clone())
             .unwrap_or_default();
-        suggested.set(first.clone());
+        if depot.is_none() {
+            stopgap.set(first.clone());
+        }
         account.set(first);
+    } else if let Some(depot) = depot.filter(|_| gives_way) {
+        account.set(depot);
+    } else {
+        account.set(GONE.to_owned());
+        if !options.is_empty() {
+            options.insert(0, (GONE.to_owned(), "Bitte wählen".to_owned()));
+            form.error.set(Some(
+                "Das gewählte Depot steht nicht mehr zur Auswahl. Wähle ein anderes.".into(),
+            ));
+        }
     }
     options
 }
@@ -207,18 +223,8 @@ impl Position {
                 .reduce(|a, b| Money::new(a.amount + b.amount, a.currency))
         };
         let value = sum(|h| h.value.or(h.cost_basis));
-        // The server converts only prices; the rate behind them also holds
-        // for a part that counts at cost.
-        let value_base = sum(|h| h.value_base).zip(value).map(|(base, value)| {
-            let amount = if base.currency == value.currency {
-                Some(value.amount)
-            } else {
-                sum(|h| h.value_base.and(h.value))
-                    .and_then(|priced| base.amount.checked_div(priced.amount))
-                    .and_then(|rate| value.amount.checked_mul(rate))
-            };
-            Money::new(amount.unwrap_or(base.amount), base.currency)
-        });
+        let value_base = sum(|h| h.value.map_or(h.cost_base, |_| h.value_base))
+            .filter(|_| parts.iter().any(|h| h.value_base.is_some()));
         Self {
             quantity: parts.iter().map(|h| h.quantity).sum(),
             value,
@@ -267,8 +273,7 @@ pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
             None => groups.push((key, vec![h.clone()])),
         }
     }
-    groups.sort_by_cached_key(|(_, parts)| parts[0].name.to_lowercase());
-    groups
+    let mut positions: Vec<Position> = groups
         .into_iter()
         .flat_map(|(key, parts)| {
             let sum = Position::of(key.clone(), parts);
@@ -278,7 +283,9 @@ pub fn positions(holdings: &[Holding], depots: &[Account]) -> Vec<Position> {
             let alone = |h| Position::of(key.clone(), vec![h]);
             sum.parts.into_iter().map(alone).collect()
         })
-        .collect()
+        .collect();
+    positions.sort_by_cached_key(|p| p.parts[0].name.to_lowercase());
+    positions
 }
 
 /// The depots shown, to ask the server for and to name in the page.
@@ -387,6 +394,16 @@ impl DepotView {
         }
     }
 
+    /// Shows a savings plan's account. If that is no depot, it has no switch,
+    /// and its plans show only while nothing is hidden.
+    pub fn show_plan(self, account: Uuid, depots: &[Account]) {
+        if depots.iter().any(|a| a.id == account) {
+            self.show(account);
+        } else {
+            self.show_all(depots);
+        }
+    }
+
     fn toggle(self, id: Uuid) {
         self.hidden.update(|h| {
             if !h.remove(&id) {
@@ -396,8 +413,9 @@ impl DepotView {
     }
 
     fn show_all(self, depots: &[Account]) {
-        self.hidden
-            .update(|h| h.retain(|id| depots.iter().all(|a| a.id != *id)));
+        let _ = self
+            .hidden
+            .try_update(|h| h.retain(|id| depots.iter().all(|a| a.id != *id)));
     }
 
     fn show_only(self, id: Uuid, depots: &[Account]) {
@@ -569,6 +587,7 @@ mod tests {
             price_stale: false,
             value: Some(money(value)),
             value_base: Some(eur(&value.to_string())),
+            cost_base: Some(eur(cost)),
             gain: Some(money(value - dec(cost))),
             source: "manual".into(),
         }
@@ -745,26 +764,17 @@ mod tests {
     }
 
     #[test]
-    fn a_part_without_a_price_is_converted_like_the_others() {
+    fn a_part_without_a_price_counts_at_its_converted_cost() {
         let (a, b) = (depot(1, usd("0")), depot(2, usd("0")));
-        let mut priced = holding(&a, "Apple", Some(1), "10", "80");
-        priced.value_base = Some(eur("90"));
-        let mut unpriced = holding(&b, "Apple", Some(1), "4", "50");
-        (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
-        let all = positions(&[priced, unpriced], &[a, b]);
-        assert_eq!(all[0].value, Some(usd("150")));
-        assert_eq!(all[0].value_base, Some(eur("135")));
-    }
-
-    #[test]
-    fn a_tiny_part_does_not_set_the_rate_for_the_others() {
-        let (a, b) = (depot(1, usd("0")), depot(2, usd("0")));
+        // Rounded to cents, 0.01 USD is 0.01 EUR: no rate for the others.
         let mut tiny = holding(&a, "Apple", Some(1), "0.001", "1");
         tiny.value_base = Some(eur("0.01"));
-        let mut large = holding(&b, "Apple", Some(1), "1000", "1");
-        large.value_base = Some(eur("9000"));
-        let all = positions(&[tiny, large], &[a, b]);
-        assert_eq!(all[0].value_base, Some(eur("9000.01")));
+        let mut unpriced = holding(&b, "Apple", Some(1), "4", "1000");
+        unpriced.cost_base = Some(eur("900"));
+        (unpriced.price, unpriced.value, unpriced.value_base, unpriced.gain) = (None, None, None, None);
+        let all = positions(&[tiny, unpriced], &[a, b]);
+        assert_eq!(all[0].value, Some(usd("1000.01")));
+        assert_eq!(all[0].value_base, Some(eur("900.01")));
     }
 
     #[test]
@@ -793,6 +803,19 @@ mod tests {
     }
 
     #[test]
+    fn positions_are_sorted_by_name_also_when_a_symbol_is_in_one_depot_twice() {
+        let a = depot(1, eur("0"));
+        let holdings = [
+            holding(&a, "Alpha", Some(1), "1", "5"),
+            holding(&a, "Beta", Some(2), "1", "5"),
+            holding(&a, "Zulu", Some(1), "1", "5"),
+        ];
+        let all = positions(&holdings, &[a]);
+        let names: Vec<&str> = all.iter().map(|p| p.parts[0].name.as_str()).collect();
+        assert_eq!(names, ["Alpha", "Beta", "Zulu"]);
+    }
+
+    #[test]
     fn a_part_without_a_price_counts_at_cost() {
         let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
         let mut unpriced = holding(&b, "Apple", Some(1), "4", "50");
@@ -818,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn a_draft_keeps_a_picked_account_but_not_a_suggested_one() {
+    fn only_a_stopgap_account_gives_way_to_the_first_depot() {
         let owner = Owner::new();
         owner.set();
         let giro = account(1, AccountKind::Checking, eur("0"));
@@ -883,6 +906,98 @@ mod tests {
     }
 
     #[test]
+    fn a_draft_asks_again_when_its_suggested_account_is_archived() {
+        let owner = Owner::new();
+        owner.set();
+        let offer = |form: InlineForm, accounts: &[Account]| {
+            let shown = Shown::of(&depots(accounts, &[]), &HashSet::new());
+            draft_depots(form, accounts, &[], Signal::derive(move || shown.clone()));
+            form.field(0).get_untracked()
+        };
+        let archived = |a: &Account| Account {
+            archived: true,
+            ..a.clone()
+        };
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let (giro, safe) = (
+            account(3, AccountKind::Checking, eur("0")),
+            account(4, AccountKind::Other, eur("0")),
+        );
+        for (first, before, after) in [
+            (&a, vec![a.clone(), b.clone()], vec![archived(&a), b.clone()]),
+            (&a, vec![a.clone(), b.clone()], vec![b.clone()]),
+            (
+                &giro,
+                vec![giro.clone(), safe.clone()],
+                vec![archived(&giro), safe.clone()],
+            ),
+            (&giro, vec![giro.clone()], vec![archived(&giro), b.clone()]),
+        ] {
+            let form = InlineForm::new();
+            assert_eq!(offer(form, &before), first.id.to_string());
+            for _reload in 0..2 {
+                assert_eq!(offer(form, &after), GONE);
+                assert!(form.error.get_untracked().is_some());
+            }
+        }
+    }
+
+    #[test]
+    fn a_draft_stays_with_a_suggested_depot_that_became_another_account() {
+        let owner = Owner::new();
+        owner.set();
+        let (a, b) = (depot(1, eur("0")), depot(2, eur("0")));
+        let giro = Account {
+            kind: AccountKind::Checking,
+            ..a.clone()
+        };
+        let form = InlineForm::new();
+        for accounts in [[a.clone(), b.clone()], [giro, b]] {
+            let shown = Shown::of(&depots(&accounts, &[]), &HashSet::new());
+            draft_depots(form, &accounts, &[], Signal::derive(move || shown.clone()));
+            assert_eq!(form.field(0).get_untracked(), a.id.to_string());
+        }
+    }
+
+    #[test]
+    fn a_draft_that_outlived_the_first_depot_stays_where_it_is() {
+        let owner = Owner::new();
+        owner.set();
+        let (giro, bank) = (account(1, AccountKind::Checking, eur("0")), depot(2, eur("0")));
+        let both = [giro.clone(), bank];
+        let gold = [holding(&giro, "Gold", Some(1), "1", "5")];
+        let form = InlineForm::new();
+        for (accounts, holdings) in [(&both[..1], &gold[..]), (&both, &gold), (&both, &[])] {
+            let shown = Shown::of(&depots(accounts, holdings), &HashSet::new());
+            draft_depots(form, accounts, holdings, Signal::derive(move || shown.clone()));
+            assert_eq!(form.field(0).get_untracked(), giro.id.to_string());
+        }
+    }
+
+    #[test]
+    fn a_stopgap_account_gives_way_to_nothing_but_the_first_depot() {
+        let owner = Owner::new();
+        owner.set();
+        let (giro, wallet, bank) = (
+            account(1, AccountKind::Checking, eur("0")),
+            account(2, AccountKind::Other, eur("0")),
+            depot(3, eur("0")),
+        );
+        let all = [giro.clone(), wallet.clone(), bank.clone()];
+        let bitcoin = [holding(&wallet, "Bitcoin", Some(1), "1", "5")];
+        for hidden in [HashSet::new(), HashSet::from([bank.id])] {
+            let form = InlineForm::new();
+            let offer = |accounts: &[Account], holdings: &[Holding]| {
+                let shown = Shown::of(&depots(accounts, holdings), &hidden);
+                draft_depots(form, accounts, holdings, Signal::derive(move || shown.clone()));
+                form.field(0).get_untracked()
+            };
+            assert_eq!(offer(&all[..2], &[]), giro.id.to_string());
+            assert_eq!(offer(&all, &bitcoin), bank.id.to_string());
+        }
+    }
+
+    #[test]
     fn a_plan_draft_forgets_a_position_that_is_gone() {
         let owner = Owner::new();
         owner.set();
@@ -912,6 +1027,30 @@ mod tests {
         assert_eq!(draft(&at_b, Some(&gold)), (String::new(), String::new(), true));
         // The missing depot has a message of its own.
         assert_eq!(draft(GONE, Some(&gold)), (String::new(), String::new(), false));
+    }
+
+    #[test]
+    fn a_saved_plan_shows_on_whatever_account_it_is() {
+        let owner = Owner::new();
+        owner.set();
+        let all = [depot(1, eur("1")), depot(2, eur("2")), depot(3, eur("3"))];
+        let elsewhere = Uuid::from_u128(9);
+        let shown_after = |account: u128| {
+            let view = DepotView {
+                hidden: RwSignal::new(HashSet::from([all[0].id, all[1].id, elsewhere])),
+                unfolded: RwSignal::new(HashSet::new()),
+                revealed: RwSignal::new(None),
+            };
+            let account = Uuid::from_u128(account);
+            view.show_plan(account, &all);
+            assert!(view.shown(&all).covers(account));
+            assert!(view.hidden.get_untracked().contains(&elsewhere));
+            ids(&view.shown(&all).depots)
+        };
+        assert_eq!(shown_after(1), [1, 3]);
+        assert_eq!(shown_after(3), [3]);
+        // No depot, so no switch of its own.
+        assert_eq!(shown_after(7), [1, 2, 3]);
     }
 
     #[test]

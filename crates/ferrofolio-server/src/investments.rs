@@ -206,10 +206,10 @@ pub async fn load_holdings(
                 (Some(v), Some(c)) => v.checked_sub(c),
                 _ => None,
             };
-            let value_base = value.and_then(|v| {
-                ferrofolio_quotes::fx::convert(v, cur.as_str(), base.as_str(), |c| rates.get(c).copied())
-                    .map(|b| b.round_dp(2))
-            });
+            let in_base = |amount: Decimal| {
+                ferrofolio_quotes::fx::convert(amount, cur.as_str(), base.as_str(), |c| rates.get(c).copied())
+                    .map(|b| Money::new(b.round_dp(2).normalize(), base))
+            };
             // Shown price: enough digits for tiny prices, without float noise.
             let price = price.map(|p| p.round_sf(12).unwrap_or(p).normalize());
             let asset_class = from_db(&class)?;
@@ -231,7 +231,8 @@ pub async fn load_holdings(
                 quoted_price,
                 price_stale: price_day.is_some_and(|d| (today - d).num_days() > STALE_DAYS),
                 value: value.map(|v| Money::new(v.normalize(), cur)),
-                value_base: value_base.map(|v| Money::new(v.normalize(), base)),
+                value_base: value.and_then(in_base),
+                cost_base: cost_basis.and_then(in_base),
                 gain: gain.map(|g| Money::new(g.normalize(), cur)),
                 source,
             })

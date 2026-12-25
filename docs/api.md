@@ -33,8 +33,11 @@ Portfolios that are not shared with a user answer 404, admins included.
 A portfolio can have several securities accounts, each with its own positions,
 and the same security can be in more than one of them. Positions entered with
 the same ISIN, or without one and with the same symbol, have the same
-`instrument`, so a client can add them up; symbols of crypto and of securities
-are kept apart. Their amounts are in the currency of each account. Totals cover
+`instrument`; symbols of crypto and of securities are kept apart. It is the key
+prices are looked up by, and the web UI adds positions up by it. A symbol can
+stand for different securities on different exchanges, so a client that has to
+be sure should rely on `isin`. Amounts are in the currency of each account;
+`value_base` and `cost_base` are in that of the portfolio. Totals cover
 all accounts that are not archived.
 
 Errors have a JSON body with a stable `code` and a `message`. Internal
