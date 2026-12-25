@@ -16,7 +16,7 @@ use super::chart::{Point, Range};
 use super::depot::error_view;
 use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
-use super::savings_goals::{AccountSplit, GoalsGlance, Savings};
+use super::savings_goals::{AccountSplit, GoalsGlance, Savings, load_savings};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
 use crate::format::{money, parse_amount, totals};
@@ -72,8 +72,7 @@ pub fn from_key<T: serde::de::DeserializeOwned>(s: &str) -> Option<T> {
 pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
     let summary = api::get(&format!("{base}/summary")).await?;
-    let accounts = api::get(&format!("{base}/accounts")).await?;
-    let goals = api::get(&format!("{base}/savings-goals")).await?;
+    let (accounts, goals) = load_savings(pid).await?;
     let holdings = api::get(&format!("{base}/holdings")).await?;
     let plans = api::get(&format!("{base}/savings-plans")).await?;
     Ok(Data {
@@ -89,9 +88,11 @@ pub async fn load(pid: Uuid) -> Result<Data, api::Error> {
 pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
     let savings = Savings::of(pid);
-    let data = LocalResource::new(move || {
-        savings.track_answers();
-        load(pid)
+    let data = LocalResource::new(move || savings.latest(async move || load(pid).await));
+    Effect::new(move |_| {
+        if let Some(Ok(d)) = data.get() {
+            savings.replace(d.accounts, d.goals);
+        }
     });
     let history = LocalResource::new(move || async move {
         api::get::<History>(&format!("/api/v1/portfolios/{pid}/history")).await
@@ -111,12 +112,12 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
-                <Kpis summary=d.summary.clone() plans=d.plans.clone() />
+                <Kpis summary=d.summary.clone() plans=d.plans.clone() savings />
                 <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
                     <div class="flex flex-col gap-6 lg:col-span-2">
                         <AllocationCard slices=d.summary.allocation.clone() />
-                        <SavingsGoalsCard summary=d.summary.clone() accounts=d.accounts.clone() />
+                        <SavingsGoalsCard savings />
                     </div>
                     <div class="flex flex-col gap-6 lg:col-span-3">
                         <TopHoldings pid holdings=d.holdings.clone() />
@@ -210,7 +211,7 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
 }
 
 #[component]
-fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
+fn Kpis(summary: Summary, plans: Vec<SavingsPlan>, savings: Savings) -> impl IntoView {
     let nav = Nav::get();
     let tile = move |label: &'static str, value: String, hint: AnyView, target: Option<Page>| {
         let card = view! {
@@ -263,17 +264,14 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>) -> impl IntoView {
         1 => format!("1 aktiver Sparplan{next}"),
         n => format!("{n} aktive Sparpläne{next}"),
     };
-    let unallocated = summary
-        .unallocated_cash
-        .iter()
-        .filter(|m| !m.amount.is_zero())
-        .cloned()
-        .collect::<Vec<_>>();
-    let planned = summary.savings_goals.iter().any(|g| !g.saved.amount.is_zero());
-    let cash_hint = if unallocated.is_empty() && planned {
-        "Vollständig für Sparziele verplant".to_owned()
-    } else {
-        format!("{} frei", totals(&unallocated))
+    let cash_hint = move || {
+        let mut free = savings.free_cash();
+        free.retain(|m| !m.amount.is_zero());
+        if free.is_empty() && savings.is_planned() {
+            "Vollständig für Sparziele verplant".to_owned()
+        } else {
+            format!("{} frei", totals(&free))
+        }
     };
     view! {
         <div class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
@@ -358,11 +356,8 @@ fn TopHoldings(pid: Uuid, holdings: Vec<Holding>) -> impl IntoView {
 
 /// The savings goals, with a link to where they can be changed.
 #[component]
-fn SavingsGoalsCard(summary: Summary, accounts: Vec<Account>) -> impl IntoView {
+fn SavingsGoalsCard(savings: Savings) -> impl IntoView {
     let nav = Nav::get();
-    let mut goals = summary.savings_goals;
-    goals.sort_by_key(|g| g.goal.priority);
-    let empty = goals.is_empty();
     view! {
         <Card>
             <CardHeader>
@@ -374,10 +369,7 @@ fn SavingsGoalsCard(summary: Summary, accounts: Vec<Account>) -> impl IntoView {
                 </div>
             </CardHeader>
             <CardContent class="grid gap-4">
-                <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">"Noch keine Sparziele."</p>
-                </Show>
-                <GoalsGlance goals accounts />
+                <GoalsGlance savings />
             </CardContent>
         </Card>
     }

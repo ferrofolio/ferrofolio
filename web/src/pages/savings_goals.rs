@@ -23,7 +23,7 @@ use crate::api;
 use crate::format::{parse_amount, short_amount, short_money, short_totals};
 use crate::problem::Problem;
 use crate::ui::{
-    Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input, Select,
+    Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input, Label, Select,
     Separator,
 };
 
@@ -49,6 +49,20 @@ impl Write {
             }
         }
         Ok(())
+    }
+
+    /// Whether this change makes no sense if an earlier one was refused.
+    fn builds_on(&self, earlier: &Write) -> bool {
+        match (earlier, self) {
+            (Write::Goal(old, _) | Write::Delete(old), Write::Goal(new, _) | Write::Delete(new))
+            | (Write::Weighting(old, _), Write::Weighting(new, _)) => old == new,
+            // Goals weigh against those of the same priority on the account.
+            (Write::Goal(id, change), Write::Weighting(_, weighting)) => {
+                (change.account_ids.is_some() || change.priority.is_some())
+                    && weighting.weights.iter().any(|w| w.goal_id == *id)
+            }
+            _ => false,
+        }
     }
 }
 
@@ -96,6 +110,32 @@ impl State {
     }
 }
 
+/// Reads until the goals are the same before and after the accounts, so that a
+/// change by someone else does not leave a link on one side only.
+async fn read_together<A, G: PartialEq, E>(
+    accounts: impl AsyncFn() -> Result<A, E>,
+    goals: impl AsyncFn() -> Result<G, E>,
+) -> Result<(A, G), E> {
+    let mut before = goals().await?;
+    loop {
+        let accounts = accounts().await?;
+        let after = goals().await?;
+        if before == after {
+            return Ok((accounts, after));
+        }
+        before = after;
+    }
+}
+
+pub async fn load_savings(pid: Uuid) -> Result<(Vec<Account>, Vec<SavingsGoal>), api::Error> {
+    let base = format!("/api/v1/portfolios/{pid}");
+    read_together(
+        async || api::get(&format!("{base}/accounts")).await,
+        async || api::get(&format!("{base}/savings-goals")).await,
+    )
+    .await
+}
+
 /// What the server has, and the changes it does not have yet, oldest first.
 #[derive(Default)]
 struct Sync {
@@ -131,11 +171,20 @@ impl Sync {
 
     /// Takes in the answer to the oldest change.
     fn settle(&mut self, accepted: bool) {
-        if !accepted {
-            // Later changes build on this one, so they go too.
-            self.waiting.clear();
-        } else if let Some(write) = self.waiting.pop_front() {
+        let Some(write) = self.waiting.pop_front() else {
+            return;
+        };
+        if accepted {
             self.stored.apply(&write);
+            return;
+        }
+        let mut dropped = vec![write];
+        for write in std::mem::take(&mut self.waiting) {
+            if dropped.iter().any(|d| write.builds_on(d)) {
+                dropped.push(write);
+            } else {
+                self.waiting.push_back(write);
+            }
         }
     }
 
@@ -204,11 +253,6 @@ impl Savings {
             answered: RwSignal::new(0),
             error,
         }
-    }
-
-    /// Reruns the caller once the server has answered a change.
-    pub fn track_answers(self) {
-        self.answered.track();
     }
 
     fn count_answer(self) {
@@ -284,13 +328,7 @@ impl Savings {
     /// A change may have been refused because someone else changed the same
     /// goal. Without a connection, what was stored last stays.
     async fn refresh(self) {
-        let base = format!("/api/v1/portfolios/{}", self.pid);
-        let load = async || {
-            let accounts = api::get(&format!("{base}/accounts")).await?;
-            let goals = api::get(&format!("{base}/savings-goals")).await?;
-            Ok::<_, api::Error>((accounts, goals))
-        };
-        if let Ok((accounts, goals)) = self.latest(load).await {
+        if let Ok((accounts, goals)) = self.latest(async || load_savings(self.pid).await).await {
             self.replace(accounts, goals);
         }
     }
@@ -337,6 +375,29 @@ impl Savings {
         if self.weighting(account_id).is_some_and(|w| w != weighting) {
             self.save(Write::Weighting(account_id, weighting));
         }
+    }
+
+    /// Whether any goal has money.
+    pub fn is_planned(&self) -> bool {
+        self.progress
+            .with(|l| l.iter().any(|s| !s.saved.amount.is_zero()))
+    }
+
+    /// Cash that no goal uses, per currency.
+    pub fn free_cash(&self) -> Vec<Money> {
+        let mut totals: Vec<Money> = Vec::new();
+        self.progress.with(|goals| {
+            self.accounts.with(|accounts| {
+                for a in accounts.iter().filter(|a| !a.archived && a.kind.is_cash()) {
+                    let amount = free(a, goals);
+                    match totals.iter_mut().find(|t| t.currency == a.currency) {
+                        Some(total) => total.amount += amount,
+                        None => totals.push(Money::new(amount, a.currency)),
+                    }
+                }
+            });
+        });
+        totals
     }
 
     /// Goals that draw on an account, by priority.
@@ -579,21 +640,6 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
             (at == 0 || l[at - 1].0 != priority).then_some(priority)
         })
     };
-    let free_cash = move || {
-        savings.progress.with(|goals| {
-            savings.accounts.with(|accounts| {
-                let mut totals: Vec<Money> = Vec::new();
-                for a in accounts.iter().filter(|a| !a.archived && a.kind.is_cash()) {
-                    let amount = free(a, goals);
-                    match totals.iter_mut().find(|t| t.currency == a.currency) {
-                        Some(total) => total.amount += amount,
-                        None => totals.push(Money::new(amount, a.currency)),
-                    }
-                }
-                short_totals(&totals)
-            })
-        })
-    };
     let close = Callback::new(move |()| {
         if adding.try_set(false).is_none() {
             refocus([ADD_BUTTON.to_owned()]);
@@ -665,7 +711,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                     </Show>
                     <span class="ml-auto whitespace-nowrap tabular-nums">
                         <span class="text-muted-foreground">"Frei "</span>
-                        <span class="text-lg font-semibold">{free_cash}</span>
+                        <span class="text-lg font-semibold">{move || short_totals(&savings.free_cash())}</span>
                     </span>
                 </div>
             </CardContent>
@@ -785,12 +831,25 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
     }
 }
 
+/// The currencies a goal can be in: its own first, then those of the accounts
+/// it could use.
+fn goal_currencies(accounts: &[Account], own: Currency) -> Vec<Currency> {
+    let mut list = vec![own];
+    for a in accounts.iter().filter(|a| !a.archived && a.kind.can_save()) {
+        if !list.contains(&a.currency) {
+            list.push(a.currency);
+        }
+    }
+    list
+}
+
 /// The text fields of a goal's editor, next to the goal they belong to.
 #[derive(Clone, Copy)]
 struct GoalForm {
     goal: Signal<SavingsGoal>,
     name: RwSignal<String>,
     target: RwSignal<String>,
+    currency: RwSignal<String>,
     priority: RwSignal<String>,
     error: RwSignal<Option<Problem>>,
 }
@@ -801,6 +860,7 @@ impl GoalForm {
             goal,
             name: RwSignal::new(String::new()),
             target: RwSignal::new(String::new()),
+            currency: RwSignal::new(String::new()),
             priority: RwSignal::new(String::new()),
             error: RwSignal::new(None),
         };
@@ -818,6 +878,7 @@ impl GoalForm {
                 } else {
                     short_amount(amount)
                 });
+                form.currency.set(goal.target.currency.to_string());
             }
             if last.is_none_or(|l| l.priority != goal.priority) {
                 form.priority.set(goal.priority.to_string());
@@ -842,6 +903,12 @@ impl GoalForm {
                 .map(|v| v.round_dp(2).normalize())
                 .filter(|v| *v > Decimal::ZERO)
                 .ok_or(TARGET_HINT)?;
+        }
+        if let Ok(currency) = self.currency.get_untracked().parse()
+            && currency != goal.target.currency
+        {
+            goal.target.currency = currency;
+            goal.account_ids.clear();
         }
         if let Ok(priority) = self.priority.get_untracked().parse() {
             goal.priority = priority;
@@ -880,13 +947,33 @@ fn GoalEditor(
     let priorities: Vec<(String, String)> = (1..=LOWEST_PRIORITY)
         .map(|p| (p.to_string(), p.to_string()))
         .collect();
-    let currency = form.goal.with_untracked(|g| g.target.currency);
-    let symbol = short_money(&Money::zero(currency))
-        .trim_start_matches("0 ")
-        .to_owned();
+    // A saved goal keeps its currency while it has accounts, so that a slip
+    // does not take them away.
+    let own_currency = form.goal.with_untracked(|g| g.target.currency);
+    let currencies = Memo::new(move |_| {
+        let fixed = form.goal.with(|g| !g.id.is_nil() && !g.account_ids.is_empty());
+        let all = savings.accounts.with(|l| goal_currencies(l, own_currency));
+        if fixed || all.len() == 1 { Vec::new() } else { all }
+    });
+    let choice = move || currencies.with(|l| !l.is_empty());
+    let target_label = move || {
+        if choice() {
+            return "Zielbetrag".to_owned();
+        }
+        let zero = short_money(&Money::zero(form.goal.with(|g| g.target.currency)));
+        format!("Zielbetrag in {}", zero.trim_start_matches("0 "))
+    };
+    let class = move || {
+        let columns = if choice() {
+            "sm:grid-cols-[2fr_1.2fr_1fr_1fr]"
+        } else {
+            "sm:grid-cols-[2fr_1.2fr_1fr]"
+        };
+        format!("grid gap-5 rounded-lg border p-4 {columns}")
+    };
     view! {
         <form
-            class="grid gap-5 rounded-lg border p-4 sm:grid-cols-[2fr_1.2fr_1fr]"
+            class=class
             on:change=move |_| {
                 // Leaving the page with text in a field fires this as well,
                 // when the form is already gone.
@@ -905,19 +992,29 @@ fn GoalEditor(
                 <Field label="Name" r#for=field_id("name", id)>
                     <Input id=field_id("name", id) value=form.name placeholder="z. B. Urlaub" />
                 </Field>
-                <Field label=format!("Zielbetrag in {symbol}") r#for=field_id("target", id)>
+                <div class="grid gap-2">
+                    <Label r#for=field_id("target", id)>{target_label}</Label>
                     <Input id=field_id("target", id) value=form.target placeholder="1.000" />
-                </Field>
+                </div>
+                {move || choice().then(|| {
+                    let options: Vec<(String, String)> =
+                        currencies.get().iter().map(|c| (c.to_string(), c.to_string())).collect();
+                    view! {
+                        <Field label="Währung" r#for=field_id("currency", id)>
+                            <Select id=field_id("currency", id) value=form.currency options />
+                        </Field>
+                    }
+                })}
                 <Field label="Priorität" r#for=field_id("priority", id)>
                     <Select id=field_id("priority", id) value=form.priority options=priorities />
                 </Field>
-                <div class="sm:col-span-3">
+                <div class="sm:col-span-full">
                     <GoalAccounts savings goal=form.goal summary change />
                 </div>
                 <Show when=move || form.error.with(Option::is_some)>
-                    <div class="sm:col-span-3"><ErrorAlert message=form.error.into() /></div>
+                    <div class="sm:col-span-full"><ErrorAlert message=form.error.into() /></div>
                 </Show>
-                <div class="flex gap-2 sm:col-span-3">{children()}</div>
+                <div class="flex gap-2 sm:col-span-full">{children()}</div>
             </fieldset>
         </form>
     }
@@ -1449,22 +1546,30 @@ fn AccountLevel(
 
 /// The goals on the start page, one bar each.
 #[component]
-pub fn GoalsGlance(goals: Vec<SavingsGoalSummary>, accounts: Vec<Account>) -> impl IntoView {
-    goals
-        .into_iter()
-        .map(move |s| {
-            view! {
-                <div class="grid gap-1.5 text-sm">
-                    <div class="flex items-baseline justify-between gap-2">
-                        <span class="truncate">{s.goal.name.clone()}</span>
-                        <span class="font-medium whitespace-nowrap tabular-nums">{short_money(&s.saved)}</span>
+pub fn GoalsGlance(savings: Savings) -> impl IntoView {
+    move || {
+        let mut goals = savings.progress.get();
+        if goals.is_empty() {
+            return view! { <p class="text-muted-foreground text-sm">"Noch keine Sparziele."</p> }.into_any();
+        }
+        goals.sort_by_key(|s| s.goal.priority);
+        goals
+            .into_iter()
+            .map(|s| {
+                view! {
+                    <div class="grid gap-1.5 text-sm">
+                        <div class="flex items-baseline justify-between gap-2">
+                            <span class="truncate">{s.goal.name.clone()}</span>
+                            <span class="font-medium whitespace-nowrap tabular-nums">{short_money(&s.saved)}</span>
+                        </div>
+                        {savings.accounts.with(|accounts| goal_bar(&s, accounts))}
+                        <div class="text-muted-foreground text-xs tabular-nums">{goal_status(&s)}</div>
                     </div>
-                    {goal_bar(&s, &accounts)}
-                    <div class="text-muted-foreground text-xs tabular-nums">{goal_status(&s)}</div>
-                </div>
-            }
-        })
-        .collect_view()
+                }
+            })
+            .collect_view()
+            .into_any()
+    }
 }
 
 #[cfg(test)]
@@ -1472,6 +1577,8 @@ mod tests {
     use std::cell::Cell;
     use std::pin::pin;
     use std::task::{Context, Poll, Waker};
+
+    use ferrofolio_types::AccountKind;
 
     use super::*;
 
@@ -1542,6 +1649,52 @@ mod tests {
         open.settle(false);
         let shown = open.shown();
         assert_eq!((linked(&shown), weights(&shown)), (vec![1], [Some(60), None]));
+    }
+
+    #[test]
+    fn a_refused_change_keeps_those_that_do_not_build_on_it() {
+        let (goal, other) = (Uuid::from_u128(9), Uuid::from_u128(8));
+        let rename = |goal| {
+            let change = UpdateSavingsGoal {
+                name: Some("Auto".into()),
+                ..UpdateSavingsGoal::default()
+            };
+            Write::Goal(goal, change)
+        };
+        let weigh = |account, goal_id| {
+            let weights = vec![GoalWeight { goal_id, weight: 5 }];
+            let weighting = GoalWeighting {
+                mode: WeightingMode::Custom,
+                weights,
+            };
+            Write::Weighting(Uuid::from_u128(account), weighting)
+        };
+        let left = |refused: Write, later: Vec<Write>| -> Vec<String> {
+            let mut open = sync(&[1, 2], &[60]);
+            open.waiting.push_back(refused);
+            open.waiting.extend(later);
+            open.settle(false);
+            let name = |w: &Write| match w {
+                Write::Goal(id, _) => format!("goal {}", id.as_u128()),
+                Write::Delete(id) => format!("delete {}", id.as_u128()),
+                Write::Weighting(id, _) => format!("weighting {}", id.as_u128()),
+            };
+            open.waiting.iter().map(name).collect()
+        };
+        let later = || vec![rename(other), rename(goal), weigh(1, goal), weigh(2, other)];
+        // A weight needs the link to the account, but not the goal's name.
+        assert_eq!(left(link(&[1]), later()), ["goal 8", "weighting 2"]);
+        assert_eq!(
+            left(rename(goal), later()),
+            ["goal 8", "weighting 1", "weighting 2"]
+        );
+        assert_eq!(
+            left(weigh(1, other), later()),
+            ["goal 8", "goal 9", "weighting 2"]
+        );
+        // What goes takes along what builds on it in turn.
+        let chain = vec![link(&[2]), weigh(2, goal), Write::Delete(other)];
+        assert_eq!(left(rename(goal), chain), ["delete 8"]);
     }
 
     #[test]
@@ -1617,6 +1770,60 @@ mod tests {
         let mut load = pin!(savings.latest(load));
         let result = load.as_mut().poll(&mut Context::from_waker(Waker::noop()));
         assert_eq!(result, Poll::Ready(2));
+    }
+
+    #[test]
+    fn accounts_are_read_again_when_the_goals_changed_meanwhile() {
+        let versions = Cell::new([1, 2, 2].into_iter());
+        let goals = async || {
+            let mut left = versions.take();
+            let goals = left.next();
+            versions.set(left);
+            goals.ok_or(())
+        };
+        let reads = Cell::new(0);
+        let accounts = async || {
+            reads.set(reads.get() + 1);
+            Ok(reads.get())
+        };
+        let mut read = pin!(read_together(accounts, goals));
+        let result = read.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+        assert_eq!(result, Poll::Ready(Ok((2, 2))));
+    }
+
+    #[test]
+    fn a_goal_can_be_in_the_currency_of_any_account_it_can_use() {
+        let usd: Currency = "USD".parse().unwrap();
+        let chf: Currency = "CHF".parse().unwrap();
+        let mut accounts = sync(&[], &[]).stored.accounts;
+        assert_eq!(goal_currencies(&accounts, Currency::EUR), [Currency::EUR]);
+        accounts[1].currency = usd;
+        assert_eq!(goal_currencies(&accounts, Currency::EUR), [Currency::EUR, usd]);
+        assert_eq!(goal_currencies(&accounts, chf), [chf, Currency::EUR, usd]);
+        accounts[1].archived = true;
+        assert_eq!(goal_currencies(&accounts, Currency::EUR), [Currency::EUR]);
+        accounts[0].kind = AccountKind::CreditCard;
+        assert_eq!(goal_currencies(&accounts, chf), [chf]);
+    }
+
+    #[test]
+    fn another_currency_takes_the_accounts_off_a_goal() {
+        let owner = Owner::new();
+        owner.set();
+        let goal = sync(&[1, 2], &[]).stored.goals.remove(0);
+        let form = GoalForm {
+            goal: Signal::stored(goal.clone()),
+            name: RwSignal::new(goal.name.clone()),
+            target: RwSignal::new("100".into()),
+            currency: RwSignal::new("EUR".into()),
+            priority: RwSignal::new("2".into()),
+            error: RwSignal::new(None),
+        };
+        assert_eq!(form.read(), Ok(goal));
+        form.currency.set("USD".into());
+        let changed = form.read().unwrap();
+        assert_eq!(changed.target.to_string(), "100 USD");
+        assert!(changed.account_ids.is_empty());
     }
 
     #[test]

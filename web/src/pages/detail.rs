@@ -19,7 +19,7 @@ use super::import::{ImportCard, ImportState};
 use super::interest::{AccountForms, Bookings, InterestCard, badge_text};
 use super::investments::{asset_class_label, interval_label, local_time, percent, signed, source_label};
 use super::performance::EntityPerformance;
-use super::savings_goals::{AccountGoals, Savings};
+use super::savings_goals::{AccountGoals, Savings, load_savings};
 use super::shell::{Nav, Page};
 use crate::api;
 use crate::format::{amount, money, parse_amount};
@@ -924,7 +924,7 @@ struct AccountData {
 
 async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::Error> {
     let base = format!("/api/v1/portfolios/{pid}");
-    let accounts: Vec<Account> = api::get(&format!("{base}/accounts")).await?;
+    let (accounts, goals) = load_savings(pid).await?;
     let Some(account) = accounts.iter().find(|a| a.id == id).cloned() else {
         return Ok(None);
     };
@@ -935,7 +935,7 @@ async fn load_account(pid: Uuid, id: Uuid) -> Result<Option<AccountData>, api::E
         balances: api::get(&format!("{base}/accounts/{id}/balances")).await?,
         holdings: holdings.into_iter().filter(|h| h.account_id == id).collect(),
         plans: plans.into_iter().filter(|p| p.account_id == id).collect(),
-        goals: api::get(&format!("{base}/savings-goals")).await?,
+        goals,
         bookings: api::get(&format!("{base}/accounts/{id}/bookings")).await?,
         interest: api::get(&format!("{base}/accounts/{id}/interest")).await.ok(),
         account,
