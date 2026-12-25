@@ -32,7 +32,7 @@ use crate::ui::{
 const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
 const GOALS_CHANGED: &str = "Die Sparziele haben sich inzwischen geändert. Bitte versuche es noch einmal.";
 
-/// Between two tries to read the goals after a change failed.
+/// Between two tries to reach the server.
 const RETRY_MS: i32 = 5000;
 
 /// The goals on an account, with all that their shares depend on.
@@ -46,6 +46,15 @@ enum Write {
     Delete(Uuid),
     /// Of an account, with the goals it was made for.
     Weighting(Uuid, GoalWeighting, Sharing),
+}
+
+/// What to do with the oldest change.
+enum Next {
+    Send(Write),
+    /// The server has it already.
+    Saved,
+    /// Someone else has changed the same.
+    Dropped,
 }
 
 /// What the server has after a write.
@@ -100,6 +109,13 @@ struct State {
     goals: Vec<SavingsGoal>,
 }
 
+/// The order of an account's weights means nothing, so they are kept in one
+/// that can be compared.
+fn sorted(mut account: Account) -> Account {
+    account.goal_weighting.weights.sort_by_key(|w| w.goal_id);
+    account
+}
+
 impl State {
     fn sharing(&self, account_id: Uuid) -> Sharing {
         self.goals
@@ -135,7 +151,7 @@ impl State {
     fn agrees(&self, saved: &Saved) -> bool {
         match saved {
             Saved::Goal(goal) => self.goals.contains(goal),
-            Saved::Account(account) => self.accounts.contains(account),
+            Saved::Account(account) => self.accounts.contains(&sorted(account.clone())),
             Saved::Nothing => true,
         }
     }
@@ -208,6 +224,7 @@ impl State {
     fn set_weighting(&mut self, account_id: Uuid, weighting: &GoalWeighting) {
         if let Some(account) = self.accounts.iter_mut().find(|a| a.id == account_id) {
             account.goal_weighting = weighting.clone();
+            *account = sorted(account.clone());
         }
     }
 
@@ -225,11 +242,14 @@ struct Sync {
     stored: State,
     /// `stored` is not what the server has, and was not read again yet.
     stale: bool,
-    waiting: VecDeque<Write>,
+    /// Each with what the server had when the user made it.
+    waiting: VecDeque<(Write, State)>,
     /// The first waiting change may be on its way.
     sending: bool,
     /// The change that failed last and why, until the goals are read again.
     failed: Option<(Write, Problem)>,
+    /// What the user was told about why changes wait.
+    told: Option<(Uuid, Problem)>,
     /// A weighting still being dragged.
     preview: Option<(Uuid, GoalWeighting)>,
 }
@@ -237,7 +257,7 @@ struct Sync {
 impl Sync {
     fn shown(&self) -> State {
         let mut state = self.stored.clone();
-        self.waiting.iter().for_each(|w| state.apply(w));
+        self.waiting.iter().for_each(|(w, _)| state.apply(w));
         if let Some((account_id, weighting)) = &self.preview {
             state.set_weighting(*account_id, weighting);
         }
@@ -247,13 +267,30 @@ impl Sync {
     fn push(&mut self, write: Write) {
         // A key held on a slider makes many weightings; only the last matters.
         let unsent = self.waiting.len() > usize::from(self.sending);
-        if let (Write::Weighting(new, ..), Some(Write::Weighting(last, ..))) = (&write, self.waiting.back())
+        let mut before = None;
+        if let (Write::Weighting(new, ..), Some((Write::Weighting(last, ..), _))) =
+            (&write, self.waiting.back())
             && unsent
             && new == last
         {
-            self.waiting.pop_back();
+            before = self.waiting.pop_back().map(|(_, before)| before);
         }
-        self.waiting.push_back(write);
+        let before = before.unwrap_or_else(|| self.stored.clone());
+        self.waiting.push_back((write, before));
+    }
+
+    /// Decides about the oldest change, now that `stored` is up to date.
+    fn next(&mut self) -> Option<Next> {
+        let (write, before) = self.waiting.front()?;
+        if self.stored.has(write) {
+            self.settle(true);
+            return Some(Next::Saved);
+        }
+        if self.stored.differs(before, write) || !self.stored.fits(write) {
+            self.settle(false);
+            return Some(Next::Dropped);
+        }
+        Some(Next::Send(write.clone()))
     }
 
     /// Takes over what the server has. If that drops changes because an earlier
@@ -272,7 +309,7 @@ impl Sync {
         let mut without = self.stored.clone();
         let mut with = self.stored.clone();
         with.apply(failed);
-        self.waiting.retain(|write| {
+        self.waiting.retain(|(write, _)| {
             let keep = without.fits(write) || !with.fits(write);
             if keep {
                 without.apply(write);
@@ -284,11 +321,32 @@ impl Sync {
 
     /// Takes in the answer to the oldest change.
     fn settle(&mut self, accepted: bool) {
-        if let Some(write) = self.waiting.pop_front()
+        if let Some((write, _)) = self.waiting.pop_front()
             && accepted
         {
             self.stored.apply(&write);
+            self.waiting
+                .iter_mut()
+                .for_each(|(_, before)| before.apply(&write));
         }
+    }
+
+    /// Undoes the oldest change. If that was a new goal, the answer is the goal
+    /// with all the user has changed since.
+    fn refuse(&mut self, reason: Problem) -> Option<SavingsGoal> {
+        let shown = self.shown();
+        let (write, _) = self.waiting.pop_front()?;
+        let mut goal = None;
+        if let Write::Create(new) = &write {
+            goal = shown.goals.into_iter().find(|g| g.id == new.id);
+            self.waiting.retain(|(write, _)| match write {
+                Write::Goal(id, ..) | Write::Delete(id) => *id != new.id,
+                _ => true,
+            });
+        }
+        self.failed = Some((write, reason));
+        self.stale = true;
+        goal
     }
 }
 
@@ -329,10 +387,10 @@ pub struct Savings {
     goals: RwSignal<Vec<SavingsGoal>>,
     progress: Memo<Vec<SavingsGoalSummary>>,
     sync: StoredValue<Rc<RefCell<Sync>>, LocalStorage>,
-    /// How many changes the server has answered.
+    /// Goes up whenever what a page is still loading may be out of date.
     answered: RwSignal<u32>,
-    /// A new goal the server refused, to be corrected.
-    refused: RwSignal<Option<SavingsGoal>>,
+    /// New goals the server refused and why, to be corrected.
+    refused: RwSignal<Vec<(SavingsGoal, Problem)>>,
     error: RwSignal<Option<(Uuid, Problem)>>,
 }
 
@@ -359,7 +417,7 @@ impl Savings {
             progress: Memo::new(move |_| accounts.with(|a| goals.with(|g| progress(a, g)))),
             sync: StoredValue::new_local(Rc::default()),
             answered: RwSignal::new(0),
-            refused: RwSignal::new(None),
+            refused: RwSignal::new(Vec::new()),
             error,
         }
     }
@@ -385,7 +443,7 @@ impl Savings {
     pub fn replace(self, summary: Summary) {
         if let Some(sync) = self.sync.try_get_value() {
             let stored = State {
-                accounts: summary.accounts,
+                accounts: summary.accounts.into_iter().map(sorted).collect(),
                 goals: summary.savings_goals.into_iter().map(|s| s.goal).collect(),
             };
             let dropped = sync.borrow_mut().store(stored);
@@ -440,39 +498,32 @@ impl Savings {
             return;
         }
         spawn_local(async move {
-            // What the server had before the oldest change was first sent.
-            let mut before: Option<State> = None;
-            let mut told = None;
-            while self.recover(&sync, &mut told).await {
-                let next = sync.borrow().waiting.front().cloned();
-                let Some(write) = next else { break };
-                if sync.borrow().stored.has(&write) {
-                    sync.borrow_mut().settle(true);
-                    self.count_answer();
-                    before = None;
-                    continue;
-                }
-                let again = before.is_some();
-                let old = before.get_or_insert_with(|| sync.borrow().stored.clone());
-                let changed = sync.borrow().stored.differs(old, &write);
-                if changed || !sync.borrow().stored.fits(&write) {
-                    sync.borrow_mut().settle(false);
-                    self.count_answer();
-                    self.show(&sync.borrow());
-                    let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
-                    before = None;
-                    continue;
-                }
-                let result = write.clone().send(self.pid).await;
+            let mut again = false;
+            while self.recover(&sync).await {
+                let next = sync.borrow_mut().next();
+                let write = match next {
+                    None => break,
+                    Some(Next::Send(write)) => write,
+                    Some(done) => {
+                        self.count_answer();
+                        self.show(&sync.borrow());
+                        if matches!(done, Next::Dropped) {
+                            let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
+                        }
+                        again = false;
+                        continue;
+                    }
+                };
+                let result = write.send(self.pid).await;
                 self.count_answer();
                 match result {
-                    // Stays the first one until the goals could be read.
+                    // Stays the first one, and may have been saved all the same.
                     Err(e) if e.is_unanswered() => {
                         sync.borrow_mut().stale = true;
                         if again {
-                            self.tell(&sync, &mut told, e);
-                            sleep(RETRY_MS).await;
+                            self.pause(&sync, e).await;
                         }
+                        again = true;
                         continue;
                     }
                     Ok(saved) => {
@@ -482,18 +533,17 @@ impl Savings {
                     }
                     Err(e) => {
                         let reason = Problem::from(e);
-                        if let Write::Create(goal) = &write {
-                            let _ = self.refused.try_set(Some(goal.clone()));
-                        }
-                        sync.borrow_mut().settle(false);
-                        sync.borrow_mut().failed = Some((write, reason.clone()));
-                        sync.borrow_mut().stale = true;
+                        let to_correct = sync.borrow_mut().refuse(reason.clone());
                         self.show(&sync.borrow());
-                        let _ = self.error.try_set(Some((self.pid, reason)));
+                        let _ = self.error.try_set(Some((self.pid, reason.clone())));
+                        if let Some(goal) = to_correct {
+                            let _ = self.refused.try_update(|l| l.push((goal, reason)));
+                        }
                     }
                 }
-                before = None;
+                again = false;
             }
+            let told = sync.borrow_mut().told.take();
             if told.is_some() && self.error.try_get_untracked() == Some(told) {
                 let _ = self.error.try_set(None);
             }
@@ -503,7 +553,7 @@ impl Savings {
 
     /// After a change failed, or someone else changed the same, waits until the
     /// goals could be read again. False if nothing can be saved any more.
-    async fn recover(self, sync: &RefCell<Sync>, told: &mut Option<(Uuid, Problem)>) -> bool {
+    async fn recover(self, sync: &RefCell<Sync>) -> bool {
         loop {
             // The next login must not send what is left.
             if self.signed_out() {
@@ -520,18 +570,19 @@ impl Savings {
                 let _ = self.error.try_set(Some((self.pid, e.into())));
                 return false;
             }
-            self.tell(sync, told, e);
-            sleep(RETRY_MS).await;
+            self.pause(sync, e).await;
         }
     }
 
-    /// Says why changes wait, unless something else is shown already.
-    fn tell(self, sync: &RefCell<Sync>, told: &mut Option<(Uuid, Problem)>, e: api::Error) {
+    /// Waits before the next try. Says why, unless something else is shown.
+    async fn pause(self, sync: &RefCell<Sync>, e: api::Error) {
         let waiting = !sync.borrow().waiting.is_empty();
         if waiting && self.error.try_get_untracked().flatten().is_none() {
-            *told = Some((self.pid, Problem::from(e)));
-            let _ = self.error.try_set(told.clone());
+            let told = Some((self.pid, Problem::from(e)));
+            sync.borrow_mut().told = told.clone();
+            let _ = self.error.try_set(told);
         }
+        sleep(RETRY_MS).await;
     }
 
     fn signed_out(self) -> bool {
@@ -825,7 +876,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
     let editing = RwSignal::new(None::<Uuid>);
     let adding = RwSignal::new(false);
     Effect::new(move |_| {
-        if can_edit && savings.refused.with(Option::is_some) && !adding.get_untracked() {
+        if can_edit && !adding.get() && savings.refused.with(|l| !l.is_empty()) {
             adding.set(true);
             refocus([field_id("name", Uuid::nil())]);
         }
@@ -974,9 +1025,18 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
         target: Money::zero(currency),
         account_ids: Vec::new(),
     };
-    let refused = savings.refused.try_update(Option::take).flatten();
-    let draft = RwSignal::new(refused.map_or(empty, |g| SavingsGoal { id: Uuid::nil(), ..g }));
+    let refused = savings
+        .refused
+        .try_update(|l| (!l.is_empty()).then(|| l.remove(0)))
+        .flatten();
+    let (goal, reason) = refused.unzip();
+    let draft = RwSignal::new(goal.map_or(empty, |g| SavingsGoal { id: Uuid::nil(), ..g }));
     let form = GoalForm::new(draft.into());
+    form.error.set(reason.clone());
+    // The form says it now.
+    if reason.is_some() && savings.error.get_untracked() == reason.map(|r| (savings.pid, r)) {
+        savings.error.set(None);
+    }
     let summary = Signal::derive(move || {
         let mut goals = savings.goals.get();
         goals.push(draft.get());
@@ -1037,33 +1097,37 @@ struct GoalForm {
 
 impl GoalForm {
     fn new(goal: Signal<SavingsGoal>) -> Self {
+        let amount_text = |goal: &SavingsGoal| {
+            let amount = goal.target.amount;
+            if amount.is_zero() {
+                String::new()
+            } else {
+                short_amount(amount)
+            }
+        };
+        let start = goal.get_untracked();
         let form = Self {
             goal,
-            name: RwSignal::new(String::new()),
-            target: RwSignal::new(String::new()),
-            currency: RwSignal::new(String::new()),
-            priority: RwSignal::new(String::new()),
+            name: RwSignal::new(start.name.clone()),
+            target: RwSignal::new(amount_text(&start)),
+            currency: RwSignal::new(start.target.currency.to_string()),
+            priority: RwSignal::new(start.priority.to_string()),
             error: RwSignal::new(None),
         };
         // Only what has changed, so text being typed elsewhere stays.
         Effect::new(move |last: Option<SavingsGoal>| {
             let goal = goal.get();
-            let last = last.as_ref();
-            if last.is_none_or(|l| l.name != goal.name) {
+            let last = last.as_ref().unwrap_or(&start);
+            if last.name != goal.name {
                 form.name.set(goal.name.clone());
             }
-            if last.is_none_or(|l| l.target.amount != goal.target.amount) {
-                let amount = goal.target.amount;
-                form.target.set(if amount.is_zero() {
-                    String::new()
-                } else {
-                    short_amount(amount)
-                });
+            if last.target.amount != goal.target.amount {
+                form.target.set(amount_text(&goal));
             }
-            if last.is_none_or(|l| l.target.currency != goal.target.currency) {
+            if last.target.currency != goal.target.currency {
                 form.currency.set(goal.target.currency.to_string());
             }
-            if last.is_none_or(|l| l.priority != goal.priority) {
+            if last.priority != goal.priority {
                 form.priority.set(goal.priority.to_string());
             }
             goal
@@ -1834,7 +1898,7 @@ mod tests {
     #[test]
     fn a_reload_keeps_changes_that_are_on_their_way() {
         let mut open = sync(&[1], &[]);
-        open.waiting.push_back(link(&[1, 2]));
+        open.push(link(&[1, 2]));
         open.stored = sync(&[1], &[]).stored;
         assert_eq!(linked(&open.shown()), [1, 2]);
         open.settle(true);
@@ -1851,11 +1915,9 @@ mod tests {
             name: Some("Reise".into()),
             ..UpdateSavingsGoal::default()
         };
-        open.waiting.extend([
-            link(&[1]),
-            link(&[2]),
-            Write::Goal(Uuid::from_u128(9), rename, ids(&[1])),
-        ]);
+        open.push(link(&[1]));
+        open.push(link(&[2]));
+        open.push(Write::Goal(Uuid::from_u128(9), rename, ids(&[1])));
         open.settle(true);
         assert_eq!(linked(&open.shown()), [2]);
         open.settle(false);
@@ -1879,7 +1941,7 @@ mod tests {
             open.push(refused);
             open.push(weigh(&open, account));
             open.settle(false);
-            open.stored.fits(&open.waiting[0])
+            open.stored.fits(&open.waiting[0].0)
         };
         let priority = UpdateSavingsGoal {
             priority: Some(1),
@@ -1934,7 +1996,7 @@ mod tests {
         };
         let left = |failed: Write, waiting: Vec<Write>, stored: &[u128]| {
             let mut open = sync(&[1], &[]);
-            open.waiting = waiting.into();
+            waiting.into_iter().for_each(|write| open.push(write));
             open.failed = Some((failed, "Warum".into()));
             let reason = open.store(sync(stored, &[]).stored);
             assert_eq!(reason.is_some(), open.waiting.len() == 1);
@@ -2025,16 +2087,105 @@ mod tests {
 
     #[test]
     fn a_refused_goal_takes_its_changes_along() {
+        let refuse = |later: Write| {
+            let mut open = sync(&[1], &[]);
+            open.push(Write::Create(new_goal("Boot")));
+            open.push(later);
+            open.push(weigh(&open, 1));
+            open.push(Write::Delete(Uuid::from_u128(9)));
+            let to_correct = open.refuse("Warum".into());
+            assert!(open.stale);
+            open.store(sync(&[1], &[]).stored);
+            assert!(matches!(open.waiting.back(), Some((Write::Delete(_), _))));
+            (open.waiting.len(), to_correct)
+        };
+        let rename = Write::between(new_goal("Boot"), new_goal("Yacht")).unwrap();
+        assert_eq!(refuse(rename), (1, Some(new_goal("Yacht"))));
+        // The weighting was made without the goal the user had deleted again.
+        assert_eq!(refuse(Write::Delete(new_goal("").id)), (2, None));
+    }
+
+    fn rename(open: &Sync, name: &str) -> Write {
+        let old = open.shown().goals.remove(0);
+        let new = SavingsGoal {
+            name: name.into(),
+            ..old.clone()
+        };
+        Write::between(old, new).unwrap()
+    }
+
+    /// Whether the oldest change is sent, dropped or saved already.
+    fn next(open: &mut Sync) -> &'static str {
+        match open.next() {
+            Some(Next::Send(_)) => "send",
+            Some(Next::Dropped) => "dropped",
+            Some(Next::Saved) => "saved",
+            None => "nothing",
+        }
+    }
+
+    #[test]
+    fn a_change_does_not_undo_what_someone_else_did_while_it_waited() {
+        let named = |name: &str| {
+            let mut state = sync(&[1], &[]).stored;
+            state.goals[0].name = name.into();
+            state
+        };
         let mut open = sync(&[1], &[]);
         open.push(Write::Create(new_goal("Boot")));
-        open.push(Write::between(new_goal("Boot"), new_goal("Yacht")).unwrap());
-        open.push(weigh(&open, 1));
-        open.push(Write::Delete(Uuid::from_u128(9)));
-        let refused = open.waiting[0].clone();
-        open.settle(false);
-        open.failed = Some((refused, "Warum".into()));
-        assert_eq!(open.store(sync(&[1], &[]).stored), Some("Warum".into()));
-        assert!(matches!(open.waiting.make_contiguous(), [Write::Delete(_)]));
+        open.push(rename(&open, "Reise"));
+        open.push(rename(&open, "Weltreise"));
+        open.push(link(&[1, 2]));
+        assert_eq!(next(&mut open), "send");
+        open.store(named("Ferien"));
+        assert_eq!(next(&mut open), "send");
+        open.settle(true);
+        assert_eq!([next(&mut open), next(&mut open)], ["dropped", "dropped"]);
+        assert_eq!(open.shown().goals[0].name, "Ferien");
+        // They changed something else.
+        assert_eq!(next(&mut open), "send");
+        open.settle(true);
+        assert_eq!(next(&mut open), "nothing");
+    }
+
+    #[test]
+    fn a_change_builds_on_the_own_ones_before_it() {
+        let mut open = sync(&[1], &[]);
+        open.push(rename(&open, "Reise"));
+        open.push(rename(&open, "Weltreise"));
+        assert_eq!(next(&mut open), "send");
+        // Only the answer got lost.
+        let mut stored = sync(&[1], &[]).stored;
+        stored.goals[0].name = "Reise".into();
+        open.store(stored);
+        assert_eq!([next(&mut open), next(&mut open)], ["saved", "send"]);
+    }
+
+    #[test]
+    fn the_order_of_weights_does_not_matter() {
+        let weighting = |goals: [u128; 2]| GoalWeighting {
+            mode: WeightingMode::Custom,
+            weights: goals
+                .map(|goal| GoalWeight {
+                    goal_id: Uuid::from_u128(goal),
+                    weight: goal as u8,
+                })
+                .into(),
+        };
+        let mut open = sync(&[1], &[]);
+        let account = Uuid::from_u128(1);
+        open.push(Write::Weighting(
+            account,
+            weighting([9, 8]),
+            open.shown().sharing(account),
+        ));
+        let mut answer = open.stored.accounts[0].clone();
+        answer.goal_weighting = weighting([8, 9]);
+        let mut stored = open.stored.clone();
+        stored.accounts[0] = answer.clone();
+        open.store(stored);
+        assert_eq!(next(&mut open), "saved");
+        assert!(open.stored.agrees(&Saved::Account(answer)));
     }
 
     #[test]
@@ -2050,13 +2201,13 @@ mod tests {
         open.push(weigh(&open, 2));
         open.settle(false);
         open.settle(true);
-        assert!(open.stored.fits(&open.waiting[0]));
+        assert!(open.stored.fits(&open.waiting[0].0));
         // The server had saved the change, only its answer got lost.
         let mut open = refused();
         open.push(weigh(&open, 2));
         open.settle(false);
         open.stored = sync(&[1, 2], &[]).stored;
-        assert!(open.stored.fits(&open.waiting[0]));
+        assert!(open.stored.fits(&open.waiting[0].0));
     }
 
     #[test]
@@ -2064,13 +2215,14 @@ mod tests {
         let mut open = sync(&[1], &[60]);
         open.push(weigh(&open, 1));
         open.stored.apply(&Write::Create(new_goal("Boot")));
-        assert!(open.stored.fits(&open.waiting[0]));
+        assert!(open.stored.fits(&open.waiting[0].0));
     }
 
     #[test]
     fn a_goal_loses_its_weight_on_accounts_it_leaves() {
         let mut open = sync(&[1, 2], &[60]);
-        open.waiting.extend([link(&[2]), link(&[2, 1])]);
+        open.push(link(&[2]));
+        open.push(link(&[2, 1]));
         assert_eq!(weights(&open.shown()), [None, Some(60)]);
     }
 
