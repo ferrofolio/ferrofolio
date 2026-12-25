@@ -181,6 +181,10 @@ struct Sync {
     waiting: VecDeque<Write>,
     /// The first waiting change may be on its way.
     sending: bool,
+    /// The change that failed last, until the goals are read again.
+    failed: Option<Write>,
+    /// New goals on their way.
+    creating: usize,
     /// A weighting still being dragged.
     preview: Option<(Uuid, GoalWeighting)>,
 }
@@ -210,6 +214,24 @@ impl Sync {
     fn store(&mut self, stored: State) {
         self.stored = stored;
         self.stale = false;
+        if let Some(failed) = self.failed.take() {
+            self.drop_followers(&failed);
+        }
+    }
+
+    /// Drops the changes that only made sense after one that failed.
+    fn drop_followers(&mut self, failed: &Write) {
+        let mut without = self.stored.clone();
+        let mut with = self.stored.clone();
+        with.apply(failed);
+        self.waiting.retain(|write| {
+            let keep = without.fits(write) || !with.fits(write);
+            if keep {
+                without.apply(write);
+            }
+            with.apply(write);
+            keep
+        });
     }
 
     /// Takes in the answer to the oldest change.
@@ -219,25 +241,6 @@ impl Sync {
         {
             self.stored.apply(&write);
         }
-    }
-
-    /// Takes in that the server decided against the oldest change. Those that
-    /// build on it go as well.
-    fn refuse(&mut self) {
-        let Some(refused) = self.waiting.pop_front() else {
-            return;
-        };
-        let mut without = self.stored.clone();
-        let mut with = self.stored.clone();
-        with.apply(&refused);
-        self.waiting.retain(|write| {
-            let keep = without.fits(write) || !with.fits(write);
-            if keep {
-                without.apply(write);
-            }
-            with.apply(write);
-            keep
-        });
     }
 
     fn add(&mut self, goal: SavingsGoal) {
@@ -265,11 +268,12 @@ impl SavingsStores {
         }
     }
 
-    /// Whether the server does not have every change yet.
+    /// Whether the server may not have everything yet.
     pub fn unsaved(&self) -> bool {
+        let unsaved = |sync: &Sync| sync.creating > 0 || !sync.waiting.is_empty();
         self.open.with_value(|l| {
             l.values()
-                .any(|s| !s.sync.with_value(|sync| sync.borrow().waiting.is_empty()))
+                .any(|s| s.sync.with_value(|sync| unsaved(&sync.borrow())))
         })
     }
 }
@@ -401,7 +405,7 @@ impl Savings {
                     let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
                     continue;
                 }
-                let result = write.send(self.pid).await;
+                let result = write.clone().send(self.pid).await;
                 self.count_answer();
                 match result {
                     Ok(saved) => {
@@ -410,11 +414,8 @@ impl Savings {
                         sync.borrow_mut().stale |= !agrees;
                     }
                     Err(e) => {
-                        if e.is_refusal() {
-                            sync.borrow_mut().refuse();
-                        } else {
-                            sync.borrow_mut().settle(false);
-                        }
+                        sync.borrow_mut().settle(false);
+                        sync.borrow_mut().failed = Some(write);
                         sync.borrow_mut().stale = true;
                         self.show(&sync.borrow());
                         let _ = self.error.try_set(Some((self.pid, e.into())));
@@ -438,6 +439,7 @@ impl Savings {
             let Err(e) = read else { break };
             if e.is_out_of_reach() {
                 sync.borrow_mut().waiting.clear();
+                sync.borrow_mut().failed = None;
                 self.show(&sync.borrow());
                 let _ = self.error.try_set(Some((self.pid, e.into())));
                 return false;
@@ -466,6 +468,13 @@ impl Savings {
     /// saved. Trying again does not create a second one.
     async fn create(self, goal: SavingsGoal) -> Result<(), api::Error> {
         let sync = self.sync.get_value();
+        sync.borrow_mut().creating += 1;
+        let result = self.send_new(goal, &sync).await;
+        sync.borrow_mut().creating -= 1;
+        result
+    }
+
+    async fn send_new(self, goal: SavingsGoal, sync: &RefCell<Sync>) -> Result<(), api::Error> {
         let uri = format!("/api/v1/portfolios/{}/savings-goals", self.pid);
         let new = CreateSavingsGoal {
             id: Some(goal.id),
@@ -1916,36 +1925,29 @@ mod tests {
     }
 
     #[test]
-    fn what_builds_on_a_refused_change_goes_with_it() {
-        let goal = Uuid::from_u128(9);
+    fn what_builds_on_a_failed_change_goes_with_it() {
         let relink = |now: &[u128], had: &[u128]| match link(now) {
             Write::Goal(id, change, _) => Write::Goal(id, change, ids(had)),
             other => other,
         };
-        let refuse = |open: Sync| {
-            let mut open = open;
-            open.refuse();
-            open.waiting
-                .iter()
-                .map(|w| matches!(w, Write::Delete(_)))
-                .collect::<Vec<_>>()
+        let left = |failed: Write, waiting: Vec<Write>, stored: &[u128]| {
+            let mut open = sync(&[1], &[]);
+            open.waiting = waiting.into();
+            open.failed = Some(failed);
+            open.store(sync(stored, &[]).stored);
+            open.waiting.len()
         };
-        let mut open = sync(&[1], &[]);
-        open.waiting
-            .extend([relink(&[1, 2], &[1]), relink(&[2], &[1, 2]), Write::Delete(goal)]);
-        assert_eq!(refuse(open), [true]);
-        // Someone else's change is not the refused one's fault.
-        let mut open = sync(&[1], &[]);
-        open.waiting
-            .extend([Write::Delete(Uuid::from_u128(8)), relink(&[2], &[1, 2])]);
-        assert_eq!(refuse(open), [false]);
-        let mut open = sync(&[1], &[]);
-        open.waiting.extend([
-            Write::Delete(Uuid::from_u128(8)),
-            relink(&[2], &[1]),
-            relink(&[1], &[2]),
-        ]);
-        assert_eq!(refuse(open), [false, false]);
+        let other = || Write::Delete(Uuid::from_u128(8));
+        let follower = || vec![relink(&[2], &[1, 2]), other()];
+        assert_eq!(left(relink(&[1, 2], &[1]), follower(), &[1]), 1);
+        // Only the answer got lost.
+        assert_eq!(left(relink(&[1, 2], &[1]), follower(), &[1, 2]), 2);
+        // Someone else's change is not the failed one's fault.
+        assert_eq!(left(other(), follower(), &[1]), 2);
+        assert_eq!(
+            left(other(), vec![relink(&[2], &[1]), relink(&[1], &[2])], &[1]),
+            2
+        );
     }
 
     #[test]

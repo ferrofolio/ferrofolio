@@ -237,9 +237,12 @@ pub fn Shell() -> impl IntoView {
     let savings = SavingsStores::new();
     let savings_error = savings.error;
     provide_context(savings.clone());
-    let unload_listener = window_event_listener(leptos::ev::beforeunload, move |ev| {
-        if savings.unsaved() {
-            ev.prevent_default();
+    let unload_listener = window_event_listener(leptos::ev::beforeunload, {
+        let savings = savings.clone();
+        move |ev| {
+            if savings.unsaved() {
+                ev.prevent_default();
+            }
         }
     });
     on_cleanup(move || unload_listener.remove());
@@ -295,6 +298,10 @@ pub fn Shell() -> impl IntoView {
 
     let logout_error = RwSignal::new(None::<Problem>);
     let logout = move |_| {
+        let ask = "Einige Änderungen sind noch nicht gespeichert. Trotzdem abmelden?";
+        if savings.unsaved() && !window().confirm_with_message(ask).unwrap_or(true) {
+            return;
+        }
         spawn_local(async move {
             // Only show the login page once the server has ended the session
             // (or it had already expired); otherwise the cookie still works.
