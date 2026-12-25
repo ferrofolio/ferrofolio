@@ -325,15 +325,18 @@ impl Savings {
 
     /// Whether a change can be sent.
     async fn check(self, sync: &RefCell<Sync>, write: &Write) -> Result<(), Problem> {
-        let stale = sync.borrow().stale;
-        if stale {
-            self.refresh().await?;
-        }
+        self.catch_up().await?;
         if sync.borrow().stored.fits(write) {
             Ok(())
         } else {
             Err(GOALS_CHANGED.into())
         }
+    }
+
+    /// Nothing is sent before the page knows again what the server has.
+    async fn catch_up(self) -> Result<(), api::Error> {
+        let stale = self.sync.try_get_value().is_some_and(|s| s.borrow().stale);
+        if stale { self.refresh().await } else { Ok(()) }
     }
 
     /// Reads again what the server has after a change failed: someone else may
@@ -815,7 +818,11 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                 target: goal.target,
                 account_ids: goal.account_ids,
             };
-            match api::post::<_, SavingsGoal>(&uri, &new).await {
+            let result = match savings.catch_up().await {
+                Ok(()) => api::post::<_, SavingsGoal>(&uri, &new).await,
+                Err(e) => Err(e),
+            };
+            match result {
                 Ok(created) => {
                     savings.add_goal(created);
                     let _ = close.try_run(());
@@ -824,11 +831,12 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                     // The form is gone if the user has left it.
                     if let Some(unseen) = form.error.try_set(Some(e.into())) {
                         let _ = savings.error.try_set(unseen.map(|e| (savings.pid, e)));
-                    } else {
-                        pending.set(false);
+                    }
+                    savings.count_answer();
+                    let _ = savings.refresh().await;
+                    if pending.try_set(false).is_none() {
                         refocus([CREATE_BUTTON.to_owned()]);
                     }
-                    let _ = savings.refresh().await;
                 }
             }
         });
