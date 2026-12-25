@@ -86,20 +86,20 @@ pub(crate) async fn load_accounts(
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
 ) -> ApiResult<Vec<Account>> {
-    let holdings = crate::investments::load_holdings(&mut *db.acquire().await?, portfolio_id, None).await?;
-    load_accounts_with(db, portfolio_id, account_id, &holdings).await
+    let mut tx = db.begin().await?;
+    let holdings = crate::investments::load_holdings(&mut tx, portfolio_id, None).await?;
+    load_accounts_with(&mut tx, portfolio_id, account_id, &holdings).await
 }
 
 /// Like [`load_accounts`], valuing accounts by the given holdings, so a
-/// caller that needs them too works from one consistent read.
+/// caller that needs them too works from one consistent read. That read has to
+/// be a transaction: an account's weights belong to its mode.
 async fn load_accounts_with(
-    db: &sqlx::SqlitePool,
+    db: &mut sqlx::SqliteConnection,
     portfolio_id: Uuid,
     account_id: Option<Uuid>,
     holdings: &[Holding],
 ) -> ApiResult<Vec<Account>> {
-    // One read, so an account's weights belong to its mode.
-    let mut tx = db.begin().await?;
     let rows: Vec<AccountRow> = match account_id {
         None => {
             sqlx::query_as(concat!(
@@ -107,7 +107,7 @@ async fn load_accounts_with(
                 " WHERE a.portfolio_id = ? ORDER BY a.archived, a.name, a.id"
             ))
             .bind(portfolio_id.to_string())
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *db)
             .await?
         }
         Some(aid) => {
@@ -117,12 +117,11 @@ async fn load_accounts_with(
             ))
             .bind(portfolio_id.to_string())
             .bind(aid.to_string())
-            .fetch_all(&mut *tx)
+            .fetch_all(&mut *db)
             .await?
         }
     };
-    let mut weights = load_weights(&mut tx, portfolio_id).await?;
-    tx.commit().await?;
+    let mut weights = load_weights(db, portfolio_id).await?;
     // Accounts with positions are worth what their positions are worth.
     let mut positions: HashMap<Uuid, Decimal> = HashMap::new();
     for h in holdings {
@@ -421,12 +420,6 @@ pub async fn update_account(
     .bind(account_id.to_string())
     .execute(&mut *tx)
     .await?;
-    if req.kind.is_some_and(|k| !k.can_save()) {
-        sqlx::query("DELETE FROM savings_goal_accounts WHERE account_id = ?")
-            .bind(account_id.to_string())
-            .execute(&mut *tx)
-            .await?;
-    }
     if let Some(interest) = interest {
         let (old_auto, old_until): (bool, Option<String>) =
             sqlx::query_as("SELECT interest_auto, interest_booked_until FROM accounts WHERE id = ?")
@@ -625,11 +618,12 @@ pub async fn summary(
     user: CurrentUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Summary>> {
-    authorize(&state.db, id, &user, Action::Read).await?;
-    let holdings = crate::investments::load_holdings(&mut *state.db.acquire().await?, id, None).await?;
-    let accounts = load_accounts_with(&state.db, id, None, &holdings).await?;
-    let goals = load_goals(&mut *state.db.begin().await?, id).await?;
-    let plans = crate::investments::load_plans(&state.db, id, None).await?;
+    let mut tx = state.db.begin().await?;
+    authorize(&mut *tx, id, &user, Action::Read).await?;
+    let holdings = crate::investments::load_holdings(&mut tx, id, None).await?;
+    let accounts = load_accounts_with(&mut tx, id, None, &holdings).await?;
+    let goals = load_goals(&mut tx, id).await?;
+    let plans = crate::investments::load_plans(&mut *tx, id, None).await?;
     Ok(Json(summarize(&accounts, &goals, &holdings, &plans)?))
 }
 

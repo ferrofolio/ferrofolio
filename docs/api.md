@@ -30,9 +30,11 @@ login for this request and it is an admin's. Everyone else, routes that never
 look at the login (such as `system`) and demo servers get the `error_id` alone.
 
 A savings goal has a `target`, a `priority` from 1 to 5 and the accounts it
-draws on (`account_ids`, in the target's currency, no credit cards). Nothing is
-booked: the `summary` works out from the current account values what each goal
-has (`saved`), what it lacks (`missing`) and which account holds it. Goals of
+draws on (`account_ids`, in the target's currency, no credit cards). An account
+whose kind is changed to credit card leaves its goals, and is back in its old
+place if that is undone. Nothing is booked: the `summary` works out from the
+current account values what each goal has (`saved`), what it lacks (`missing`)
+and which account holds it. Goals of
 priority 1 are filled up to their target first, across all accounts, then those
 of priority 2, and so on. A goal uses its first account first. When the money
 on an account is not enough for all goals of the same priority, they share it

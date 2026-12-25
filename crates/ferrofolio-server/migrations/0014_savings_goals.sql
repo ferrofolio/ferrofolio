@@ -66,8 +66,10 @@ WITH named AS (
 )
 SELECT id, portfolio_id, name,
        CASE WHEN fixed > 0 THEN 1 ELSE 2 END,
-       CASE WHEN CAST(target_amount AS REAL) > 0 THEN target_amount
-            -- The largest target the API takes: a longer sum could not be read.
+       -- Nothing above the largest target the API takes: it could not be saved
+       -- again, and a longer sum could not even be read.
+       CASE WHEN CAST(target_amount AS REAL) > 100000000000000 THEN '100000000000000'
+            WHEN CAST(target_amount AS REAL) > 0 THEN target_amount
             ELSE printf('%.2f', MIN(fixed, 100000000000000)) END,
        currency,
        created_at

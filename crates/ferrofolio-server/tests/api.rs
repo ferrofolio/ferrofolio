@@ -617,18 +617,39 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
         .await;
     assert_eq!(res.status, 201, "{}", res.body);
 
-    // A credit card cannot hold savings.
-    let res = s
-        .send(
-            Method::PATCH,
-            &format!("{base}/accounts/{giro}"),
-            Some(&t),
-            Some(json!({"kind": "credit_card"})),
+    // A credit card cannot hold savings. If that was a mistake, the goal has
+    // the account back where it was, with its weight.
+    let kind = async |kind: &str| {
+        let uri = format!("{base}/accounts/{giro}");
+        let res = s
+            .send(Method::PATCH, &uri, Some(&t), Some(json!({"kind": kind})))
+            .await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
+        let account = s.get(&uri, &t).await.body;
+        (
+            list[1]["account_ids"].clone(),
+            account["goal_weighting"]["weights"].clone(),
         )
-        .await;
+    };
+    assert_eq!(kind("credit_card").await, (json!([tagesgeld]), json!([])));
+    let goal = format!("{base}/savings-goals/{car}");
+    let change = json!({"account_ids": [tagesgeld, cash]});
+    let res = s.send(Method::PATCH, &goal, Some(&t), Some(change)).await;
     assert_eq!(res.status, 200, "{}", res.body);
-    let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
-    assert_eq!(list[1]["account_ids"], json!([tagesgeld]));
+    let (accounts, weights) = kind("checking").await;
+    assert_eq!(weights, json!([{"goal_id": car, "weight": 40}]));
+    let mut accounts: Vec<&str> = accounts
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap())
+        .collect();
+    assert_eq!(accounts.remove(0), tagesgeld);
+    accounts.sort_unstable();
+    let mut rest = [giro.as_str(), cash.as_str()];
+    rest.sort_unstable();
+    assert_eq!(accounts, rest);
 }
 
 #[tokio::test]

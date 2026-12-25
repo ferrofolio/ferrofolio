@@ -118,7 +118,8 @@ mod tests {
                  ('mixed', 'p', 'Mixed', 'custom', NULL, NULL, '7'),
                  ('huge', 'p', 'Huge', 'custom', NULL, NULL, '8'),
                  ('partly', 'p', 'Partly archived', 'custom', NULL, NULL, '91'),
-                 ('moved', 'p', 'Moved to francs', 'custom', NULL, NULL, '92');
+                 ('moved', 'p', 'Moved to francs', 'custom', NULL, NULL, '92'),
+                 ('beyond', 'p', 'Beyond the limit', 'custom', '100000000000001', 'EUR', '93');
              INSERT INTO allocations (account_id, reserve_id, position, type, value) VALUES
                  ('savings', 'emergency', 0, 'fixed', '6000'),
                  ('savings', 'holiday', 1, 'remainder', NULL),
@@ -167,6 +168,7 @@ mod tests {
                 // An archived account never counted.
                 goal("partly", 1, "200.00", "EUR"),
                 goal("moved", 2, "0.00", "CHF"),
+                goal("beyond", 2, "100000000000000", "EUR"),
             ]
         );
         let links: Vec<(String, String, i64)> = sqlx::query_as(
