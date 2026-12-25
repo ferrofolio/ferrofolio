@@ -498,11 +498,28 @@ pub async fn save_app(
 pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Disconnected>> {
     let user_id = user.id.to_string();
     let mut open_consents = Vec::new();
+    let saved: Option<(String,)> = sqlx::query_as("SELECT app_id FROM enable_banking_apps WHERE user_id = ?")
+        .bind(&user_id)
+        .fetch_optional(&state.db)
+        .await?;
+    let Some((app_id,)) = saved else {
+        return Ok(Json(Disconnected { open_consents }));
+    };
     let mut handled = HashSet::new();
-    // The user may finish connecting another bank meanwhile, so nothing is
-    // removed until no consent is left to end.
+    // Ending a consent can take a while. The user may finish connecting
+    // another bank meanwhile, so nothing is removed until no consent is left
+    // to end, or even replace the application, which then stays.
     let mut tx = loop {
         let mut tx = state.db.begin().await?;
+        let app = sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ? AND app_id = ?")
+            .bind(&user_id)
+            .bind(&app_id)
+            .execute(&mut *tx)
+            .await?;
+        if app.rows_affected() == 0 {
+            tx.rollback().await?;
+            return Ok(Json(Disconnected { open_consents }));
+        }
         let connected: Vec<Consent> = sqlx::query_as(
             "DELETE FROM bank_connections WHERE created_by = ? AND session_id IS NOT NULL
              RETURNING id, created_by, bank_name, session_id, status, valid_until",
@@ -521,10 +538,6 @@ pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> Api
         open_consents.extend(end_consent(&state, consent).await?);
     };
     sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
-        .bind(&user_id)
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("DELETE FROM enable_banking_apps WHERE user_id = ?")
         .bind(&user_id)
         .execute(&mut *tx)
         .await?;

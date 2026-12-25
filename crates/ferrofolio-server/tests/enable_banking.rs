@@ -1472,6 +1472,40 @@ async fn a_bank_connected_while_the_application_is_removed_is_disconnected_too()
 }
 
 #[tokio::test]
+async fn a_slow_removal_leaves_the_next_application_alone() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connections = format!("{}/connections", c.base);
+    let app = "/api/v1/enable-banking/app";
+    s.connect_bank(&m, &c).await;
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let slow = s.ok(Method::DELETE, app, t, None);
+    let replace = async {
+        hold.0.notified().await;
+        s.ok(Method::DELETE, app, t, None).await;
+        let next = json!({"app_id": "app-2", "private_key": s.pem});
+        s.ok(Method::PUT, app, t, Some(next)).await;
+        let bank = json!({"bank_name": "Testbank", "country": "DE"});
+        s.ok(Method::POST, &connections, t, Some(bank)).await;
+        let state = m.lock().unwrap().state.clone().unwrap();
+        let callback = format!("/api/v1/connections/enable-banking/callback?code=the-code&state={state}");
+        s.call(Method::GET, &callback, None, None).await;
+        hold.1.notify_one();
+    };
+    tokio::join!(slow, replace);
+
+    let list = s.ok(Method::GET, &connections, t, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "{list}");
+    let setup = s.ok(Method::GET, app, t, None).await;
+    assert_eq!(setup["app"]["app_id"], "app-2");
+    assert_eq!(m.lock().unwrap().deleted.len(), 2, "one for each removal");
+}
+
+#[tokio::test]
 async fn a_renamed_account_keeps_its_name_when_the_bank_is_read_and_renewed() {
     let m: Shared = Arc::default();
     let s = Server::new(&mock(m.clone()).await).await;
