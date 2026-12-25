@@ -40,6 +40,7 @@ type Sharing = Vec<(Uuid, u8, Money)>;
 
 #[derive(Clone)]
 enum Write {
+    Create(SavingsGoal),
     /// Of a goal, with the accounts it had until then.
     Goal(Uuid, UpdateSavingsGoal, Vec<Uuid>),
     Delete(Uuid),
@@ -65,29 +66,20 @@ impl Write {
         (old != new).then_some(Write::Goal(new.id, change, old.account_ids))
     }
 
-    /// What a new goal lacks if an earlier try had saved it already: what the
-    /// user changed between the tries. Anything else is someone else's change.
-    fn since(saved: SavingsGoal, goal: SavingsGoal, earlier: &[SavingsGoal]) -> Option<Self> {
-        let changed = |same: fn(&SavingsGoal, &SavingsGoal) -> bool| earlier.iter().any(|g| !same(g, &goal));
-        let mut wanted = saved.clone();
-        if changed(|a, b| a.name == b.name) {
-            wanted.name = goal.name.clone();
-        }
-        if changed(|a, b| a.priority == b.priority) {
-            wanted.priority = goal.priority;
-        }
-        if changed(|a, b| a.target == b.target) {
-            wanted.target = goal.target;
-        }
-        if changed(|a, b| a.account_ids == b.account_ids) {
-            wanted.account_ids = goal.account_ids.clone();
-        }
-        Self::between(saved, wanted)
-    }
-
     async fn send(self, pid: Uuid) -> Result<Saved, api::Error> {
         let base = format!("/api/v1/portfolios/{pid}");
         Ok(match self {
+            // Sent again with the same id, it is not created twice.
+            Write::Create(goal) => {
+                let new = CreateSavingsGoal {
+                    id: Some(goal.id),
+                    name: goal.name,
+                    priority: goal.priority,
+                    target: goal.target,
+                    account_ids: goal.account_ids,
+                };
+                Saved::Goal(api::post(&format!("{base}/savings-goals"), &new).await?)
+            }
             Write::Goal(id, change, _) => {
                 Saved::Goal(api::patch(&format!("{base}/savings-goals/{id}"), &change).await?)
             }
@@ -125,9 +117,9 @@ impl State {
         match write {
             Write::Goal(id, change, had) => {
                 let goal = self.goals.iter().find(|g| g.id == *id);
-                change.account_ids.is_none() || goal.is_none_or(|g| g.account_ids == *had)
+                goal.is_some_and(|g| change.account_ids.is_none() || g.account_ids == *had)
             }
-            Write::Delete(_) => true,
+            Write::Create(_) | Write::Delete(_) => true,
             Write::Weighting(account_id, _, goals) => {
                 let account = self.accounts.iter().find(|a| a.id == *account_id);
                 let weighted = |goal| account.is_some_and(|a| a.goal_weighting.weight(goal).is_some());
@@ -153,7 +145,7 @@ impl State {
         let known = match write {
             Write::Goal(id, ..) => self.goals.iter().any(|g| g.id == *id),
             Write::Weighting(id, ..) => self.accounts.iter().any(|a| a.id == *id),
-            Write::Delete(_) => true,
+            Write::Create(_) | Write::Delete(_) => true,
         };
         let mut done = self.clone();
         done.apply(write);
@@ -172,7 +164,7 @@ impl State {
                         || change.account_ids.is_some() && now.account_ids != old.account_ids
                 })
             }
-            Write::Delete(_) => false,
+            Write::Create(_) | Write::Delete(_) => false,
             Write::Weighting(id, ..) => {
                 let find = |state: &State| {
                     let account = state.accounts.iter().find(|a| a.id == *id);
@@ -186,6 +178,11 @@ impl State {
     /// Does what the server does with a write.
     fn apply(&mut self, write: &Write) {
         match write {
+            Write::Create(goal) => {
+                if self.goals.iter().all(|g| g.id != goal.id) {
+                    self.goals.push(goal.clone());
+                }
+            }
             Write::Goal(id, change, _) => {
                 let Some(goal) = self.goals.iter_mut().find(|g| g.id == *id) else {
                     return;
@@ -233,8 +230,6 @@ struct Sync {
     sending: bool,
     /// The change that failed last and why, until the goals are read again.
     failed: Option<(Write, Problem)>,
-    /// New goals on their way.
-    creating: usize,
     /// A weighting still being dragged.
     preview: Option<(Uuid, GoalWeighting)>,
 }
@@ -295,11 +290,6 @@ impl Sync {
             self.stored.apply(&write);
         }
     }
-
-    fn add(&mut self, goal: SavingsGoal) {
-        self.stored.goals.retain(|g| g.id != goal.id);
-        self.stored.goals.push(goal);
-    }
 }
 
 /// The savings of each portfolio opened so far. Kept above the pages, so a
@@ -323,10 +313,9 @@ impl SavingsStores {
 
     /// Whether the server may not have everything yet.
     pub fn unsaved(&self) -> bool {
-        let unsaved = |sync: &Sync| sync.creating > 0 || !sync.waiting.is_empty();
         self.open.with_value(|l| {
             l.values()
-                .any(|s| s.sync.with_value(|sync| unsaved(&sync.borrow())))
+                .any(|s| s.sync.with_value(|sync| !sync.borrow().waiting.is_empty()))
         })
     }
 }
@@ -342,6 +331,8 @@ pub struct Savings {
     sync: StoredValue<Rc<RefCell<Sync>>, LocalStorage>,
     /// How many changes the server has answered.
     answered: RwSignal<u32>,
+    /// A new goal the server refused, to be corrected.
+    refused: RwSignal<Option<SavingsGoal>>,
     error: RwSignal<Option<(Uuid, Problem)>>,
 }
 
@@ -368,6 +359,7 @@ impl Savings {
             progress: Memo::new(move |_| accounts.with(|a| goals.with(|g| progress(a, g)))),
             sync: StoredValue::new_local(Rc::default()),
             answered: RwSignal::new(0),
+            refused: RwSignal::new(None),
             error,
         }
     }
@@ -448,37 +440,41 @@ impl Savings {
             return;
         }
         spawn_local(async move {
-            // What the server had before the first try got no answer.
-            let mut tried: Option<State> = None;
-            while self.recover(&sync).await {
+            // What the server had before the oldest change was first sent.
+            let mut before: Option<State> = None;
+            let mut told = None;
+            while self.recover(&sync, &mut told).await {
                 let next = sync.borrow().waiting.front().cloned();
                 let Some(write) = next else { break };
                 if sync.borrow().stored.has(&write) {
                     sync.borrow_mut().settle(true);
                     self.count_answer();
-                    tried = None;
+                    before = None;
                     continue;
                 }
-                let first = tried.is_none();
-                let changed = tried
-                    .take()
-                    .is_some_and(|old| sync.borrow().stored.differs(&old, &write));
+                let again = before.is_some();
+                let old = before.get_or_insert_with(|| sync.borrow().stored.clone());
+                let changed = sync.borrow().stored.differs(old, &write);
                 if changed || !sync.borrow().stored.fits(&write) {
                     sync.borrow_mut().settle(false);
+                    self.count_answer();
                     self.show(&sync.borrow());
                     let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
+                    before = None;
                     continue;
                 }
                 let result = write.clone().send(self.pid).await;
                 self.count_answer();
-                let unanswered = matches!(&result, Err(e) if e.is_unanswered());
-                if unanswered && first {
-                    // Stays the first one until the goals could be read.
-                    tried = Some(sync.borrow().stored.clone());
-                    sync.borrow_mut().stale = true;
-                    continue;
-                }
                 match result {
+                    // Stays the first one until the goals could be read.
+                    Err(e) if e.is_unanswered() => {
+                        sync.borrow_mut().stale = true;
+                        if again {
+                            self.tell(&sync, &mut told, e);
+                            sleep(RETRY_MS).await;
+                        }
+                        continue;
+                    }
                     Ok(saved) => {
                         sync.borrow_mut().settle(true);
                         let agrees = sync.borrow().stored.agrees(&saved);
@@ -486,6 +482,9 @@ impl Savings {
                     }
                     Err(e) => {
                         let reason = Problem::from(e);
+                        if let Write::Create(goal) = &write {
+                            let _ = self.refused.try_set(Some(goal.clone()));
+                        }
                         sync.borrow_mut().settle(false);
                         sync.borrow_mut().failed = Some((write, reason.clone()));
                         sync.borrow_mut().stale = true;
@@ -493,6 +492,10 @@ impl Savings {
                         let _ = self.error.try_set(Some((self.pid, reason)));
                     }
                 }
+                before = None;
+            }
+            if told.is_some() && self.error.try_get_untracked() == Some(told) {
+                let _ = self.error.try_set(None);
             }
             sync.borrow_mut().sending = false;
         });
@@ -500,15 +503,14 @@ impl Savings {
 
     /// After a change failed, or someone else changed the same, waits until the
     /// goals could be read again. False if nothing can be saved any more.
-    async fn recover(self, sync: &RefCell<Sync>) -> bool {
-        let mut told = None;
+    async fn recover(self, sync: &RefCell<Sync>, told: &mut Option<(Uuid, Problem)>) -> bool {
         loop {
             // The next login must not send what is left.
             if self.signed_out() {
                 return false;
             }
             if !sync.borrow().stale {
-                break;
+                return true;
             }
             let Err(e) = self.refresh().await else { continue };
             if e.is_out_of_reach() {
@@ -518,17 +520,18 @@ impl Savings {
                 let _ = self.error.try_set(Some((self.pid, e.into())));
                 return false;
             }
-            let waiting = !sync.borrow().waiting.is_empty();
-            if waiting && self.error.try_get_untracked().flatten().is_none() {
-                told = Some((self.pid, Problem::from(e)));
-                let _ = self.error.try_set(told.clone());
-            }
+            self.tell(sync, told, e);
             sleep(RETRY_MS).await;
         }
-        if told.is_some() && self.error.try_get_untracked() == Some(told) {
-            let _ = self.error.try_set(None);
+    }
+
+    /// Says why changes wait, unless something else is shown already.
+    fn tell(self, sync: &RefCell<Sync>, told: &mut Option<(Uuid, Problem)>, e: api::Error) {
+        let waiting = !sync.borrow().waiting.is_empty();
+        if waiting && self.error.try_get_untracked().flatten().is_none() {
+            *told = Some((self.pid, Problem::from(e)));
+            let _ = self.error.try_set(told.clone());
         }
-        true
     }
 
     fn signed_out(self) -> bool {
@@ -540,76 +543,6 @@ impl Savings {
         let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
         self.replace(self.latest(async || api::get(&uri).await).await?);
         Ok(())
-    }
-
-    /// Not one of the waiting changes: the form stays open until the goal is
-    /// saved. Trying again does not create a second one. `earlier` is what the
-    /// tries before this one sent.
-    async fn create(self, goal: SavingsGoal, earlier: &[SavingsGoal]) -> Result<(), api::Error> {
-        let sync = self.sync.get_value();
-        sync.borrow_mut().creating += 1;
-        let result = self.send_new(goal, earlier, &sync).await;
-        sync.borrow_mut().creating -= 1;
-        result
-    }
-
-    async fn send_new(
-        self,
-        goal: SavingsGoal,
-        earlier: &[SavingsGoal],
-        sync: &RefCell<Sync>,
-    ) -> Result<(), api::Error> {
-        let uri = format!("/api/v1/portfolios/{}/savings-goals", self.pid);
-        let new = CreateSavingsGoal {
-            id: Some(goal.id),
-            name: goal.name.clone(),
-            priority: goal.priority,
-            target: goal.target,
-            account_ids: goal.account_ids.clone(),
-        };
-        let created = api::post::<_, SavingsGoal>(&uri, &new).await;
-        self.count_answer();
-        let saved = match created {
-            Ok(created) => {
-                sync.borrow_mut().add(created.clone());
-                self.show(&sync.borrow());
-                created
-            }
-            Err(e) if self.signed_out() => return Err(e),
-            Err(e) => {
-                sync.borrow_mut().stale = true;
-                let read = self.refresh().await.is_ok();
-                let known = sync
-                    .borrow()
-                    .stored
-                    .goals
-                    .iter()
-                    .find(|g| g.id == goal.id)
-                    .cloned();
-                let Some(known) = known.filter(|_| read) else {
-                    if !e.is_out_of_reach() {
-                        self.send_waiting();
-                    }
-                    return Err(e);
-                };
-                known
-            }
-        };
-        let Some(rest) = Write::since(saved, goal, earlier) else {
-            return Ok(());
-        };
-        if self.signed_out() {
-            return Ok(());
-        }
-        let result = rest.clone().send(self.pid).await;
-        self.count_answer();
-        if result.is_ok() {
-            sync.borrow_mut().stored.apply(&rest);
-            self.show(&sync.borrow());
-        }
-        sync.borrow_mut().stale = true;
-        self.send_waiting();
-        result.map(|_| ())
     }
 
     fn change_goal(self, goal: SavingsGoal) {
@@ -891,6 +824,12 @@ fn GoalProgress(
 pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -> impl IntoView {
     let editing = RwSignal::new(None::<Uuid>);
     let adding = RwSignal::new(false);
+    Effect::new(move |_| {
+        if can_edit && savings.refused.with(Option::is_some) && !adding.get_untracked() {
+            adding.set(true);
+            refocus([field_id("name", Uuid::nil())]);
+        }
+    });
     // One flat list, so a goal keeps its open editor when its priority changes.
     let sorted = Memo::new(move |_| {
         let mut list: Vec<(u8, Uuid)> = savings
@@ -1028,25 +967,24 @@ fn EditGoal(savings: Savings, goal: SavingsGoal, delete: Callback<()>) -> impl I
 /// A new goal. It previews what it would get before it is saved.
 #[component]
 fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl IntoView {
-    let draft = RwSignal::new(SavingsGoal {
+    let empty = SavingsGoal {
         id: Uuid::nil(),
         name: String::new(),
         priority: 2,
         target: Money::zero(currency),
         account_ids: Vec::new(),
-    });
+    };
+    let refused = savings.refused.try_update(Option::take).flatten();
+    let draft = RwSignal::new(refused.map_or(empty, |g| SavingsGoal { id: Uuid::nil(), ..g }));
     let form = GoalForm::new(draft.into());
-    let pending = RwSignal::new(false);
     let summary = Signal::derive(move || {
         let mut goals = savings.goals.get();
         goals.push(draft.get());
         savings.accounts.with(|a| progress(a, &goals)).pop()
     });
-    let id = Uuid::new_v4();
-    let tries = StoredValue::new(Vec::new());
     let submit = move |_| {
         let goal = SavingsGoal {
-            id,
+            id: Uuid::new_v4(),
             ..draft.get_untracked()
         };
         if goal.name.is_empty() {
@@ -1057,40 +995,18 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
             form.error.set(Some(TARGET_HINT.into()));
             return;
         }
-        if pending.get_untracked() {
-            return;
-        }
-        pending.set(true);
-        savings.clear_error();
-        let earlier = tries.get_value();
-        tries.update_value(|l| l.push(goal.clone()));
-        spawn_local(async move {
-            match savings.create(goal, &earlier).await {
-                Ok(()) => {
-                    let _ = close.try_run(());
-                }
-                Err(e) => {
-                    // The form is gone if the user has left it.
-                    if let Some(unseen) = form.error.try_set(Some(e.into())) {
-                        let _ = savings.error.try_set(unseen.map(|e| (savings.pid, e)));
-                    }
-                    if pending.try_set(false).is_none() {
-                        refocus([CREATE_BUTTON.to_owned()]);
-                    }
-                }
-            }
-        });
+        savings.save(Write::Create(goal));
+        close.run(());
     };
     view! {
         <GoalEditor
             savings
             form
             summary
-            disabled=pending
             change=Callback::new(move |g| draft.set(g))
             submit=Callback::new(submit)
         >
-            <Button id=CREATE_BUTTON submit=true>"Hinzufügen"</Button>
+            <Button submit=true>"Hinzufügen"</Button>
             <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| close.run(()))>"Abbrechen"</Button>
         </GoalEditor>
     }
@@ -1194,7 +1110,6 @@ fn GoalEditor(
     savings: Savings,
     form: GoalForm,
     summary: Signal<Option<SavingsGoalSummary>>,
-    #[prop(optional, into)] disabled: Signal<bool>,
     /// Gets the goal after each finished change.
     change: Callback<SavingsGoal>,
     submit: Callback<()>,
@@ -1267,44 +1182,42 @@ fn GoalEditor(
                 }
             }
         >
-            <fieldset class="contents" disabled=disabled>
-                <Field label="Name" r#for=field_id("name", id)>
-                    <Input id=field_id("name", id) value=form.name placeholder="z. B. Urlaub" />
-                </Field>
-                <div class="grid gap-2">
-                    <Label r#for=field_id("target", id)>{target_label}</Label>
-                    <Input id=field_id("target", id) value=form.target placeholder="1.000" />
-                </div>
-                {move || choice().then(|| {
-                    let options: Vec<(String, String)> =
-                        currencies.get().iter().map(|c| (c.to_string(), c.to_string())).collect();
-                    // Applied on its own: the list of accounts depends on it,
-                    // even while another field holds something invalid.
-                    let choose = move |ev: Event| {
-                        ev.stop_propagation();
-                        if let Some(goal) = form.in_other_currency() {
-                            change.run(goal);
-                        }
-                    };
-                    view! {
-                        <div on:change=choose>
-                            <Field label="Währung" r#for=field_id("currency", id)>
-                                <Select id=field_id("currency", id) value=form.currency options />
-                            </Field>
-                        </div>
+            <Field label="Name" r#for=field_id("name", id)>
+                <Input id=field_id("name", id) value=form.name placeholder="z. B. Urlaub" />
+            </Field>
+            <div class="grid gap-2">
+                <Label r#for=field_id("target", id)>{target_label}</Label>
+                <Input id=field_id("target", id) value=form.target placeholder="1.000" />
+            </div>
+            {move || choice().then(|| {
+                let options: Vec<(String, String)> =
+                    currencies.get().iter().map(|c| (c.to_string(), c.to_string())).collect();
+                // Applied on its own: the list of accounts depends on it,
+                // even while another field holds something invalid.
+                let choose = move |ev: Event| {
+                    ev.stop_propagation();
+                    if let Some(goal) = form.in_other_currency() {
+                        change.run(goal);
                     }
-                })}
-                <Field label="Priorität" r#for=field_id("priority", id)>
-                    <Select id=field_id("priority", id) value=form.priority options=priorities />
-                </Field>
-                <div class="sm:col-span-full">
-                    <GoalAccounts savings goal=form.goal summary change />
-                </div>
-                <Show when=move || form.error.with(Option::is_some)>
-                    <div class="sm:col-span-full"><ErrorAlert message=form.error.into() /></div>
-                </Show>
-                <div class="flex gap-2 sm:col-span-full">{children()}</div>
-            </fieldset>
+                };
+                view! {
+                    <div on:change=choose>
+                        <Field label="Währung" r#for=field_id("currency", id)>
+                            <Select id=field_id("currency", id) value=form.currency options />
+                        </Field>
+                    </div>
+                }
+            })}
+            <Field label="Priorität" r#for=field_id("priority", id)>
+                <Select id=field_id("priority", id) value=form.priority options=priorities />
+            </Field>
+            <div class="sm:col-span-full">
+                <GoalAccounts savings goal=form.goal summary change />
+            </div>
+            <Show when=move || form.error.with(Option::is_some)>
+                <div class="sm:col-span-full"><ErrorAlert message=form.error.into() /></div>
+            </Show>
+            <div class="flex gap-2 sm:col-span-full">{children()}</div>
         </form>
     }
 }
@@ -1340,7 +1253,6 @@ impl Drag {
 }
 
 const ADD_BUTTON: &str = "goal-add";
-const CREATE_BUTTON: &str = "goal-create";
 
 fn field_id(field: &str, goal: Uuid) -> String {
     format!("goal-{field}-{goal}")
@@ -2084,26 +1996,45 @@ mod tests {
         assert!(sync(&[1], &[50]).stored.differs(&old, &weigh));
     }
 
-    #[test]
-    fn trying_again_only_changes_what_the_user_changed_since() {
-        let goal = |name: &str, priority| SavingsGoal {
+    fn new_goal(name: &str) -> SavingsGoal {
+        SavingsGoal {
+            id: Uuid::from_u128(10),
             name: name.into(),
-            priority,
             ..sync(&[1], &[]).stored.goals.remove(0)
-        };
-        let since = |saved, now, earlier: &[SavingsGoal]| match Write::since(saved, now, earlier) {
-            Some(Write::Goal(_, change, _)) => (change.name, change.priority),
-            _ => (None, None),
-        };
-        let name = |name: &str| (Some(name.to_owned()), None);
-        assert_eq!(since(goal("Boot", 2), goal("Boot", 2), &[]), (None, None));
-        // Someone else gave it priority 3.
-        let theirs = || goal("Zelt", 3);
-        assert_eq!(since(theirs(), goal("Zelt", 2), &[goal("Zelt", 2)]), (None, None));
-        assert_eq!(since(theirs(), goal("Boot", 2), &[goal("Zelt", 2)]), name("Boot"));
-        // Changed, saved like that, and changed back.
-        let tries = [goal("Zelt", 2), goal("Boot", 2)];
-        assert_eq!(since(goal("Boot", 2), goal("Zelt", 2), &tries), name("Zelt"));
+        }
+    }
+
+    #[test]
+    fn a_new_goal_waits_like_any_other_change() {
+        let mut open = sync(&[1], &[]);
+        let create = Write::Create(new_goal("Boot"));
+        open.push(create.clone());
+        assert!(!open.stored.has(&create));
+        open.store(sync(&[1], &[]).stored);
+        assert_eq!(open.shown().goals.len(), 2);
+        open.settle(true);
+        assert_eq!(open.stored.goals[1], new_goal("Boot"));
+        // Only the answer got lost, and someone else renamed the goal since.
+        let mut stored = sync(&[1], &[]).stored;
+        stored.goals.push(new_goal("Yacht"));
+        assert!(stored.has(&create));
+        open.push(create);
+        open.store(stored);
+        assert_eq!(open.shown().goals[1..], [new_goal("Yacht")]);
+    }
+
+    #[test]
+    fn a_refused_goal_takes_its_changes_along() {
+        let mut open = sync(&[1], &[]);
+        open.push(Write::Create(new_goal("Boot")));
+        open.push(Write::between(new_goal("Boot"), new_goal("Yacht")).unwrap());
+        open.push(weigh(&open, 1));
+        open.push(Write::Delete(Uuid::from_u128(9)));
+        let refused = open.waiting[0].clone();
+        open.settle(false);
+        open.failed = Some((refused, "Warum".into()));
+        assert_eq!(open.store(sync(&[1], &[]).stored), Some("Warum".into()));
+        assert!(matches!(open.waiting.make_contiguous(), [Write::Delete(_)]));
     }
 
     #[test]
@@ -2132,9 +2063,7 @@ mod tests {
     fn a_new_goal_leaves_a_weighting_as_it_is() {
         let mut open = sync(&[1], &[60]);
         open.push(weigh(&open, 1));
-        let mut new = open.stored.goals[0].clone();
-        new.id = Uuid::from_u128(10);
-        open.add(new);
+        open.stored.apply(&Write::Create(new_goal("Boot")));
         assert!(open.stored.fits(&open.waiting[0]));
     }
 

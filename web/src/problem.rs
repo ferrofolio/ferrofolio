@@ -470,6 +470,10 @@ pub fn backend_message(message: &str) -> Problem {
             "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
         ),
         ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+        (
+            "the savings goal was deleted",
+            "Dieses Sparziel gibt es nicht mehr.",
+        ),
         ("account not found", "Dieses Konto gibt es nicht mehr."),
         (
             "portfolio not found",
@@ -797,6 +801,10 @@ mod tests {
     fn refused_savings_goals_are_explained_in_german() {
         for (message, text) in [
             ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+            (
+                "the savings goal was deleted",
+                "Dieses Sparziel gibt es nicht mehr.",
+            ),
             ("account not found", "Dieses Konto gibt es nicht mehr."),
             (
                 "portfolio not found",

@@ -203,7 +203,8 @@ pub async fn list_savings_goals(
     request_body = CreateSavingsGoal,
     responses(
         (status = 200, description = "There is a goal with this id already", body = SavingsGoal),
-        (status = 201, description = "Savings goal created", body = SavingsGoal)
+        (status = 201, description = "Savings goal created", body = SavingsGoal),
+        (status = 409, description = "The id is in use elsewhere, or its goal was deleted", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]
@@ -219,6 +220,15 @@ pub async fn create_savings_goal(
     let count = goals.len();
     if let Some(goal) = goals.into_iter().find(|g| Some(g.id) == req.id) {
         return Ok((StatusCode::OK, Json(goal)));
+    }
+    if let Some(id) = req.id {
+        let deleted: Option<String> = sqlx::query_scalar("SELECT id FROM deleted_savings_goals WHERE id = ?")
+            .bind(id.to_string())
+            .fetch_optional(&mut *tx)
+            .await?;
+        if deleted.is_some() {
+            return Err(AppError::Conflict("the savings goal was deleted".into()));
+        }
     }
     let name = clean_name("name", &req.name, 100)?;
     let priority = check_priority(req.priority)?;
@@ -335,15 +345,22 @@ pub async fn delete_savings_goal(
     user: CurrentUser,
     Path((id, goal_id)): Path<(Uuid, Uuid)>,
 ) -> ApiResult<StatusCode> {
-    authorize(&state.db, id, &user, Action::EditData).await?;
+    let mut tx = begin_immediate(&state).await?;
+    authorize(&mut *tx, id, &user, Action::EditData).await?;
     let done = sqlx::query("DELETE FROM savings_goals WHERE id = ? AND portfolio_id = ?")
         .bind(goal_id.to_string())
         .bind(id.to_string())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     if done.rows_affected() == 0 {
         return Err(AppError::NotFound("savings goal"));
     }
+    sqlx::query("INSERT INTO deleted_savings_goals (id, portfolio_id) VALUES (?, ?)")
+        .bind(goal_id.to_string())
+        .bind(id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

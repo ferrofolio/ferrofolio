@@ -762,6 +762,16 @@ async fn a_savings_goal_sent_twice_is_created_once() {
 
     again["account_ids"] = json!([]);
     assert_eq!(post(&other, &again).await.status, 409);
+
+    // The request comes again after someone deleted the goal.
+    let goal = format!("{base}/savings-goals/{}", new["id"].as_str().unwrap());
+    assert_eq!(s.send(Method::DELETE, &goal, Some(&t), None).await.status, 204);
+    for base in [&base, &other] {
+        assert_eq!(post(base, &again).await.status, 409);
+    }
+    let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
+    assert_eq!(list, json!([]));
+    assert_eq!(s.send(Method::DELETE, &base, Some(&t), None).await.status, 204);
 }
 
 #[tokio::test]

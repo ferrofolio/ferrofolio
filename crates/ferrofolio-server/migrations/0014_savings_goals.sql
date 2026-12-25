@@ -23,6 +23,14 @@ CREATE TABLE savings_goal_accounts (
 );
 CREATE INDEX savings_goal_accounts_account ON savings_goal_accounts (account_id);
 
+-- A request for a new goal can arrive again after someone deleted that goal,
+-- and must not bring it back.
+CREATE TABLE deleted_savings_goals (
+    id            TEXT PRIMARY KEY NOT NULL,
+    portfolio_id  TEXT NOT NULL REFERENCES portfolios (id) ON DELETE CASCADE
+);
+CREATE INDEX deleted_savings_goals_portfolio ON deleted_savings_goals (portfolio_id);
+
 ALTER TABLE accounts ADD COLUMN goal_weighting TEXT NOT NULL DEFAULT 'by_target'
     CHECK (goal_weighting IN ('by_target', 'custom'));
 
