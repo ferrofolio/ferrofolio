@@ -244,6 +244,7 @@ pub fn Shell() -> impl IntoView {
     let page = RwSignal::new(Page::from_hash(&current_hash()));
     let nav_ctx = Nav(page);
     provide_context(nav_ctx);
+    provide_context(super::banking::OpenConsents::default());
     let portfolios = Portfolios {
         list: RwSignal::new(Vec::new()),
         selected: RwSignal::new(None),

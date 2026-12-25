@@ -83,6 +83,22 @@ pub struct StartedConnection {
     pub url: String,
 }
 
+/// What disconnecting banks left behind.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct Disconnected {
+    /// Consents that could not be ended, so they may stay valid at the
+    /// bank. Now only whoever connected the bank can revoke them there.
+    pub open_consents: Vec<OpenConsent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct OpenConsent {
+    pub bank_name: String,
+    pub valid_until: Option<DateTime<Utc>>,
+}
+
 /// What a sync read.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
