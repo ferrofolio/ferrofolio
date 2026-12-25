@@ -492,6 +492,10 @@ pub fn backend_message(message: &str) -> Problem {
             "Die Bank erlaubt gerade keine weiteren Abrufe. Bitte versuche es später noch einmal.",
         ),
         (
+            "the application is still being saved or removed",
+            "Die Anwendung wird gerade noch gespeichert oder entfernt. Bitte versuche es gleich noch einmal.",
+        ),
+        (
             "the bank connection has expired or was revoked",
             "Die Freigabe der Bank ist abgelaufen oder wurde widerrufen. Mit „Erneuern“ gibst du sie wieder frei.",
         ),

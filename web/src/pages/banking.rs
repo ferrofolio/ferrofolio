@@ -204,7 +204,7 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                 {move || match setup.get() {
                     None => None,
                     Some(Err(e)) => Some(view! { <ProblemAlert problem=e /> }.into_any()),
-                    Some(Ok(s)) => Some(view! { <AppSetup setup=s reload=reload_setup /> }.into_any()),
+                    Some(Ok(s)) => Some(view! { <AppSetup setup=s reload=reload_setup reload_connections=reload /> }.into_any()),
                 }}
                 {move || (adding.get() && has_app()).then(|| view! { <ConnectForm pid /> })}
                 {move || match connections.get() {
@@ -257,7 +257,11 @@ fn open_consents_notice(open: &[OpenConsent]) -> Option<String> {
 /// The user's own Enable Banking application: a guide and the form until
 /// one is saved, then its status.
 #[component]
-fn AppSetup(setup: EnableBankingSetup, reload: Callback<()>) -> impl IntoView {
+fn AppSetup(
+    setup: EnableBankingSetup,
+    reload: Callback<()>,
+    reload_connections: Callback<()>,
+) -> impl IntoView {
     let editing = RwSignal::new(setup.app.is_none());
     let redirect_url = setup.redirect_url.clone();
     let app = setup.app.clone();
@@ -277,7 +281,7 @@ fn AppSetup(setup: EnableBankingSetup, reload: Callback<()>) -> impl IntoView {
             }
             .into_any()
         } else if let Some(app) = app.clone() {
-            view! { <AppStatus app redirect_url=redirect_url.clone() reload on_edit=Callback::new(move |_| editing.set(true)) /> }
+            view! { <AppStatus app redirect_url=redirect_url.clone() reload reload_connections on_edit=Callback::new(move |_| editing.set(true)) /> }
                 .into_any()
         } else {
             ().into_any()
@@ -290,6 +294,7 @@ fn AppStatus(
     app: EnableBankingApp,
     redirect_url: String,
     reload: Callback<()>,
+    reload_connections: Callback<()>,
     on_edit: Callback<()>,
 ) -> impl IntoView {
     let open_consents = expect_context::<OpenConsents>();
@@ -340,6 +345,7 @@ fn AppStatus(
                 }
                 Err(e) => {
                     let _ = error.try_set(Some(e.into()));
+                    let _ = reload_connections.try_run(());
                 }
             }
             let _ = busy.try_set(false);
