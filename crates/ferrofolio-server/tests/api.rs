@@ -589,7 +589,6 @@ async fn accounts_balances_and_summary() {
         404
     );
 
-    // Archive and update.
     let res = s
         .send(
             Method::PATCH,
