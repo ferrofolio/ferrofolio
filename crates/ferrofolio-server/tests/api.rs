@@ -738,6 +738,33 @@ async fn a_savings_goal_can_change_its_currency() {
 }
 
 #[tokio::test]
+async fn a_savings_goal_sent_twice_is_created_once() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(&s, &t, &[("Giro", "checking", "500")]).await;
+    let (other, _) = portfolio_with(&s, &t, &[]).await;
+    let new = json!({
+        "id": uuid::Uuid::now_v7(), "name": "Trip", "priority": 1, "target": eur("100"), "account_ids": ids
+    });
+    let post = async |base: &str, new: &Value| {
+        s.post(&format!("{base}/savings-goals"), Some(&t), new.clone())
+            .await
+    };
+    let first = post(&base, &new).await;
+    assert_eq!((first.status, &first.body["id"]), (201, &new["id"]));
+
+    let mut again = new.clone();
+    again["name"] = json!("Holiday");
+    let second = post(&base, &again).await;
+    assert_eq!((second.status, &second.body), (200, &first.body));
+    let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
+    assert_eq!(list, json!([first.body]));
+
+    again["account_ids"] = json!([]);
+    assert_eq!(post(&other, &again).await.status, 409);
+}
+
+#[tokio::test]
 async fn a_refused_account_change_books_no_interest() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
@@ -763,8 +790,10 @@ async fn a_refused_account_change_books_no_interest() {
         sqlx::query(due).execute(&s.db).await.unwrap();
     }
 
-    let change = json!({"interest": interest, "kind": "credit_card"});
-    assert_eq!(patch(change).await, 409);
+    let refused = json!({"interest": interest, "kind": "credit_card"});
+    assert_eq!(patch(refused).await, 409);
+    let refused = json!({"interest": interest, "iban": "DE00"});
+    assert_eq!(patch(refused).await, 422);
     assert_eq!(bookings().await, 0);
     assert_eq!(patch(json!({"interest": interest})).await, 200);
     assert!(bookings().await > 0);

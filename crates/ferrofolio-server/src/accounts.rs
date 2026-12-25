@@ -390,19 +390,6 @@ pub async fn update_account(
     Path((id, account_id)): Path<(Uuid, Uuid)>,
     JsonBody(req): JsonBody<UpdateAccount>,
 ) -> ApiResult<Json<Account>> {
-    if req.interest.is_some() {
-        // Periods that ended are booked with the terms that held then,
-        // before new terms replace them.
-        let mut db = state.db.acquire().await?;
-        authorize(&mut *db, id, &user, Action::EditData).await?;
-        ensure_account(&mut *db, id, account_id).await?;
-        // Again below: a goal may start to use the account in between.
-        ensure_kind(&mut *db, account_id, req.kind).await?;
-        drop(db);
-        let today = chrono::Utc::now().date_naive();
-        // Fails rather than replacing the terms a period still needs.
-        crate::bookings::book_account(&state.db, &account_id.to_string(), today).await?;
-    }
     let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     ensure_account(&mut *tx, id, account_id).await?;
@@ -422,6 +409,13 @@ pub async fn update_account(
         .map(|i| i.map(check_interest).transpose())
         .transpose()?;
     ensure_kind(&mut *tx, account_id, req.kind).await?;
+    if interest.is_some() {
+        // Periods that ended are booked with the terms that held then, before
+        // new terms replace them. Fails rather than replacing the terms a
+        // period still needs.
+        let today = chrono::Utc::now().date_naive();
+        crate::bookings::book_account(&mut tx, &account_id.to_string(), today).await?;
+    }
     // COALESCE keeps fields that were not sent; an empty string clears
     // institution and IBAN.
     sqlx::query(

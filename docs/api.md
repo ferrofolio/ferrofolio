@@ -43,7 +43,12 @@ share to the others. When money would be left on one account while a goal that
 cannot use it is short, goals that can use it move there. Cash that no goal uses
 is `unallocated_cash`; an overdrawn account counts as zero. A portfolio can have
 50 goals, and a goal 20 accounts. Reserves that became goals keep all of theirs,
-even if that is more; only further accounts are refused.
+even if that is more; only further accounts are refused. A reserve with rules for
+accounts in several currencies became one goal per currency.
+
+A new goal can bring its own `id`. If the answer to a `POST` was lost, send it
+again with the same `id`: the goal is not created twice, and the answer is the
+existing one, unchanged, with status 200 instead of 201.
 
 An account can pay interest: `interest` on the account holds the rate in
 percent a year and how often it is credited (`monthly`, `quarterly`,

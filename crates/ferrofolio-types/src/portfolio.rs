@@ -229,6 +229,10 @@ pub struct SavingsGoal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct CreateSavingsGoal {
+    /// Chosen by the client, so that sending a goal again does not create a
+    /// second one: the answer is then the goal that exists.
+    #[serde(default)]
+    pub id: Option<Uuid>,
     pub name: String,
     pub priority: u8,
     pub target: Money,

@@ -143,8 +143,29 @@ mod tests {
 
         MIGRATIONS.run(&pool).await.unwrap();
 
+        let new: Vec<String> = sqlx::query_scalar("SELECT id FROM savings_goals WHERE name LIKE '%(USD)'")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(new.len(), 3);
+        assert!(
+            new.iter()
+                .all(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id))
+        );
+        // The ids of these are random, so call them by name.
+        sqlx::raw_sql(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE savings_goal_accounts SET goal_id =
+                 (SELECT name FROM savings_goals g WHERE g.id = goal_id) WHERE length(goal_id) = 36;
+             UPDATE savings_goals SET id = name WHERE length(id) = 36;",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
         let goals: Vec<(String, i64, String, String)> = sqlx::query_as(
-            "SELECT id, priority, target_amount, target_currency FROM savings_goals ORDER BY created_at, id",
+            "SELECT id, priority, target_amount, target_currency FROM savings_goals
+             ORDER BY created_at, target_currency <> 'USD' DESC, id",
         )
         .fetch_all(&pool)
         .await
@@ -159,15 +180,19 @@ mod tests {
                 goal("costs2", 2, "0.00", "EUR"),
                 goal("emergency", 1, "7500.50", "EUR"),
                 goal("holiday", 2, "5000", "EUR"),
+                // A goal has one currency, so the others get their own.
+                goal("Holiday (USD)", 2, "0.00", "USD"),
                 goal("car", 1, "20000", "EUR"),
                 goal("trip", 2, "0.00", "USD"),
-                // One currency per goal: the portfolio's, if any account has it.
+                // The portfolio's currency comes first, if any account has it.
                 goal("mixed", 1, "300.00", "EUR"),
+                goal("Mixed (USD)", 1, "100.00", "USD"),
                 // The sum would not fit a `Decimal`, and nothing could read it.
                 goal("huge", 1, "100000000000000.00", "EUR"),
                 // An archived account never counted.
                 goal("partly", 1, "200.00", "EUR"),
                 goal("moved", 2, "0.00", "CHF"),
+                goal("Moved to francs (USD)", 2, "0.00", "USD"),
                 goal("beyond", 2, "100000000000000", "EUR"),
             ]
         );
@@ -181,6 +206,9 @@ mod tests {
         assert_eq!(
             links,
             [
+                link("Holiday (USD)", "dollars", 0),
+                link("Mixed (USD)", "dollars", 0),
+                link("Moved to francs (USD)", "oldusd", 0),
                 link("car", "depot", 0),
                 // Accounts without rules belonged to the first reserve for
                 // their kind.

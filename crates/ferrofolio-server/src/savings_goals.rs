@@ -201,7 +201,10 @@ pub async fn list_savings_goals(
     tag = "savings goals",
     params(("id" = Uuid, Path, description = "Portfolio id")),
     request_body = CreateSavingsGoal,
-    responses((status = 201, description = "Savings goal created", body = SavingsGoal)),
+    responses(
+        (status = 200, description = "There is a goal with this id already", body = SavingsGoal),
+        (status = 201, description = "Savings goal created", body = SavingsGoal)
+    ),
     security(("session" = []))
 )]
 pub async fn create_savings_goal(
@@ -212,17 +215,22 @@ pub async fn create_savings_goal(
 ) -> ApiResult<(StatusCode, Json<SavingsGoal>)> {
     let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
+    let goals = load_goals(&mut tx, id).await?;
+    let count = goals.len();
+    if let Some(goal) = goals.into_iter().find(|g| Some(g.id) == req.id) {
+        return Ok((StatusCode::OK, Json(goal)));
+    }
     let name = clean_name("name", &req.name, 100)?;
     let priority = check_priority(req.priority)?;
     let target = check_target(req.target)?;
     check_accounts(&mut tx, id, &[], &req.account_ids, target.currency).await?;
-    if load_goals(&mut tx, id).await?.len() >= MAX_GOALS {
+    if count >= MAX_GOALS {
         return Err(AppError::invalid(format!(
             "a portfolio can have at most {MAX_GOALS} savings goals"
         )));
     }
     let goal = SavingsGoal {
-        id: Uuid::now_v7(),
+        id: req.id.unwrap_or_else(Uuid::now_v7),
         name,
         priority,
         target,

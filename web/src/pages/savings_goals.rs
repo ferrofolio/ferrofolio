@@ -30,7 +30,7 @@ use crate::ui::{
 };
 
 const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
-const GOALS_CHANGED: &str = "Die Sparziele dieses Kontos haben sich inzwischen geändert. Bitte stelle die Gewichtung noch einmal ein.";
+const GOALS_CHANGED: &str = "Die Sparziele haben sich inzwischen geändert. Bitte versuche es noch einmal.";
 
 /// Between two tries to read the goals after a change failed.
 const RETRY_MS: i32 = 5000;
@@ -40,25 +40,35 @@ type Sharing = Vec<(Uuid, u8, Money)>;
 
 #[derive(Clone)]
 enum Write {
-    Goal(Uuid, UpdateSavingsGoal),
+    /// Of a goal, with the accounts it had until then.
+    Goal(Uuid, UpdateSavingsGoal, Vec<Uuid>),
     Delete(Uuid),
     /// Of an account, with the goals it was made for.
     Weighting(Uuid, GoalWeighting, Sharing),
 }
 
+/// What the server has after a write.
+enum Saved {
+    Goal(SavingsGoal),
+    Account(Account),
+    Nothing,
+}
+
 impl Write {
-    async fn send(self, pid: Uuid) -> Result<(), api::Error> {
+    async fn send(self, pid: Uuid) -> Result<Saved, api::Error> {
         let base = format!("/api/v1/portfolios/{pid}");
-        match self {
-            Write::Goal(id, change) => {
-                api::patch::<_, SavingsGoal>(&format!("{base}/savings-goals/{id}"), &change).await?;
+        Ok(match self {
+            Write::Goal(id, change, _) => {
+                Saved::Goal(api::patch(&format!("{base}/savings-goals/{id}"), &change).await?)
             }
-            Write::Delete(id) => api::delete(&format!("{base}/savings-goals/{id}")).await?,
+            Write::Delete(id) => {
+                api::delete(&format!("{base}/savings-goals/{id}")).await?;
+                Saved::Nothing
+            }
             Write::Weighting(id, weighting, _) => {
-                api::put::<_, Account>(&format!("{base}/accounts/{id}/goal-weighting"), &weighting).await?;
+                Saved::Account(api::put(&format!("{base}/accounts/{id}/goal-weighting"), &weighting).await?)
             }
-        }
-        Ok(())
+        })
     }
 }
 
@@ -77,17 +87,35 @@ impl State {
             .collect()
     }
 
-    /// Whether a write still means what the user saw. A weighting replaces all
+    /// Whether a write still means what the user saw. New accounts replace all
+    /// the goal had, so these must be the same. A weighting replaces all
     /// weights of an account, so it must find the goals it was made for; only
     /// one without a weight may have joined them.
     fn fits(&self, write: &Write) -> bool {
-        let Write::Weighting(account_id, _, goals) = write else {
-            return true;
-        };
-        let account = self.accounts.iter().find(|a| a.id == *account_id);
-        let weighted = |goal| account.is_some_and(|a| a.goal_weighting.weight(goal).is_some());
-        let now = self.sharing(*account_id);
-        goals.iter().all(|g| now.contains(g)) && now.iter().all(|g| goals.contains(g) || !weighted(g.0))
+        match write {
+            Write::Goal(id, change, had) => {
+                let goal = self.goals.iter().find(|g| g.id == *id);
+                change.account_ids.is_none() || goal.is_none_or(|g| g.account_ids == *had)
+            }
+            Write::Delete(_) => true,
+            Write::Weighting(account_id, _, goals) => {
+                let account = self.accounts.iter().find(|a| a.id == *account_id);
+                let weighted = |goal| account.is_some_and(|a| a.goal_weighting.weight(goal).is_some());
+                let now = self.sharing(*account_id);
+                goals.iter().all(|g| now.contains(g))
+                    && now.iter().all(|g| goals.contains(g) || !weighted(g.0))
+            }
+        }
+    }
+
+    /// Whether the server has what it should after a write. If not, someone
+    /// else has changed the same.
+    fn agrees(&self, saved: &Saved) -> bool {
+        match saved {
+            Saved::Goal(goal) => self.goals.contains(goal),
+            Saved::Account(account) => self.accounts.contains(account),
+            Saved::Nothing => true,
+        }
     }
 
     /// Whether the server has a write already, though its answer got lost.
@@ -98,7 +126,7 @@ impl State {
     /// Does what the server does with a write.
     fn apply(&mut self, write: &Write) {
         match write {
-            Write::Goal(id, change) => {
+            Write::Goal(id, change, _) => {
                 let Some(goal) = self.goals.iter_mut().find(|g| g.id == *id) else {
                     return;
                 };
@@ -138,7 +166,7 @@ impl State {
 #[derive(Default)]
 struct Sync {
     stored: State,
-    /// A change failed, and `stored` was not read again since.
+    /// `stored` is not what the server has, and was not read again yet.
     stale: bool,
     waiting: VecDeque<Write>,
     /// The first waiting change may be on its way.
@@ -327,6 +355,7 @@ impl Savings {
                 let Some(write) = next else { break };
                 if sync.borrow().stored.has(&write) {
                     sync.borrow_mut().settle(true);
+                    self.count_answer();
                     continue;
                 }
                 if !sync.borrow().stored.fits(&write) {
@@ -341,19 +370,24 @@ impl Savings {
                 let result = write.send(self.pid).await;
                 sync.borrow_mut().settle(result.is_ok());
                 self.count_answer();
-                if let Err(e) = result {
-                    sync.borrow_mut().stale = true;
-                    self.show(&sync.borrow());
-                    let _ = self.error.try_set(Some((self.pid, e.into())));
+                match result {
+                    Ok(saved) => {
+                        let agrees = sync.borrow().stored.agrees(&saved);
+                        sync.borrow_mut().stale |= !agrees;
+                    }
+                    Err(e) => {
+                        sync.borrow_mut().stale = true;
+                        self.show(&sync.borrow());
+                        let _ = self.error.try_set(Some((self.pid, e.into())));
+                    }
                 }
             }
             sync.borrow_mut().sending = false;
         });
     }
 
-    /// After a change failed, waits until the goals could be read again:
-    /// someone else may have changed them, or only the answer got lost. False
-    /// if nothing can be saved any more.
+    /// After a change failed, or someone else changed the same, waits until the
+    /// goals could be read again. False if nothing can be saved any more.
     async fn recover(self, sync: &RefCell<Sync>) -> bool {
         let mut told = None;
         while sync.borrow().stale {
@@ -364,11 +398,9 @@ impl Savings {
             }
             let Err(e) = read else { break };
             if e.is_out_of_reach() {
-                let lost = std::mem::take(&mut sync.borrow_mut().waiting);
+                sync.borrow_mut().waiting.clear();
                 self.show(&sync.borrow());
-                if !lost.is_empty() {
-                    let _ = self.error.try_set(Some((self.pid, e.into())));
-                }
+                let _ = self.error.try_set(Some((self.pid, e.into())));
                 return false;
             }
             let waiting = !sync.borrow().waiting.is_empty();
@@ -391,39 +423,55 @@ impl Savings {
         Ok(())
     }
 
-    /// Not one of the waiting changes: the form stays open until it is saved.
-    async fn create(self, new: &CreateSavingsGoal) -> Result<(), api::Error> {
+    /// Not one of the waiting changes: the form stays open until the goal is
+    /// saved. Trying again does not create a second one.
+    async fn create(self, goal: SavingsGoal) -> Result<(), api::Error> {
         let sync = self.sync.get_value();
-        let stale = sync.borrow().stale;
-        if stale {
-            self.refresh().await?;
-        }
         let uri = format!("/api/v1/portfolios/{}/savings-goals", self.pid);
-        let created = api::post::<_, SavingsGoal>(&uri, new).await;
+        let new = CreateSavingsGoal {
+            id: Some(goal.id),
+            name: goal.name.clone(),
+            priority: goal.priority,
+            target: goal.target,
+            account_ids: goal.account_ids.clone(),
+        };
+        let created = api::post(&uri, &new).await;
         self.count_answer();
         match created {
-            Ok(goal) => {
-                sync.borrow_mut().add(goal);
+            Ok(created) => {
+                sync.borrow_mut().add(created);
                 self.show(&sync.borrow());
-                Ok(())
             }
             Err(e) => {
                 sync.borrow_mut().stale = true;
-                Err(e)
+                let read = self.refresh().await.is_ok();
+                let exists = sync.borrow().stored.goals.iter().any(|g| g.id == goal.id);
+                if !(read && exists) {
+                    if !e.is_out_of_reach() {
+                        self.send_waiting();
+                    }
+                    return Err(e);
+                }
             }
         }
+        // An earlier try may have saved it before the form was changed.
+        if self.sync.try_get_value().is_some() {
+            self.change_goal(goal);
+        }
+        Ok(())
     }
 
     fn change_goal(self, goal: SavingsGoal) {
         let old = untrack(|| self.goal(goal.id));
         if let Some(old) = old.filter(|old| *old != goal) {
+            let had = old.account_ids.clone();
             let change = UpdateSavingsGoal {
                 name: (old.name != goal.name).then_some(goal.name),
                 priority: (old.priority != goal.priority).then_some(goal.priority),
                 target: (old.target != goal.target).then_some(goal.target),
                 account_ids: (old.account_ids != goal.account_ids).then_some(goal.account_ids),
             };
-            self.save(Write::Goal(goal.id, change));
+            self.save(Write::Goal(goal.id, change, had));
         }
     }
 
@@ -850,8 +898,12 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
         goals.push(draft.get());
         savings.accounts.with(|a| progress(a, &goals)).pop()
     });
+    let id = Uuid::new_v4();
     let submit = move |_| {
-        let goal = draft.get_untracked();
+        let goal = SavingsGoal {
+            id,
+            ..draft.get_untracked()
+        };
         if goal.name.is_empty() {
             form.error.set(Some("Bitte einen Namen eingeben.".into()));
             return;
@@ -866,13 +918,7 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
         pending.set(true);
         savings.clear_error();
         spawn_local(async move {
-            let new = CreateSavingsGoal {
-                name: goal.name,
-                priority: goal.priority,
-                target: goal.target,
-                account_ids: goal.account_ids,
-            };
-            match savings.create(&new).await {
+            match savings.create(goal).await {
                 Ok(()) => {
                     let _ = close.try_run(());
                 }
@@ -881,8 +927,6 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
                     if let Some(unseen) = form.error.try_set(Some(e.into())) {
                         let _ = savings.error.try_set(unseen.map(|e| (savings.pid, e)));
                     }
-                    let _ = savings.refresh().await;
-                    savings.send_waiting();
                     if pending.try_set(false).is_none() {
                         refocus([CREATE_BUTTON.to_owned()]);
                     }
@@ -1025,6 +1069,13 @@ fn GoalEditor(
             false
         }
     };
+    // Not only once the field is left: a click on the button does that, and
+    // would miss it when the message above it goes away.
+    Effect::watch(
+        move || (form.name.get(), form.target.get()),
+        move |_, _, _| form.error.set(None),
+        false,
+    );
     let priorities: Vec<(String, String)> = (1..=LOWEST_PRIORITY)
         .map(|p| (p.to_string(), p.to_string()))
         .collect();
@@ -1701,12 +1752,16 @@ mod tests {
         }
     }
 
+    fn ids(accounts: &[u128]) -> Vec<Uuid> {
+        accounts.iter().map(|&a| Uuid::from_u128(a)).collect()
+    }
+
     fn link(accounts: &[u128]) -> Write {
         let change = UpdateSavingsGoal {
-            account_ids: Some(accounts.iter().map(|&a| Uuid::from_u128(a)).collect()),
+            account_ids: Some(ids(accounts)),
             ..UpdateSavingsGoal::default()
         };
-        Write::Goal(Uuid::from_u128(9), change)
+        Write::Goal(Uuid::from_u128(9), change, ids(&[1]))
     }
 
     fn linked(state: &State) -> Vec<u128> {
@@ -1737,8 +1792,11 @@ mod tests {
             name: Some("Reise".into()),
             ..UpdateSavingsGoal::default()
         };
-        open.waiting
-            .extend([link(&[1]), link(&[2]), Write::Goal(Uuid::from_u128(9), rename)]);
+        open.waiting.extend([
+            link(&[1]),
+            link(&[2]),
+            Write::Goal(Uuid::from_u128(9), rename, ids(&[1])),
+        ]);
         open.settle(true);
         assert_eq!(linked(&open.shown()), [2]);
         open.settle(false);
@@ -1777,13 +1835,36 @@ mod tests {
             ..change()
         };
         assert!(!fits_without(Write::Delete(goal), 1));
-        assert!(!fits_without(Write::Goal(goal, priority), 1));
-        assert!(!fits_without(Write::Goal(goal, target), 1));
+        assert!(!fits_without(Write::Goal(goal, priority, ids(&[1])), 1));
+        assert!(!fits_without(Write::Goal(goal, target, ids(&[1])), 1));
         assert!(!fits_without(link(&[]), 1));
         assert!(!fits_without(link(&[1, 2]), 2));
         assert!(fits_without(link(&[1, 2]), 1));
-        assert!(fits_without(Write::Goal(goal, name), 1));
+        assert!(fits_without(Write::Goal(goal, name, ids(&[1])), 1));
         assert!(fits_without(Write::Delete(goal), 2));
+    }
+
+    #[test]
+    fn new_accounts_only_fit_a_goal_with_the_accounts_it_had() {
+        assert!(sync(&[1], &[]).stored.fits(&link(&[1, 2])));
+        assert!(!sync(&[1, 2], &[]).stored.fits(&link(&[2])));
+        let rename = UpdateSavingsGoal {
+            name: Some("Reise".into()),
+            ..UpdateSavingsGoal::default()
+        };
+        let rename = Write::Goal(Uuid::from_u128(9), rename, ids(&[1]));
+        assert!(sync(&[1, 2], &[]).stored.fits(&rename));
+    }
+
+    #[test]
+    fn an_answer_shows_whether_someone_else_changed_the_same() {
+        let State { accounts, goals } = sync(&[1], &[60]).stored;
+        let goal = || Saved::Goal(goals[0].clone());
+        let account = || Saved::Account(accounts[0].clone());
+        let same = sync(&[1], &[60]).stored;
+        assert!(same.agrees(&goal()) && same.agrees(&account()));
+        assert!(!sync(&[1, 2], &[60]).stored.agrees(&goal()));
+        assert!(!sync(&[1], &[50]).stored.agrees(&account()));
     }
 
     #[test]
