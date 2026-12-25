@@ -15,6 +15,7 @@ pub fn Input(
     #[prop(optional, into)] class: String,
     #[prop(optional)] required: bool,
     #[prop(optional, into)] step: Option<&'static str>,
+    #[prop(optional, into)] readonly: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <input
@@ -25,6 +26,7 @@ pub fn Input(
             autocomplete=autocomplete
             required=required
             step=step
+            readonly=move || readonly.get()
             prop:value=move || value.get()
             on:input=move |ev| value.set(event_target_value(&ev))
         />

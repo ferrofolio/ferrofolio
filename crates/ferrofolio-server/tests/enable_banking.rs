@@ -1470,3 +1470,26 @@ fn enable_banking_settings_are_checked() {
     assert!(config(&[("ENABLE_BANKING_URL", "http://eb.example")]).is_err());
     assert!(config(&[("ENABLE_BANKING_URL", "http://127.0.0.1:9000")]).is_ok());
 }
+
+#[tokio::test]
+async fn a_renamed_account_keeps_its_name_when_the_bank_is_read_and_renewed() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connection = s.connect_bank(&m, &c).await;
+    let giro = s.path_to(&c, "Girokonto").await;
+    let uri = format!("{}{giro}", c.base);
+    let rename = json!({"name": "Haushaltskonto"});
+    s.ok(Method::PATCH, &uri, t, Some(rename)).await;
+
+    let sync = format!("{}/connections/{connection}/sync", c.base);
+    s.ok(Method::POST, &sync, t, None).await;
+    assert_eq!(s.ok(Method::GET, &uri, t, None).await["name"], "Haushaltskonto");
+
+    assert_ne!(s.connect_bank(&m, &c).await, connection);
+    let accounts = s.ok(Method::GET, &format!("{}/accounts", c.base), t, None).await;
+    let names: Vec<_> = accounts.as_array().unwrap().iter().map(|a| &a["name"]).collect();
+    assert_eq!(names, ["Haushaltskonto", "Tagesgeld"]);
+    assert_eq!(s.path_to(&c, "Haushaltskonto").await, giro);
+}
