@@ -100,6 +100,7 @@ mod tests {
              INSERT INTO accounts (id, portfolio_id, name, kind, currency, archived) VALUES
                  ('giro', 'p', 'Giro', 'checking', 'EUR', 0),
                  ('cash', 'p', 'Cash', 'cash', 'EUR', 0),
+                 ('cashusd', 'p', 'Cash in dollars', 'cash', 'USD', 0),
                  ('old', 'p', 'Old', 'cash', 'EUR', 1),
                  ('savings', 'p', 'Savings', 'savings', 'EUR', 0),
                  ('dollars', 'p', 'A dollar account', 'savings', 'USD', 0),
@@ -147,7 +148,7 @@ mod tests {
             .fetch_all(&pool)
             .await
             .unwrap();
-        assert_eq!(new.len(), 3);
+        assert_eq!(new.len(), 4);
         assert!(
             new.iter()
                 .all(|id| uuid::Uuid::parse_str(id).is_ok_and(|u| u.to_string() == *id))
@@ -177,10 +178,11 @@ mod tests {
             goals,
             [
                 goal("costs", 2, "0.00", "EUR"),
+                // A goal has one currency, so the others get their own.
+                goal("Running costs (USD)", 2, "0.00", "USD"),
                 goal("costs2", 2, "0.00", "EUR"),
                 goal("emergency", 1, "7500.50", "EUR"),
                 goal("holiday", 2, "5000", "EUR"),
-                // A goal has one currency, so the others get their own.
                 goal("Holiday (USD)", 2, "0.00", "USD"),
                 goal("car", 1, "20000", "EUR"),
                 goal("trip", 2, "0.00", "USD"),
@@ -209,6 +211,7 @@ mod tests {
                 link("Holiday (USD)", "dollars", 0),
                 link("Mixed (USD)", "dollars", 0),
                 link("Moved to francs (USD)", "oldusd", 0),
+                link("Running costs (USD)", "cashusd", 0),
                 link("car", "depot", 0),
                 // Accounts without rules belonged to the first reserve for
                 // their kind.

@@ -28,7 +28,7 @@ ALTER TABLE accounts ADD COLUMN goal_weighting TEXT NOT NULL DEFAULT 'by_target'
 
 -- Cash accounts without rules belonged to the first reserve for their kind.
 CREATE VIEW reserve_links AS
-SELECT al.reserve_id, a.id AS account_id, a.name, a.currency, a.archived, 1 AS has_rule,
+SELECT al.reserve_id, a.id AS account_id, a.name, a.currency, a.archived,
        CASE WHEN al.type = 'fixed' AND NOT a.archived THEN CAST(al.value AS REAL) END AS fixed
 FROM allocations al
 JOIN accounts a ON a.id = al.account_id
@@ -42,14 +42,14 @@ SELECT (SELECT r.id FROM reserves r
                   ELSE 'cashflow'
               END
         ORDER BY r.created_at, r.id LIMIT 1),
-       a.id, a.name, a.currency, a.archived, 0, NULL
+       a.id, a.name, a.currency, a.archived, NULL
 FROM accounts a
 WHERE a.kind IN ('checking', 'cash', 'savings', 'fixed_term')
   AND NOT a.archived
   AND NOT EXISTS (SELECT 1 FROM allocations al WHERE al.account_id = a.id);
 
--- A goal has one currency. A reserve with rules for accounts in others becomes
--- several goals.
+-- A goal has one currency. A reserve with accounts in others becomes several
+-- goals.
 CREATE TABLE reserve_goals AS
 WITH named AS (
     SELECT r.*, COALESCE(
@@ -66,7 +66,7 @@ SELECT lower(printf('%s-%s-4%s-8%s-%s', hex(randomblob(4)), hex(randomblob(2)),
                     substr(hex(randomblob(2)), 2), substr(hex(randomblob(2)), 2), hex(randomblob(6)))),
        n.id, substr(n.name, 1, 94) || ' (' || l.currency || ')', NULL, l.currency
 FROM named n
-JOIN (SELECT DISTINCT reserve_id, currency FROM reserve_links WHERE has_rule) l
+JOIN (SELECT DISTINCT reserve_id, currency FROM reserve_links) l
     ON l.reserve_id = n.id AND l.currency <> n.currency;
 
 INSERT INTO savings_goals

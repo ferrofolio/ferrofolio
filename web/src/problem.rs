@@ -472,6 +472,10 @@ pub fn backend_message(message: &str) -> Problem {
         ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
         ("account not found", "Dieses Konto gibt es nicht mehr."),
         (
+            "portfolio not found",
+            "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
+        ),
+        (
             "name is longer than 100 characters",
             "Der Name darf höchstens 100 Zeichen lang sein.",
         ),
@@ -794,6 +798,10 @@ mod tests {
         for (message, text) in [
             ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
             ("account not found", "Dieses Konto gibt es nicht mehr."),
+            (
+                "portfolio not found",
+                "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
+            ),
             (
                 "name is longer than 100 characters",
                 "Der Name darf höchstens 100 Zeichen lang sein.",

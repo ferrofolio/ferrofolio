@@ -236,7 +236,13 @@ pub fn Shell() -> impl IntoView {
     provide_context(portfolios);
     let savings = SavingsStores::new();
     let savings_error = savings.error;
-    provide_context(savings);
+    provide_context(savings.clone());
+    let unload_listener = window_event_listener(leptos::ev::beforeunload, move |ev| {
+        if savings.unsaved() {
+            ev.prevent_default();
+        }
+    });
+    on_cleanup(move || unload_listener.remove());
     Effect::new(move |_| {
         page.track();
         portfolios.selected.track();

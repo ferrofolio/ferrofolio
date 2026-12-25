@@ -85,6 +85,12 @@ impl Error {
         self.status == 401 && self.code != FOREIGN
     }
 
+    /// The backend decided against the request, so nothing has changed. After
+    /// any other error it may have.
+    pub fn is_refusal(&self) -> bool {
+        (400..500).contains(&self.status) && self.code != FOREIGN
+    }
+
     /// The backend says that this login cannot see what was asked for.
     pub fn is_out_of_reach(&self) -> bool {
         matches!(self.status, 401 | 403 | 404) && self.code != FOREIGN
