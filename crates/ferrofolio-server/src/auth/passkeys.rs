@@ -578,7 +578,7 @@ pub async fn delete_credential(
     Path(id): Path<Uuid>,
 ) -> ApiResult<StatusCode> {
     super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
-    let mut tx = state.db.begin().await?;
+    let mut tx = begin_immediate(&state).await?;
     // Only methods this server accepts count: a password row is useless when
     // password sign-in is off, and so on.
     let (count,): (i64,) = sqlx::query_as(
