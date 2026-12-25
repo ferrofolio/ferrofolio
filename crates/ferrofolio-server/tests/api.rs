@@ -1527,7 +1527,7 @@ async fn a_change_waits_for_another_one_to_finish() {
     let alice = s.user("alice", None).await;
     let bob = s.user("bob", Some(&s.invite(&alice).await)).await;
     let (base, ids) = portfolio_with(&s, &alice, &[("Tagesgeld", "savings", "100")]).await;
-    let account = format!("{base}/accounts/{}", ids[0]);
+    let savings = format!("{base}/accounts/{}", ids[0]);
     let meanwhile = async |method: Method, uri: String, body: Value| {
         let other = s.db.begin_with("BEGIN IMMEDIATE").await.unwrap();
         let finish = async {
@@ -1543,13 +1543,13 @@ async fn a_change_waits_for_another_one_to_finish() {
         ("balances", json!({"amount": "200", "as_of": "2026-01-01"})),
         ("bookings", json!({"kind": "deposit", "amount": "5"})),
     ] {
-        let list = format!("{account}/{list}");
+        let list = format!("{savings}/{list}");
         let new = meanwhile(Method::POST, list.clone(), new).await;
         let uri = format!("{list}/{}", new["id"].as_str().unwrap());
         meanwhile(Method::DELETE, uri, Value::Null).await;
     }
     let interest = json!({"interest": {"rate": "3", "interval": "monthly", "auto_book": true}});
-    meanwhile(Method::PATCH, account, interest).await;
+    meanwhile(Method::PATCH, savings, interest).await;
 
     let bob = s.get("/api/v1/auth/me", &bob).await.body["id"].clone();
     let share = json!({"username": "bob", "role": "editor"});
