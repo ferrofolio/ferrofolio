@@ -1,4 +1,6 @@
+use leptos::html::Span;
 use leptos::prelude::*;
+use leptos::wasm_bindgen::JsCast;
 
 use super::cn;
 
@@ -78,5 +80,48 @@ pub fn Button(
         >
             {children()}
         </button>
+    }
+}
+
+/// Deletes something for good, so it asks: the first click only changes the
+/// text, the second one runs it. Going elsewhere takes the question back.
+#[component]
+pub fn DeleteButton(
+    #[prop(default = "Löschen")] label: &'static str,
+    #[prop(default = "Wirklich löschen?")] question: &'static str,
+    #[prop(default = ButtonVariant::Ghost)] variant: ButtonVariant,
+    on_delete: Callback<()>,
+) -> impl IntoView {
+    let asking = RwSignal::new(false);
+    let place = NodeRef::<Span>::new();
+    let click = move |ev: leptos::ev::MouseEvent| {
+        if !asking.get_untracked() {
+            asking.set(true);
+            // Safari does not focus a clicked button, and one without the
+            // focus cannot lose it.
+            if let Some(button) = place
+                .get_untracked()
+                .and_then(|p| p.first_element_child())
+                .and_then(|b| b.dyn_into::<web_sys::HtmlElement>().ok())
+            {
+                let _ = button.focus();
+            }
+        } else if ev.detail() < 2 {
+            // Not the second half of a double click.
+            asking.set(false);
+            on_delete.run(());
+        }
+    };
+    view! {
+        <span
+            node_ref=place
+            on:focusout=move |_| asking.set(false)
+            // Holding Enter would click again and again.
+            on:keydown=move |ev| if ev.repeat() { ev.prevent_default() }
+        >
+            <Button variant size=ButtonSize::Sm on_click=Callback::new(click)>
+                <span aria-live="polite">{move || if asking.get() { question } else { label }}</span>
+            </Button>
+        </span>
     }
 }
