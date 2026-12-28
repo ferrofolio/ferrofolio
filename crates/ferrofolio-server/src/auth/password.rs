@@ -1,15 +1,19 @@
 //! Password hashing with Argon2id (default parameters of the `argon2`
-//! crate). Hashing runs on the blocking pool so it never stalls requests.
+//! crate). Hashing runs on the blocking pool so it never stalls requests,
+//! and only a few times at once: each hash takes 19 MiB, and anyone can ask
+//! for one by trying to sign in.
 
 use std::collections::{BTreeSet, HashSet};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use anyhow::Context;
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
 use ferrofolio_types::password::{MIN_LENGTH, is_long_enough};
+use tokio::sync::Semaphore;
 
+use super::pending::LoginLimiter;
 use crate::error::{ApiResult, AppError};
 
 pub const MAX_LENGTH: usize = 1024;
@@ -55,12 +59,11 @@ pub fn validate(password: &str) -> ApiResult<()> {
 pub async fn check_strength(password: &str, personal: &[&str]) -> ApiResult<()> {
     let password = password.to_owned();
     let personal: Vec<String> = personal.iter().map(|&p| p.to_owned()).collect();
-    let hard = tokio::task::spawn_blocking(move || {
+    let hard = run(move || {
         let personal: Vec<&str> = personal.iter().map(String::as_str).collect();
         is_hard_to_guess(&password, &personal)
     })
-    .await
-    .context("password strength task failed")?;
+    .await?;
     if hard { Ok(()) } else { Err(AppError::WeakPassword) }
 }
 
@@ -162,10 +165,31 @@ fn with_umlauts(word: &str) -> String {
         .replace("ss", "ß")
 }
 
+/// Fewer than the attempts a limiter allows, so that correct passwords being
+/// checked at the same time do not use them up on their own.
+const MAX_SLOTS: usize = 8;
+
+fn slots() -> usize {
+    std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(MAX_SLOTS)
+}
+
+/// Runs password work on the blocking pool once a slot is free. The work
+/// itself holds the slot, since it goes on when the client hangs up.
+async fn run<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> anyhow::Result<T> {
+    static SLOTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(slots())));
+    let slot = SLOTS.clone().acquire_owned().await?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        work()
+    })
+    .await
+    .context("password task failed")
+}
+
 pub async fn hash(password: String) -> anyhow::Result<String> {
-    tokio::task::spawn_blocking(move || hash_blocking(&password))
-        .await
-        .context("password hashing task failed")?
+    run(move || hash_blocking(&password)).await?
 }
 
 fn hash_blocking(password: &str) -> anyhow::Result<String> {
@@ -175,10 +199,20 @@ fn hash_blocking(password: &str) -> anyhow::Result<String> {
         .map_err(|e| anyhow::anyhow!("cannot hash password: {e}"))
 }
 
+/// The attempts that a password check counts towards.
+pub struct Attempts {
+    pub limiter: Arc<LoginLimiter>,
+    pub key: String,
+}
+
 /// Checks `password` against a stored hash. Without a hash (unknown user)
 /// it verifies against a dummy hash, so both cases take the same time.
-pub async fn verify(stored: Option<String>, password: String) -> anyhow::Result<bool> {
-    tokio::task::spawn_blocking(move || {
+pub async fn verify(stored: Option<String>, password: String, attempts: Option<Attempts>) -> ApiResult<()> {
+    run(move || {
+        // Only now, as a request that gives up while it waits guesses nothing.
+        if attempts.as_ref().is_some_and(|a| !a.limiter.attempt(&a.key)) {
+            return Err(AppError::TooManyAttempts);
+        }
         let known = stored.is_some();
         let stored = match stored {
             Some(s) => s,
@@ -189,10 +223,15 @@ pub async fn verify(stored: Option<String>, password: String) -> anyhow::Result<
         let ok = Argon2::default()
             .verify_password(password.as_bytes(), &parsed)
             .is_ok();
-        Ok(known && ok)
+        if !(known && ok) {
+            return Err(AppError::BadCredentials);
+        }
+        if let Some(a) = attempts {
+            a.limiter.succeeded(&a.key);
+        }
+        Ok(())
     })
-    .await
-    .context("password verification task failed")?
+    .await?
 }
 
 fn dummy_hash() -> anyhow::Result<&'static str> {
@@ -213,12 +252,34 @@ mod tests {
         let h = hash("correct horse battery".into()).await.unwrap();
         assert!(h.starts_with("$argon2id$"));
         assert!(
-            verify(Some(h.clone()), "correct horse battery".into())
+            verify(Some(h.clone()), "correct horse battery".into(), None)
                 .await
-                .unwrap()
+                .is_ok()
         );
-        assert!(!verify(Some(h), "wrong password".into()).await.unwrap());
-        assert!(!verify(None, "anything at all".into()).await.unwrap());
+        for (stored, wrong) in [(Some(h), "wrong password"), (None, "ferrofolio-dummy-password")] {
+            let refused = verify(stored, wrong.into(), None).await;
+            assert!(matches!(refused, Err(AppError::BadCredentials)));
+        }
+    }
+
+    #[tokio::test]
+    async fn only_as_much_runs_at_once_as_there_are_slots() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static RUNNING: AtomicUsize = AtomicUsize::new(0);
+        static PEAK: AtomicUsize = AtomicUsize::new(0);
+        let work = || {
+            PEAK.fetch_max(RUNNING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            RUNNING.fetch_sub(1, Ordering::SeqCst);
+        };
+        // A client that hangs up does not stop its work, so it must not
+        // free the slot either.
+        for _ in 0..slots() * 2 {
+            let gone = tokio::time::timeout(std::time::Duration::from_millis(1), run(work));
+            let _ = gone.await;
+        }
+        futures_util::future::join_all((0..slots() * 4).map(|_| run(work))).await;
+        assert!(PEAK.load(Ordering::SeqCst) <= slots());
     }
 
     #[test]
