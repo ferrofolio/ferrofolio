@@ -29,6 +29,7 @@ use crate::ui::{
     Separator,
 };
 
+const NAME_HINT: &str = "Bitte einen Namen eingeben.";
 const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
 const GOALS_CHANGED: &str = "Die Sparziele haben sich inzwischen geändert. Bitte versuche es noch einmal.";
 
@@ -1009,6 +1010,9 @@ fn EditGoal(savings: Savings, goal: SavingsGoal, delete: Callback<()>) -> impl I
             change=Callback::new(move |g| savings.change_goal(g))
             submit=Callback::new(|_| ())
         >
+            // Changes save themselves, but without a submit button browsers
+            // ignore Enter in a form with several fields.
+            <button type="submit" hidden></button>
             <Button variant=ButtonVariant::Outline class="text-destructive" on_click=Callback::new(confirm)>
                 {move || if confirming.get() { "Wirklich löschen?" } else { "Löschen" }}
             </Button>
@@ -1048,14 +1052,6 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
             id: Uuid::new_v4(),
             ..draft.get_untracked()
         };
-        if goal.name.is_empty() {
-            form.error.set(Some("Bitte einen Namen eingeben.".into()));
-            return;
-        }
-        if goal.target.amount.is_zero() {
-            form.error.set(Some(TARGET_HINT.into()));
-            return;
-        }
         savings.save(Write::Create(goal));
         close.run(());
     };
@@ -1085,6 +1081,13 @@ fn goal_currencies(accounts: &[Account], own: Currency) -> Vec<Currency> {
     list
 }
 
+/// What is wrong with the text fields of a goal's editor.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+struct FieldErrors {
+    name: Option<&'static str>,
+    target: Option<&'static str>,
+}
+
 /// The text fields of a goal's editor, next to the goal they belong to.
 #[derive(Clone, Copy)]
 struct GoalForm {
@@ -1093,6 +1096,8 @@ struct GoalForm {
     target: RwSignal<String>,
     currency: RwSignal<String>,
     priority: RwSignal<String>,
+    field_errors: RwSignal<FieldErrors>,
+    /// What belongs to no field, such as a refused save.
     error: RwSignal<Option<Problem>>,
 }
 
@@ -1113,6 +1118,7 @@ impl GoalForm {
             target: RwSignal::new(amount_text(&start)),
             currency: RwSignal::new(start.target.currency.to_string()),
             priority: RwSignal::new(start.priority.to_string()),
+            field_errors: RwSignal::default(),
             error: RwSignal::new(None),
         };
         // Only what has changed, so text being typed elsewhere stays.
@@ -1147,26 +1153,34 @@ impl GoalForm {
         })
     }
 
-    /// The goal with what the fields say. An empty field is fine as long as
-    /// the goal has nothing there either.
-    fn read(&self) -> Result<SavingsGoal, &'static str> {
+    /// The goal with what the fields say. Until the form is submitted, an
+    /// empty field is fine as long as the goal has nothing there either.
+    fn read(&self, submitted: bool) -> Result<SavingsGoal, FieldErrors> {
         let mut goal = self.goal.get_untracked();
+        let mut errors = FieldErrors::default();
         let name = self.name.get_untracked().trim().to_owned();
-        if name.is_empty() && !goal.name.is_empty() {
-            return Err("Bitte einen Namen eingeben.");
+        if name.is_empty() && (submitted || !goal.name.is_empty()) {
+            errors.name = Some(NAME_HINT);
         }
         goal.name = name;
         let target = self.target.get_untracked();
-        if !(target.trim().is_empty() && goal.target.amount.is_zero()) {
-            goal.target.amount = parse_amount(&target)
+        if submitted || !target.trim().is_empty() || !goal.target.amount.is_zero() {
+            let amount = parse_amount(&target)
                 .map(|v| v.round_dp(2).normalize())
-                .filter(|v| *v > Decimal::ZERO)
-                .ok_or(TARGET_HINT)?;
+                .filter(|v| *v > Decimal::ZERO);
+            match amount {
+                Some(amount) => goal.target.amount = amount,
+                None => errors.target = Some(TARGET_HINT),
+            }
         }
         if let Ok(priority) = self.priority.get_untracked().parse() {
             goal.priority = priority;
         }
-        Ok(goal)
+        if errors == FieldErrors::default() {
+            Ok(goal)
+        } else {
+            Err(errors)
+        }
     }
 }
 
@@ -1181,7 +1195,7 @@ fn GoalEditor(
     children: Children,
 ) -> impl IntoView {
     let id = form.goal.with_untracked(|g| g.id);
-    let apply = move || match form.read() {
+    let apply = move |submitted: bool| match form.read(submitted) {
         Ok(goal) => {
             form.error.set(None);
             let moves = form.goal.with_untracked(|g| g.priority != goal.priority);
@@ -1192,7 +1206,16 @@ fn GoalEditor(
             true
         }
         Err(e) => {
-            form.error.set(Some(e.into()));
+            form.error.set(None);
+            // A mark from submitting stays until its own field is edited.
+            form.field_errors.update(|shown| {
+                shown.name = e.name.or(shown.name);
+                shown.target = e.target.or(shown.target);
+            });
+            if submitted {
+                let field = if e.name.is_some() { "name" } else { "target" };
+                focus_later([field_id(field, id)]);
+            }
             false
         }
     };
@@ -1203,6 +1226,18 @@ fn GoalEditor(
         move |_, _, _| form.error.set(None),
         false,
     );
+    Effect::watch(
+        move || form.name.track(),
+        move |_, _, _| form.field_errors.update(|e| e.name = None),
+        false,
+    );
+    Effect::watch(
+        move || form.target.track(),
+        move |_, _, _| form.field_errors.update(|e| e.target = None),
+        false,
+    );
+    let name_error = Memo::new(move |_| form.field_errors.get().name);
+    let target_error = Memo::new(move |_| form.field_errors.get().target);
     let priorities: Vec<(String, String)> = (1..=LOWEST_PRIORITY)
         .map(|p| (p.to_string(), p.to_string()))
         .collect();
@@ -1228,7 +1263,7 @@ fn GoalEditor(
         } else {
             "sm:grid-cols-[2fr_1.2fr_1fr]"
         };
-        format!("grid gap-5 rounded-lg border p-4 {columns}")
+        format!("grid items-start gap-5 rounded-lg border p-4 {columns}")
     };
     view! {
         <form
@@ -1237,22 +1272,36 @@ fn GoalEditor(
                 // Leaving the page with text in a field fires this as well,
                 // when the form is already gone.
                 if !form.name.is_disposed() {
-                    apply();
+                    apply(false);
                 }
             }
             on:submit=move |ev| {
                 ev.prevent_default();
-                if apply() {
+                if apply(true) {
                     submit.run(());
                 }
             }
         >
             <Field label="Name" r#for=field_id("name", id)>
-                <Input id=field_id("name", id) value=form.name placeholder="z. B. Urlaub" />
+                <Input
+                    id=field_id("name", id)
+                    value=form.name
+                    placeholder="z. B. Urlaub"
+                    invalid=Signal::derive(move || name_error.get().is_some())
+                    described_by=Signal::derive(move || name_error.get().map(|_| field_id("name-error", id)))
+                />
+                <FieldError id=field_id("name-error", id) message=name_error />
             </Field>
             <div class="grid gap-2">
                 <Label r#for=field_id("target", id)>{target_label}</Label>
-                <Input id=field_id("target", id) value=form.target placeholder="1.000" />
+                <Input
+                    id=field_id("target", id)
+                    value=form.target
+                    placeholder="1.000"
+                    invalid=Signal::derive(move || target_error.get().is_some())
+                    described_by=Signal::derive(move || target_error.get().map(|_| field_id("target-error", id)))
+                />
+                <FieldError id=field_id("target-error", id) message=target_error />
             </div>
             {move || choice().then(|| {
                 let options: Vec<(String, String)> =
@@ -1284,6 +1333,16 @@ fn GoalEditor(
             </Show>
             <div class="flex gap-2 sm:col-span-full">{children()}</div>
         </form>
+    }
+}
+
+#[component]
+fn FieldError(id: String, #[prop(into)] message: Signal<Option<&'static str>>) -> impl IntoView {
+    move || {
+        let id = id.clone();
+        message
+            .get()
+            .map(|text| view! { <p id=id role="alert" class="text-destructive text-xs">{text}</p> })
     }
 }
 
@@ -2316,19 +2375,61 @@ mod tests {
         assert_eq!(goal_currencies(&accounts, chf), [chf]);
     }
 
+    fn form_for(goal: &SavingsGoal) -> GoalForm {
+        GoalForm {
+            goal: Signal::stored(goal.clone()),
+            name: RwSignal::new(goal.name.clone()),
+            target: RwSignal::new("100".into()),
+            currency: RwSignal::new("EUR".into()),
+            priority: RwSignal::new("2".into()),
+            field_errors: RwSignal::default(),
+            error: RwSignal::new(None),
+        }
+    }
+
+    #[test]
+    fn every_wrong_field_of_a_goal_is_named() {
+        let owner = Owner::new();
+        owner.set();
+        let form = form_for(&sync(&[1], &[]).stored.goals[0]);
+        let wrong = |name: &str, target: &str| {
+            form.name.set(name.into());
+            form.target.set(target.into());
+            form.read(false).err()
+        };
+        let errors = |name, target| Some(FieldErrors { name, target });
+        assert_eq!(wrong("Urlaub", "100"), None);
+        assert_eq!(wrong(" ", "100"), errors(Some(NAME_HINT), None));
+        for target in ["", "0", "-5", "viel"] {
+            assert_eq!(wrong("Urlaub", target), errors(None, Some(TARGET_HINT)));
+            assert_eq!(wrong("", target), errors(Some(NAME_HINT), Some(TARGET_HINT)));
+        }
+    }
+
+    #[test]
+    fn a_new_goal_may_have_empty_fields_until_it_is_submitted() {
+        let owner = Owner::new();
+        owner.set();
+        let mut goal = sync(&[1], &[]).stored.goals.remove(0);
+        goal.name = String::new();
+        goal.target = Money::zero(Currency::EUR);
+        let form = form_for(&goal);
+        form.target.set(String::new());
+        assert!(form.read(false).is_ok());
+        let both = FieldErrors {
+            name: Some(NAME_HINT),
+            target: Some(TARGET_HINT),
+        };
+        assert_eq!(form.read(true), Err(both));
+    }
+
     #[test]
     fn another_currency_takes_the_accounts_off_a_goal() {
         let owner = Owner::new();
         owner.set();
         let goal = sync(&[1, 2], &[]).stored.goals.remove(0);
-        let form = GoalForm {
-            goal: Signal::stored(goal.clone()),
-            name: RwSignal::new(goal.name.clone()),
-            target: RwSignal::new("100 $".into()),
-            currency: RwSignal::new("EUR".into()),
-            priority: RwSignal::new("2".into()),
-            error: RwSignal::new(None),
-        };
+        let form = form_for(&goal);
+        form.target.set("100 $".into());
         assert_eq!(form.in_other_currency(), None);
         form.currency.set("USD".into());
         let changed = form.in_other_currency().unwrap();
@@ -2336,7 +2437,7 @@ mod tests {
         assert!(changed.account_ids.is_empty());
         // Until that is applied, the other fields belong to the old currency.
         form.target.set("200".into());
-        let read = form.read().unwrap();
+        let read = form.read(false).unwrap();
         assert_eq!(read.target.to_string(), "200 EUR");
         assert_eq!(read.account_ids, goal.account_ids);
     }
