@@ -23,7 +23,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{clean_optional, from_db, parse_uuid, to_db};
+use crate::util::{check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -264,7 +264,8 @@ const CENT: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
 fn positive(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v <= Decimal::ZERO => Err(AppError::invalid(format!("{field} must be greater than zero"))),
-        other => Ok(other.map(|v| v.normalize())),
+        Some(v) => Ok(Some(check_figure(field, v)?.normalize())),
+        None => Ok(None),
     }
 }
 
@@ -272,7 +273,8 @@ fn non_negative(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v < Decimal::ZERO => Err(AppError::invalid(format!("{field} must not be negative"))),
         Some(v) if v.is_zero() => Ok(None),
-        other => Ok(other.map(|v| v.normalize())),
+        Some(v) => Ok(Some(check_figure(field, v)?.normalize())),
+        None => Ok(None),
     }
 }
 
@@ -317,7 +319,7 @@ pub(crate) async fn record(
     source: &str,
     external_id: Option<&str>,
 ) -> ApiResult<Option<Transaction>> {
-    let d = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let d = day_or_today(req.day)?;
     let quantity = positive("quantity", req.quantity)?;
     let price = positive("price", req.price)?;
     let amount = positive("amount", req.amount)?;
@@ -328,7 +330,8 @@ pub(crate) async fn record(
         TransactionKind::Buy | TransactionKind::Sell => {
             let q = quantity.ok_or_else(|| AppError::invalid("quantity is required for buys and sells"))?;
             let too_large = || AppError::invalid("quantity and price are too large");
-            let gross = |p: Decimal| q.checked_mul(p).map(|g| g.round_dp(2)).ok_or_else(too_large);
+            let gross =
+                |p: Decimal| check_figure("amount", q.checked_mul(p).ok_or_else(too_large)?.round_dp(2));
             match (price, amount) {
                 (Some(p), Some(a)) if (gross(p)? - a).abs() > CENT => {
                     return Err(AppError::invalid(

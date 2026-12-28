@@ -115,6 +115,8 @@ fn message_text(m: &str) -> String {
         "kein gültiges Datum".into()
     } else if m.ends_with("is not a number") {
         format!("„{}“ ist keine Zahl", quoted())
+    } else if m.ends_with("is too large") {
+        format!("„{}“ ist zu groß", quoted())
     } else if m.ends_with("is not an ISIN") {
         format!("„{}“ ist keine ISIN", quoted())
     } else if m == "no ISIN and no name" {

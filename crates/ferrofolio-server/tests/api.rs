@@ -1535,6 +1535,108 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
 }
 
 #[tokio::test]
+async fn dates_and_amounts_beyond_anything_real_are_refused() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(
+        &s,
+        &t,
+        &[("Giro", "checking", "100"), ("Depot", "brokerage", "0")],
+    )
+    .await;
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{}/holdings", ids[1]),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "0"}),
+        )
+        .await;
+    let holding = format!("{base}/holdings/{}", holding.body["id"].as_str().unwrap());
+    let giro = format!("{base}/accounts/{}", ids[0]);
+
+    // The date field of a browser makes the year 26 out of "28.12.26".
+    for day in ["0026-12-28", "2201-01-01", "+262000-01-01"] {
+        for (method, uri, body) in [
+            (
+                Method::POST,
+                format!("{giro}/balances"),
+                json!({"amount": "5", "as_of": day}),
+            ),
+            (
+                Method::POST,
+                format!("{giro}/bookings"),
+                json!({"kind": "deposit", "amount": "5", "day": day}),
+            ),
+            (
+                Method::POST,
+                format!("{holding}/transactions"),
+                json!({"kind": "buy", "quantity": "1", "price": "5", "day": day}),
+            ),
+            (
+                Method::PATCH,
+                holding.clone(),
+                json!({"price": "5", "price_as_of": day}),
+            ),
+            (
+                Method::POST,
+                format!("{base}/accounts/{}/holdings", ids[1]),
+                json!({"name": "SAP", "asset_class": "stock", "quantity": "1", "price": "5", "price_as_of": day}),
+            ),
+        ] {
+            let res = s.send(method, &uri, Some(&t), Some(body)).await;
+            assert_eq!(res.status, 422, "{uri} {day}: {}", res.body);
+        }
+    }
+
+    // Two of these could no longer be added up, and then the overview of the
+    // portfolio would not open any more.
+    let huge = "70000000000000000000000000000";
+    for (uri, body) in [
+        (format!("{giro}/balances"), json!({"amount": huge})),
+        (format!("{giro}/balances"), json!({"amount": format!("-{huge}")})),
+        (
+            format!("{giro}/bookings"),
+            json!({"kind": "deposit", "amount": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "1", "price": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "100000000000", "price": "100000000000"}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "dividend", "amount": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "dividend", "amount": "1", "taxes": huge}),
+        ),
+    ] {
+        let res = s.post(&uri, Some(&t), body).await;
+        assert_eq!(res.status, 422, "{uri}: {}", res.body);
+    }
+
+    let plan = json!({"name": "Plan", "amount": "1000000000000000", "interval": "monthly", "day_of_month": 1,
+        "account_id": ids[1], "start_date": "2026-12-01"});
+    let res = s.post(&format!("{base}/savings-plans"), Some(&t), plan).await;
+    assert_eq!(res.body["message"], "amount is too large", "{}", res.body);
+
+    let content = {
+        use base64::Engine;
+        let csv = format!("Datum;Betrag;Saldo\n28.12.2026;5,00;{huge}\n28.12.2026;{huge};5,00\n");
+        base64::engine::general_purpose::STANDARD.encode(csv)
+    };
+    let import = json!({"target": "bookings", "content": content});
+    let res = s.post(&format!("{giro}/import"), Some(&t), import).await;
+    assert_eq!(res.body["imported"], 1, "{}", res.body);
+    assert_eq!(res.body["errors"], 1, "{}", res.body);
+    assert_eq!(res.body["balances"], 0, "{}", res.body);
+}
+
+#[tokio::test]
 async fn openapi_lists_every_route_and_the_session_scheme() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;

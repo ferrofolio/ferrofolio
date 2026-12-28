@@ -47,6 +47,7 @@ fn dec(s: &str) -> ApiResult<Decimal> {
 }
 
 /// ECB rates by currency and day, for converting on past days.
+#[derive(Default)]
 pub(crate) struct Rates(HashMap<String, BTreeMap<NaiveDate, Decimal>>);
 
 impl Rates {

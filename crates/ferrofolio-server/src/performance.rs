@@ -156,8 +156,9 @@ fn combine(all: &[Series], base: Currency, rates: &Rates) -> Series {
             let Some((_, v)) = s.values.iter().rev().find(|(day, _)| *day <= d) else {
                 continue;
             };
-            match rates.convert(*v, s.currency.as_str(), base.as_str(), d) {
-                Some(v) => total += v,
+            let value = rates.convert(*v, s.currency.as_str(), base.as_str(), d);
+            match value.and_then(|v| total.checked_add(v)) {
+                Some(sum) => total = sum,
                 None => known = false,
             }
         }
@@ -284,6 +285,24 @@ pub async fn portfolio_performance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn days_that_cannot_be_added_up_are_left_out() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let currency: Currency = "EUR".parse().unwrap();
+        let series = |values| Series {
+            currency,
+            values,
+            flows: Vec::new(),
+        };
+        let huge = series(vec![(day(1), Decimal::ONE), (day(2), Decimal::MAX)]);
+        let sum = combine(
+            &[huge, series(vec![(day(1), Decimal::MAX - Decimal::ONE)])],
+            currency,
+            &Rates::default(),
+        );
+        assert_eq!(sum.values, [(day(1), Decimal::MAX)]);
+    }
 
     #[test]
     fn ranges_end_today() {

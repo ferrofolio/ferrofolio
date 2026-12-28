@@ -32,7 +32,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{from_db, to_db};
+use crate::util::{MAX_FIGURE, from_db, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -85,9 +85,11 @@ impl Row<'_> {
     fn number(&self, column: &Option<String>) -> Result<Option<Decimal>, String> {
         match self.get(column) {
             None => Ok(None),
-            Some(s) => parse::number(s, self.table.decimal_comma)
-                .map(Some)
-                .ok_or_else(|| format!("{:?} is not a number", s)),
+            Some(s) => match parse::number(s, self.table.decimal_comma) {
+                None => Err(format!("{s:?} is not a number")),
+                Some(n) if n.abs() > MAX_FIGURE => Err(format!("{s:?} is too large")),
+                Some(n) => Ok(Some(n)),
+            },
         }
     }
 }

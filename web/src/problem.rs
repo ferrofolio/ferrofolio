@@ -452,6 +452,10 @@ pub fn backend_message(message: &str) -> Problem {
             "this ISIN is already in the account",
             "Diese ISIN gibt es in diesem Depot schon. Stückzahl und Käufe änderst du an der vorhandenen Position.",
         ),
+        (
+            "dates must be between 1900 and 2200",
+            "Bitte prüfe das Datum: Das Jahr muss zwischen 1900 und 2200 liegen.",
+        ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
         (
             "name or holding_id is required",
@@ -526,6 +530,9 @@ pub fn backend_message(message: &str) -> Problem {
     if message.starts_with("username must be") {
         return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."
             .into();
+    }
+    if message.ends_with(" is too large") && message != "the request is too large" {
+        return "Eine der Zahlen ist zu groß.".into();
     }
     let with_details = [
         (
@@ -837,6 +844,12 @@ mod tests {
                 "name is longer than 100 characters",
                 "Der Name darf höchstens 100 Zeichen lang sein.",
             ),
+            (
+                "dates must be between 1900 and 2200",
+                "Bitte prüfe das Datum: Das Jahr muss zwischen 1900 und 2200 liegen.",
+            ),
+            ("amount is too large", "Eine der Zahlen ist zu groß."),
+            ("the request is too large", "the request is too large"),
             (
                 "the accounts must be in the target's currency",
                 "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
