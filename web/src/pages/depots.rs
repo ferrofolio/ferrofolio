@@ -204,7 +204,7 @@ pub fn missing_gain(depots: &[Account], holdings: &[Holding]) -> &'static str {
             .filter(|h| !is_empty(h) && depots.iter().any(|a| a.id == h.account_id))
     };
     if held().next().is_none() {
-        "Keine Positionen"
+        "Keine offenen Positionen"
     } else if held().all(|h| h.value.is_none()) {
         "Noch keine Kurse eingetragen"
     } else if held().all(|h| h.cost_basis.is_none()) {
@@ -819,13 +819,13 @@ mod tests {
     #[test]
     fn a_missing_gain_is_put_down_to_what_is_missing() {
         let a = depot(1, eur("0"));
-        let without = |price: bool, cost: bool| {
+        let without = |no_price: bool, no_cost: bool| {
             let mut h = holding(&a, "Apple", Some(1), "10", "80");
             h.gain = None;
-            if price {
+            if no_price {
                 (h.price, h.value, h.value_base) = (None, None, None);
             }
-            if cost {
+            if no_cost {
                 (h.cost_basis, h.cost_base) = (None, None);
             }
             h
@@ -848,11 +848,16 @@ mod tests {
             text(&[unpriced.clone(), no_cost.clone()]),
             "Kurs oder Einstand fehlt"
         );
-        assert_eq!(text(&[]), "Keine Positionen");
-        assert_eq!(text(std::slice::from_ref(&sold)), "Keine Positionen");
+        assert_eq!(text(&[]), "Keine offenen Positionen");
+        assert_eq!(text(std::slice::from_ref(&sold)), "Keine offenen Positionen");
         assert_eq!(text(&[sold, unpriced]), "Noch keine Kurse eingetragen");
-        // A position in an archived depot does not count.
-        assert_eq!(missing_gain(&[], &[no_cost]), "Keine Positionen");
+        let mut archived = a.clone();
+        archived.archived = true;
+        let holdings = [no_cost];
+        assert_eq!(
+            missing_gain(&depots(&[archived], &holdings), &holdings),
+            "Keine offenen Positionen"
+        );
     }
 
     #[test]
