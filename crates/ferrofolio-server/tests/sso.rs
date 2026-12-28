@@ -257,7 +257,6 @@ async fn oidc_login_creates_the_account_and_signs_in() {
     assert_eq!(me.body["display_name"], "Max F.");
     assert_eq!(me.body["is_admin"], true);
 
-    // Second login finds the same account.
     let (_, again) = s.sso(&p, "sub-1", "renamed", "").await;
     let me2 = s
         .send(
