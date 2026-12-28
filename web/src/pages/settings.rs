@@ -92,9 +92,10 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
         .system
         .get_untracked()
         .is_some_and(|(_, info)| info.demo.is_some());
-    let has_password = Memo::new(move |_| {
-        let is_password = |c: &Credential| c.kind == CredentialKind::Password;
-        matches!(creds.get(), Some(Ok(list)) if list.iter().any(is_password))
+    // A failed reload must not take away a form that is being filled in.
+    let has_password = Memo::new(move |last: Option<&bool>| match creds.get() {
+        Some(Ok(list)) => list.iter().any(|c| c.kind == CredentialKind::Password),
+        _ => last.copied().unwrap_or(false),
     });
     view! {
         <Card>
@@ -218,46 +219,52 @@ fn ChangePassword() -> impl IntoView {
     };
     let username = StoredValue::new(username);
     view! {
-        <Show
-            when=move || open.get()
-            fallback=move || view! {
-                <div>
-                    <Button id=CHANGE_PASSWORD variant=ButtonVariant::Outline on_click=Callback::new(show)>
-                        "Passwort ändern"
-                    </Button>
-                </div>
-            }
-        >
-            <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
-                // Tells password managers which login to update.
-                <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
-                <Field label="Aktuelles Passwort" r#for=CURRENT_PASSWORD>
-                    <PasswordInput
-                        id=CURRENT_PASSWORD
-                        label="Aktuelles Passwort"
-                        value=current
-                        visible=current_visible
-                        autocomplete="current-password"
-                        invalid=wrong
-                        described_by=Signal::derive(move || wrong.get().then_some("current-password-error"))
-                        readonly=busy
-                    />
-                    <Show when=move || wrong.get()>
-                        <p id="current-password-error" role="alert" class="text-destructive text-xs">
-                            "Das aktuelle Passwort ist falsch."
-                        </p>
-                    </Show>
-                </Field>
-                <NewPasswordFields form=new_password label="Neues Passwort" readonly=busy />
-                <ErrorAlert message=error.into() />
-                <div class="flex flex-wrap gap-2">
-                    <Button submit=true disabled=busy>"Passwort ändern"</Button>
-                    <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
-                </div>
-            </form>
-        </Show>
-        <div role="status" class="text-sm empty:hidden">
-            {move || changed.get().then_some("Passwort geändert. Alle anderen Sitzungen wurden abgemeldet.")}
+        <div>
+            <Show
+                when=move || open.get()
+                fallback=move || view! {
+                    <div>
+                        <Button id=CHANGE_PASSWORD variant=ButtonVariant::Outline on_click=Callback::new(show)>
+                            "Passwort ändern"
+                        </Button>
+                    </div>
+                }
+            >
+                <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
+                    // Tells password managers which login to update.
+                    <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
+                    <Field label="Aktuelles Passwort" r#for=CURRENT_PASSWORD>
+                        <PasswordInput
+                            id=CURRENT_PASSWORD
+                            label="Aktuelles Passwort"
+                            value=current
+                            visible=current_visible
+                            autocomplete="current-password"
+                            invalid=wrong
+                            described_by=Signal::derive(move || wrong.get().then_some("current-password-error"))
+                            readonly=busy
+                        />
+                        <Show when=move || wrong.get()>
+                            <p id="current-password-error" role="alert" class="text-destructive text-xs">
+                                "Das aktuelle Passwort ist falsch."
+                            </p>
+                        </Show>
+                    </Field>
+                    <NewPasswordFields form=new_password label="Neues Passwort" readonly=busy />
+                    <ErrorAlert message=error.into() />
+                    <div class="flex flex-wrap gap-2">
+                        <Button submit=true disabled=busy>"Passwort ändern"</Button>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                    </div>
+                </form>
+            </Show>
+            // Always on the page: screen readers miss a status that appears along
+            // with its text.
+            <div role="status" class="text-sm">
+                {move || changed.get().then(|| view! {
+                    <p class="mt-3">"Passwort geändert. Alle anderen Sitzungen wurden abgemeldet."</p>
+                })}
+            </div>
         </div>
     }
 }
