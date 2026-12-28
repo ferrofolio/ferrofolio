@@ -12,6 +12,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use ferrofolio_server::market::{Market, refresh_all};
 use ferrofolio_server::{Config, app, db};
 
 const WORLD: &str = "IE00BK5BQT80";
@@ -125,6 +126,8 @@ async fn mock() -> String {
 
 struct Server {
     app: Router,
+    db: sqlx::SqlitePool,
+    market: Market,
     dir: std::path::PathBuf,
     token: String,
 }
@@ -151,8 +154,11 @@ impl Server {
         .collect();
         let config = Config::from_lookup(|k| vars.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
+        let market = Market::new(&config.quotes).unwrap();
         let mut s = Server {
-            app: app::router(config, pool).unwrap(),
+            app: app::router(config, pool.clone()).unwrap(),
+            db: pool,
+            market,
             dir,
             token: String::new(),
         };
@@ -418,4 +424,95 @@ async fn prices_reach_back_to_the_first_trade() {
     assert_eq!(refresh().await, (json!(1), json!(0)));
     assert_eq!(first(&holding).await, day(3660));
     assert_eq!(refresh().await, (json!(0), json!(1)));
+}
+
+#[tokio::test]
+async fn a_portfolio_in_another_currency_gets_rates_without_foreign_accounts() {
+    let s = Server::new().await;
+    let (_, p) = s
+        .call(
+            Method::POST,
+            "/api/v1/portfolios",
+            Some(json!({"name": "Mine", "base_currency": "USD"})),
+        )
+        .await;
+    let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap());
+    let (_, cash) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            Some(json!({"name": "Giro", "kind": "checking", "currency": "EUR"})),
+        )
+        .await;
+    let balances = format!("{base}/accounts/{}/balances", cash["id"].as_str().unwrap());
+    s.call(Method::POST, &balances, Some(json!({"amount": "100"})))
+        .await;
+
+    s.call(Method::POST, &format!("{base}/quotes/refresh"), None)
+        .await;
+
+    let (_, history) = s.call(Method::GET, &format!("{base}/history"), None).await;
+    assert_eq!(history["currency"], "USD");
+    assert_eq!(history["points"][0]["value"], "125", "{history}");
+}
+
+/// Adds `isin` to a new depot, then pretends that its last `errors`
+/// refreshes failed, the latest of them `hours` ago.
+async fn failing(s: &Server, isin: &str, errors: i64, hours: i64) {
+    let (_, p) = s
+        .call(Method::POST, "/api/v1/portfolios", Some(json!({"name": "Mine"})))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", p["id"].as_str().unwrap());
+    let (_, depot) = s
+        .call(
+            Method::POST,
+            &format!("{base}/accounts"),
+            Some(json!({"name": "Depot", "kind": "brokerage"})),
+        )
+        .await;
+    s.call(
+        Method::POST,
+        &format!("{base}/accounts/{}/holdings", depot["id"].as_str().unwrap()),
+        Some(json!({"name": "X", "isin": isin, "asset_class": "etf", "quantity": "1"})),
+    )
+    .await;
+    let ago = |hours| {
+        (chrono::Utc::now() - chrono::Duration::hours(hours))
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    };
+    sqlx::query("UPDATE quote_sync_state SET errors = ?, last_attempt = ?, last_success = ?")
+        .bind(errors)
+        .bind(ago(hours))
+        .bind(ago(hours + 100))
+        .execute(&s.db)
+        .await
+        .unwrap();
+}
+
+async fn scheduled(s: &Server) -> (u32, usize) {
+    let report = refresh_all(&s.db, &s.market, None, chrono::Duration::minutes(10), false).await;
+    (report.updated, report.failed.len())
+}
+
+#[tokio::test]
+async fn the_schedule_retries_an_instrument_that_kept_failing_once_a_day() {
+    let s = Server::new().await;
+    failing(&s, WORLD, 10, 22).await;
+    assert_eq!(scheduled(&s).await, (0, 0), "tried less than a day ago");
+
+    failing(&s, WORLD, 10, 24).await;
+    assert_eq!(scheduled(&s).await, (1, 0));
+    let errors: i64 = sqlx::query_scalar("SELECT errors FROM quote_sync_state")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(errors, 0, "back on the normal schedule");
+}
+
+#[tokio::test]
+async fn an_instrument_nobody_knows_is_asked_for_once_a_day() {
+    let s = Server::new().await;
+    failing(&s, UNKNOWN, 10, 24).await;
+    assert_eq!(scheduled(&s).await, (0, 1));
+    assert_eq!(scheduled(&s).await, (0, 0), "not again the same day");
 }

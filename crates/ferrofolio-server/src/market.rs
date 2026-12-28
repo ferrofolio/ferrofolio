@@ -28,8 +28,11 @@ use crate::config::{MAX_HISTORY_DAYS, QuotesConfig};
 use crate::error::{ApiResult, AppError};
 use crate::portfolios::authorize;
 
-/// After this many failures in a row an instrument waits for a manual refresh.
+/// After this many failures in a row the schedule asks for an instrument only
+/// every [`RETRY_AFTER`].
 const MAX_ERRORS: i64 = 10;
+/// Less than a day, so a schedule that runs once a day never skips a turn.
+const RETRY_AFTER: chrono::Duration = chrono::Duration::hours(23);
 /// A manual refresh skips instruments refreshed this recently.
 const MIN_AGE: chrono::Duration = chrono::Duration::minutes(1);
 /// The scheduled refresh skips instruments refreshed this recently.
@@ -224,7 +227,7 @@ async fn targets(
                        WHERE h.instrument_id = i.id AND h.price_mode = 'auto' AND a.archived = 0
                          AND (? IS NULL OR a.portfolio_id = ?))
            AND (? IS NULL OR i.id = ?)
-           AND (? OR COALESCE(s.errors, 0) < ?)
+           AND (? OR COALESCE(s.errors, 0) < ? OR s.last_attempt < ?)
          ORDER BY i.key",
     )
     .bind(portfolio.map(|p| p.to_string()))
@@ -235,6 +238,7 @@ async fn targets(
     .bind(only)
     .bind(include_failing)
     .bind(MAX_ERRORS)
+    .bind(stamp(Utc::now() - RETRY_AFTER))
     .fetch_all(db)
     .await?;
     let fresh_since = stamp(Utc::now() - min_age);
@@ -484,14 +488,15 @@ async fn remember_symbol(db: &SqlitePool, instrument: &str, fetched: &Fetched) -
     Ok(())
 }
 
-/// Loads ECB rates when any account or quote is not in euro: 90 days the
+/// Loads ECB rates when any portfolio, account or quote is not in euro: 90 days the
 /// first time, then the daily file.
 async fn refresh_fx(db: &SqlitePool, market: &Market) -> anyhow::Result<()> {
     let Some(ecb) = &market.ecb else {
         return Ok(());
     };
     let needed: i64 = sqlx::query_scalar(
-        "SELECT (SELECT COUNT(*) FROM accounts WHERE currency <> 'EUR')
+        "SELECT (SELECT COUNT(*) FROM portfolios WHERE base_currency <> 'EUR')
+              + (SELECT COUNT(*) FROM accounts WHERE currency <> 'EUR')
               + (SELECT COUNT(*) FROM quotes WHERE currency <> 'EUR')",
     )
     .fetch_one(db)
