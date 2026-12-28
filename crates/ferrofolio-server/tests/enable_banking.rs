@@ -1805,6 +1805,50 @@ async fn a_portfolio_stays_until_its_consents_can_be_ended() {
 }
 
 #[tokio::test]
+async fn a_portfolio_stays_while_one_of_its_banks_cannot_be_reached() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    connect_as_member(&s, &c).await;
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let delete = s.call(Method::DELETE, &c.base, t, None);
+    let other = async {
+        hold.0.notified().await;
+        for _ in 0..100 {
+            if m.lock().unwrap().deleted.len() == 1 {
+                m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+                hold.1.notify_one();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the other bank had to wait");
+    };
+    let ((status, body, _), ()) = tokio::join!(delete, other);
+    assert_eq!(status, 502, "{body}");
+    let list = s
+        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+        .await;
+    let mut states: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["status"].as_str())
+        .collect();
+    states.sort();
+    assert_eq!(states, [Some("active"), Some("expired")]);
+
+    m.lock().unwrap().end_error = None;
+    let body = s.ok(Method::DELETE, &c.base, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+    assert_eq!(s.call(Method::GET, &c.base, t, None).await.0, 404);
+}
+
+#[tokio::test]
 async fn an_expired_consent_does_not_keep_a_portfolio() {
     let m: Shared = Arc::default();
     let s = Server::new(&mock(m.clone()).await).await;

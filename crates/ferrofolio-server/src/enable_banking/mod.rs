@@ -754,7 +754,7 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
         }
         Err(e) => {
             if let Err(end) = eb.delete_session(&session.session_id).await {
-                tracing::warn!(error = %end.for_log(), "ending an unlinked bank session failed");
+                tracing::warn!(connection = %connection_id, error = %end.for_log(), "ending an unlinked bank session failed");
             }
             Err(e)
         }
@@ -1012,7 +1012,7 @@ pub async fn delete_connection(
 
 /// The consent behind a connection.
 #[derive(sqlx::FromRow)]
-pub struct Consent {
+pub(crate) struct Consent {
     #[sqlx(rename = "id")]
     pub connection_id: String,
     created_by: String,
@@ -1035,7 +1035,7 @@ impl Consent {
 }
 
 /// The consents behind a portfolio's connections, whoever made them.
-pub async fn portfolio_consents(
+pub(crate) async fn portfolio_consents(
     db: impl sqlx::SqliteExecutor<'_>,
     portfolio_id: Uuid,
 ) -> ApiResult<Vec<Consent>> {
@@ -1050,7 +1050,7 @@ pub async fn portfolio_consents(
 
 /// Ends several consents as [`end_consent`] does; returns those that may
 /// still be valid.
-pub async fn end_consents(state: &AppState, consents: Vec<Consent>) -> ApiResult<Vec<OpenConsent>> {
+pub(crate) async fn end_consents(state: &AppState, consents: Vec<Consent>) -> ApiResult<Vec<OpenConsent>> {
     // All at once, so together they take no longer than the slowest bank.
     let ended = join_all(consents.into_iter().map(|c| end_consent(state, c))).await;
     Ok(ended
