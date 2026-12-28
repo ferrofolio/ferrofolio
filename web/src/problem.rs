@@ -444,6 +444,7 @@ pub fn backend_message(message: &str) -> Problem {
             "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
         ),
         ("sign in required", "Bitte melde dich an."),
+        ("this account has no password", "Dieses Konto hat kein Passwort."),
         (
             "viewers can only read this portfolio",
             "Mit Leserechten kannst du nichts ändern.",

@@ -10,6 +10,7 @@ pub mod import;
 pub mod interest;
 pub mod investments;
 pub mod login;
+pub mod new_password;
 pub mod performance;
 pub mod savings_goals;
 pub mod settings;
