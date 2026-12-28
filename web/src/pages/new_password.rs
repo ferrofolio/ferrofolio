@@ -41,9 +41,9 @@ pub struct Judged {
 }
 
 impl NewPassword {
-    pub fn new(password: String, names: Signal<[String; 2]>) -> Self {
+    pub fn new(names: Signal<[String; 2]>) -> Self {
         Self {
-            password: RwSignal::new(password),
+            password: RwSignal::new(String::new()),
             visible: RwSignal::new(false),
             repeat: RwSignal::new(String::new()),
             repeat_visible: RwSignal::new(false),
@@ -226,11 +226,12 @@ mod tests {
 
     const GOOD: &str = "correct horse battery";
 
-    fn form(password: &str, repeat: &str) -> (Owner, NewPassword, RwSignal<[String; 2]>) {
+    fn form(first: &str, repeat: &str) -> (Owner, NewPassword, RwSignal<[String; 2]>) {
         let owner = Owner::new();
         owner.set();
         let names = RwSignal::new(["max".to_owned(), String::new()]);
-        let form = NewPassword::new(password.into(), names.into());
+        let form = NewPassword::new(names.into());
+        form.password.set(first.into());
         form.repeat.set(repeat.into());
         (owner, form, names)
     }

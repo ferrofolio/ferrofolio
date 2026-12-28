@@ -154,7 +154,7 @@ fn ChangePassword() -> impl IntoView {
         .get_untracked()
         .map(|u| (u.username, u.display_name))
         .unwrap_or_default();
-    let new_password = NewPassword::new(String::new(), Signal::stored([username.clone(), display_name]));
+    let new_password = NewPassword::new(Signal::stored([username.clone(), display_name]));
     let current = RwSignal::new(String::new());
     let current_visible = RwSignal::new(false);
     let refused = RwSignal::new(None::<String>);

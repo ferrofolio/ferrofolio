@@ -56,10 +56,10 @@ pub fn LoginPage() -> impl IntoView {
     let demo = info.demo.clone();
     let username = RwSignal::new(demo.as_ref().map(|d| d.username.clone()).unwrap_or_default());
     let display_name = RwSignal::new(String::new());
-    let new_password = NewPassword::new(
-        demo.as_ref().map(|d| d.password.clone()).unwrap_or_default(),
-        Signal::derive(move || [username.get(), display_name.get()]),
-    );
+    let new_password = NewPassword::new(Signal::derive(move || [username.get(), display_name.get()]));
+    if let Some(demo) = &demo {
+        new_password.password.set(demo.password.clone());
+    }
     let invite = RwSignal::new(invitation.clone().unwrap_or_default());
 
     let passkeys = info.auth.passkeys && passkey::supported();
