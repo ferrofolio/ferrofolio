@@ -211,7 +211,7 @@ fn error(mut r: ImportRow, message: impl Into<String>) -> ImportRow {
     request_body = ImportRequest,
     responses(
         (status = 200, description = "What was (or would be) imported", body = ImportReport),
-        (status = 422, description = "Not a readable CSV file, or a needed column is missing")
+        (status = 422, description = "Not a readable CSV file, or (unless it is a dry run) a needed column is missing")
     ),
     security(("session" = []))
 )]
@@ -238,14 +238,22 @@ pub async fn import(
     }
     let table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
     let mapping = parse::mapping(&table.headers, req.mapping.as_ref());
-    if !set(&mapping.date) {
-        return Err(AppError::invalid("no date column found; set it in the mapping"));
+    if req.target == ImportTarget::Transactions
+        && kind != AccountKind::Brokerage
+        && kind != AccountKind::Other
+    {
+        return Err(AppError::invalid("transactions go into a securities account"));
+    }
+    if let Some(problem) = missing_column(req.target, &mapping) {
+        if !req.dry_run {
+            return Err(AppError::invalid(problem));
+        }
+        let mut preview = report(&table, mapping, true, Vec::new());
+        preview.problem = Some(problem.to_owned());
+        return Ok(Json(preview));
     }
     let report = match req.target {
         ImportTarget::Transactions => {
-            if kind != AccountKind::Brokerage && kind != AccountKind::Other {
-                return Err(AppError::invalid("transactions go into a securities account"));
-            }
             transactions(&state, id, account_id, &table, mapping, req.dry_run).await?
         }
         ImportTarget::Bookings => bookings(&state, account_id, &table, mapping, req.dry_run).await?,
@@ -267,6 +275,19 @@ fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<Import
         new_positions: Vec::new(),
         balances: 0,
         kept_by_hand: Vec::new(),
+        problem: None,
+    }
+}
+
+fn missing_column(target: ImportTarget, mapping: &ColumnMapping) -> Option<&'static str> {
+    let named = set(&mapping.isin) || set(&mapping.name);
+    match target {
+        _ if !set(&mapping.date) => Some("no date column found; set it in the mapping"),
+        ImportTarget::Transactions if !named => Some("no ISIN or name column found; set one in the mapping"),
+        ImportTarget::Bookings if !set(&mapping.amount) => {
+            Some("no amount column found; set it in the mapping")
+        }
+        _ => None,
     }
 }
 
@@ -390,11 +411,6 @@ async fn transactions(
     mapping: ColumnMapping,
     dry_run: bool,
 ) -> ApiResult<ImportReport> {
-    if !set(&mapping.isin) && !set(&mapping.name) {
-        return Err(AppError::invalid(
-            "no ISIN or name column found; set one in the mapping",
-        ));
-    }
     let mut ids = Ids::default();
     let mut out: Vec<ImportRow> = Vec::new();
     let mut trades = Vec::new();
@@ -634,9 +650,6 @@ async fn bookings(
     mapping: ColumnMapping,
     dry_run: bool,
 ) -> ApiResult<ImportReport> {
-    if !set(&mapping.amount) {
-        return Err(AppError::invalid("no amount column found; set it in the mapping"));
-    }
     let mut ids = Ids::default();
     let mut out = Vec::new();
     // Balance per day: the one after the day's last row.

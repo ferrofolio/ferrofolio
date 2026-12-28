@@ -2570,6 +2570,58 @@ async fn csv_import_of_broker_and_bank_exports() {
 }
 
 #[tokio::test]
+async fn an_import_preview_offers_the_columns_when_it_does_not_know_them() {
+    use base64::Engine;
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(&s, &t, &[("Giro", "checking", "0"), ("Depot", "brokerage", "0")]).await;
+    let import = format!("{base}/accounts/{}/import", ids[0]);
+    let csv = "Wann;Wieviel;Wozu\n03.12.2026;-12,50;Kiosk\n04.12.2026;100,00;Flohmarkt\n";
+    let content = base64::engine::general_purpose::STANDARD.encode(csv);
+    let send = async |dry_run: bool, mapping: Value| {
+        let body = json!({"target": "bookings", "content": content, "dry_run": dry_run, "mapping": mapping});
+        s.post(&import, Some(&t), body).await
+    };
+
+    let res = send(true, Value::Null).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["columns"], json!(["Wann", "Wieviel", "Wozu"]));
+    assert_eq!(res.body["problem"], "no date column found; set it in the mapping");
+    assert_eq!(
+        (&res.body["rows"], &res.body["imported"]),
+        (&json!([]), &json!(0))
+    );
+
+    let res = send(true, json!({"date": "Wann"})).await;
+    assert_eq!(
+        res.body["problem"],
+        "no amount column found; set it in the mapping"
+    );
+
+    let mapping = json!({"date": "Wann", "amount": "Wieviel"});
+    let res = send(true, mapping.clone()).await;
+    assert_eq!(res.body["problem"], Value::Null, "{}", res.body);
+    assert_eq!(res.body["imported"], 2);
+
+    // Only a preview can wait for a column.
+    let res = send(false, json!({"date": "Wann"})).await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    assert_eq!(send(false, mapping).await.body["imported"], 2);
+
+    let depot = format!("{base}/accounts/{}/import", ids[1]);
+    let csv = "Datum;Anteile;Kurs\n03.12.2026;2;50,00\n";
+    let content = base64::engine::general_purpose::STANDARD.encode(csv);
+    let unnamed = "no ISIN or name column found; set one in the mapping";
+    let mut trades = json!({"target": "transactions", "content": content, "dry_run": true});
+    let res = s.post(&depot, Some(&t), trades.clone()).await;
+    assert_eq!((res.status, &res.body["problem"]), (200, &json!(unnamed)));
+    trades["dry_run"] = json!(false);
+    let res = s.post(&depot, Some(&t), trades).await;
+    assert_eq!((res.status, &res.body["message"]), (422, &json!(unnamed)));
+}
+
+#[tokio::test]
 async fn csv_import_respects_existing_positions_and_choices() {
     use base64::Engine;
     let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
