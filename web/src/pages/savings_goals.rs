@@ -1063,7 +1063,9 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
             change=Callback::new(move |g| draft.set(g))
             submit=Callback::new(submit)
         >
-            <Button submit=true>"Hinzufügen"</Button>
+            // Pressing the button must not leave the field first: a message that
+            // appears then moves the button away, and the click misses it.
+            <Button submit=true on:mousedown=|ev| ev.prevent_default()>"Hinzufügen"</Button>
             <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| close.run(()))>"Abbrechen"</Button>
         </GoalEditor>
     }
@@ -1079,6 +1081,12 @@ fn goal_currencies(accounts: &[Account], own: Currency) -> Vec<Currency> {
         }
     }
     list
+}
+
+fn target_amount(text: &str) -> Option<Decimal> {
+    parse_amount(text)
+        .map(|v| v.round_dp(2).normalize())
+        .filter(|v| *v > Decimal::ZERO)
 }
 
 /// What is wrong with the text fields of a goal's editor.
@@ -1165,10 +1173,7 @@ impl GoalForm {
         goal.name = name;
         let target = self.target.get_untracked();
         if submitted || !target.trim().is_empty() || !goal.target.amount.is_zero() {
-            let amount = parse_amount(&target)
-                .map(|v| v.round_dp(2).normalize())
-                .filter(|v| *v > Decimal::ZERO);
-            match amount {
+            match target_amount(&target) {
                 Some(amount) => goal.target.amount = amount,
                 None => errors.target = Some(TARGET_HINT),
             }
@@ -1207,7 +1212,7 @@ fn GoalEditor(
         }
         Err(e) => {
             form.error.set(None);
-            // A mark from submitting stays until its own field is edited.
+            // A mark from submitting stays until its own field is corrected.
             form.field_errors.update(|shown| {
                 shown.name = e.name.or(shown.name);
                 shown.target = e.target.or(shown.target);
@@ -1227,13 +1232,21 @@ fn GoalEditor(
         false,
     );
     Effect::watch(
-        move || form.name.track(),
-        move |_, _, _| form.field_errors.update(|e| e.name = None),
+        move || !form.name.read().trim().is_empty(),
+        move |valid, _, _| {
+            if *valid {
+                form.field_errors.update(|e| e.name = None);
+            }
+        },
         false,
     );
     Effect::watch(
-        move || form.target.track(),
-        move |_, _, _| form.field_errors.update(|e| e.target = None),
+        move || target_amount(&form.target.read()).is_some(),
+        move |valid, _, _| {
+            if *valid {
+                form.field_errors.update(|e| e.target = None);
+            }
+        },
         false,
     );
     let name_error = Memo::new(move |_| form.field_errors.get().name);
