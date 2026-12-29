@@ -36,7 +36,7 @@ use super::{
 use crate::Config;
 use crate::app::AppState;
 use crate::error::{ApiResult, AppError, JsonBody};
-use crate::util::{clean_optional, from_db, parse_uuid};
+use crate::util::{clean_optional, from_db, now, parse_uuid};
 
 const CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -53,7 +53,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_credential))
 }
 
-/// What the user confirmed with before adding a passkey.
+/// What the user confirmed with before adding a way to log in.
 pub enum Proof {
     PasswordHash(String),
     PasskeyId(String),
@@ -352,21 +352,19 @@ pub async fn register_confirm(
 }
 
 /// A session alone must not be enough to add a lasting way to log in.
-async fn confirm_identity(
+pub async fn confirm_identity(
     state: &AppState,
     user: &CurrentUser,
-    req: PasskeyRegisterRequest,
+    current_password: Option<String>,
+    confirmation: Option<PasskeyResponse>,
 ) -> ApiResult<Proof> {
     if let Some(stored) = password_hash(state, user).await? {
-        let password = req
-            .current_password
-            .ok_or_else(|| AppError::invalid("current_password is required"))?;
+        let password = current_password.ok_or_else(|| AppError::invalid("current_password is required"))?;
         check_current_password(state, user, stored.clone(), password).await?;
         return Ok(Proof::PasswordHash(stored));
     }
-    let confirmation = req
-        .confirmation
-        .ok_or_else(|| AppError::invalid("confirmation with an existing passkey is required"))?;
+    let confirmation =
+        confirmation.ok_or_else(|| AppError::invalid("confirmation with an existing passkey is required"))?;
     let Taken::Value(pending) = state
         .auth
         .passkeys
@@ -383,8 +381,8 @@ async fn confirm_identity(
 }
 
 /// Changing the password, removing the passkey or ending the session also
-/// stops a registration that they allowed before.
-async fn ensure_still_proven(
+/// stops what they allowed before.
+pub async fn ensure_still_proven(
     conn: &mut sqlx::SqliteConnection,
     session: &str,
     proof: &Proof,
@@ -395,15 +393,16 @@ async fn ensure_still_proven(
     };
     sqlx::query(
         "SELECT 1 FROM sessions s JOIN credentials c ON c.user_id = s.user_id
-         WHERE s.token_hash = ? AND (c.password_hash = ? OR c.id = ?)",
+         WHERE s.token_hash = ? AND s.expires_at > ? AND (c.password_hash = ? OR c.id = ?)",
     )
     .bind(session)
+    .bind(now())
     .bind(hash)
     .bind(id)
     .fetch_optional(conn)
     .await?
     .map(|_| ())
-    .ok_or_else(expired)
+    .ok_or_else(|| AppError::forbidden("the confirmation is no longer valid; start again"))
 }
 
 /// Start adding a passkey to the signed-in account. Accounts with a password
@@ -430,7 +429,7 @@ pub async fn register_start(
     super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
     let webauthn = state.auth.passkeys.webauthn()?;
     deny_with_sso(&mut *state.db.acquire().await?, user.id).await?;
-    let proof = confirm_identity(&state, &user, req).await?;
+    let proof = confirm_identity(&state, &user, req.current_password, req.confirmation).await?;
     let (existing,): (Option<String>,) = sqlx::query_as("SELECT webauthn_id FROM users WHERE id = ?")
         .bind(user.id.to_string())
         .fetch_one(&state.db)

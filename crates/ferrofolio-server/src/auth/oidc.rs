@@ -4,20 +4,22 @@
 //! `GET /api/v1/auth/oidc/start` redirects to the provider; the provider
 //! returns to `/api/v1/auth/oidc/callback`, which signs the user in (creating
 //! the account on first login if sign-up allows it) and redirects back to the
-//! web UI. A signed-in user who starts with `link=true` adds the provider
-//! identity to their account instead.
+//! web UI. `POST /api/v1/auth/oidc/link` starts the same flow for a signed-in
+//! user, to add the provider identity to their account.
 //!
 //! The provider's redirect URI is `{FERROFOLIO_PUBLIC_URL}/api/v1/auth/oidc/callback`.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use axum::Json;
 use axum::extract::{Query, State};
 use axum::http::StatusCode;
 use axum::http::header::{self, HeaderMap, HeaderValue};
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ferrofolio_types::auth::{OidcLink, OidcLinkRequest};
 use openidconnect::core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata};
 use openidconnect::{
     AuthorizationCode, ClaimsVerificationError, ClientId, ClientSecret, CsrfToken, EndpointMaybeSet,
@@ -32,11 +34,12 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
+use super::passkeys::{Proof, confirm_identity, ensure_still_proven};
 use super::pending::{Pending, Taken};
 use super::{CurrentUser, admission, begin_immediate, insert_user, start_session_checked};
 use crate::app::AppState;
 use crate::config::OidcConfig;
-use crate::error::{ApiResult, AppError};
+use crate::error::{ApiResult, AppError, JsonBody};
 use crate::util::parse_uuid;
 
 pub const FLOW_COOKIE: &str = "ferrofolio_oidc";
@@ -56,6 +59,7 @@ type Client = CoreClient<
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(start))
+        .routes(routes!(start_link))
         .routes(routes!(callback))
 }
 
@@ -65,8 +69,15 @@ pub struct Flow {
     verifier: PkceCodeVerifier,
     return_to: Url,
     invitation: Option<String>,
-    /// The account and the session (token hash) that started a link.
-    link_user: Option<(Uuid, String)>,
+    link: Option<Link>,
+}
+
+/// A signed-in user adding the identity to their account.
+struct Link {
+    user_id: Uuid,
+    /// Token hash.
+    session: String,
+    proof: Proof,
 }
 
 pub struct Oidc {
@@ -178,7 +189,7 @@ pub struct StartParams {
     return_to: Option<String>,
     /// Invitation token for sign-up when `FERROFOLIO_SIGNUP` is `invite`.
     invitation: Option<String>,
-    /// Add the provider identity to the signed-in account.
+    /// No longer supported: use `POST /api/v1/auth/oidc/link`.
     #[serde(default)]
     link: bool,
 }
@@ -191,29 +202,71 @@ pub struct StartParams {
     params(StartParams),
     responses(
         (status = 303, description = "Redirect to the provider"),
-        (status = 403, description = "Single sign-on is not configured", body = ferrofolio_types::ApiError)
+        (status = 403, description = "Single sign-on is not configured", body = ferrofolio_types::ApiError),
+        (status = 422, description = "Invalid `return_to`, or `link` is set", body = ferrofolio_types::ApiError)
     )
 )]
-pub async fn start(
+pub async fn start(State(state): State<AppState>, Query(params): Query<StartParams>) -> ApiResult<Response> {
+    // Signing in instead could create a second account.
+    if params.link {
+        return Err(AppError::invalid("link with POST /api/v1/auth/oidc/link"));
+    }
+    let (url, cookie) = authorize(&state, params.return_to.as_deref(), params.invitation, None).await?;
+    Ok(redirect(&url, vec![cookie]))
+}
+
+/// Start linking a provider identity to the signed-in account. Accounts with
+/// a password send it, others confirm with an existing passkey
+/// (`passkeys/register/confirm`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/oidc/link",
+    tag = "auth",
+    request_body = OidcLinkRequest,
+    responses(
+        (status = 200, description = "Where to send the browser, which needs the cookie of this response", body = OidcLink),
+        (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
+        (status = 403, description = "Confirmation failed, or single sign-on is not configured", body = ferrofolio_types::ApiError),
+        (status = 422, description = "Invalid `return_to`, or the confirmation that applies to this account is missing", body = ferrofolio_types::ApiError),
+        (status = 429, description = "Too many attempts with a wrong current password", body = ferrofolio_types::ApiError)
+    ),
+    security(("session" = []))
+)]
+pub async fn start_link(
     State(state): State<AppState>,
-    user: Result<CurrentUser, AppError>,
-    Query(params): Query<StartParams>,
+    user: CurrentUser,
+    JsonBody(req): JsonBody<OidcLinkRequest>,
 ) -> ApiResult<Response> {
-    let config = state
-        .config
-        .oidc
-        .as_ref()
-        .ok_or_else(|| AppError::forbidden("single sign-on is not configured"))?;
-    let return_to = return_url(&state, params.return_to.as_deref())?;
-    let link_user = match (params.link, user) {
-        (false, _) => None,
-        (true, Ok(user)) => {
-            super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
-            Some((user.id, user.token_hash))
-        }
-        (true, Err(_)) => return Err(AppError::Unauthorized),
+    super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
+    if state.config.oidc.is_none() {
+        return Err(not_configured());
+    }
+    let proof = confirm_identity(&state, &user, req.current_password, req.confirmation).await?;
+    let link = Link {
+        user_id: user.id,
+        session: user.token_hash,
+        proof,
     };
-    let client = state.auth.oidc.client(config, &redirect_uri(&state)?).await?;
+    let (url, cookie) = authorize(&state, req.return_to.as_deref(), None, Some(link)).await?;
+    let body = OidcLink { url: url.into() };
+    Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
+}
+
+fn not_configured() -> AppError {
+    AppError::forbidden("single sign-on is not configured")
+}
+
+/// The provider's page for a new flow, and the cookie that binds the flow to
+/// this browser.
+async fn authorize(
+    state: &AppState,
+    return_to: Option<&str>,
+    invitation: Option<String>,
+    link: Option<Link>,
+) -> ApiResult<(Url, HeaderValue)> {
+    let config = state.config.oidc.as_ref().ok_or_else(not_configured)?;
+    let return_to = return_url(state, return_to)?;
+    let client = state.auth.oidc.client(config, &redirect_uri(state)?).await?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let mut request = client
         .authorize_url(
@@ -237,24 +290,14 @@ pub async fn start(
             nonce,
             verifier,
             return_to,
-            invitation: params.invitation,
-            link_user,
+            invitation,
+            link,
         })
         .ok_or_else(|| AppError::Conflict("too many logins in progress, try again".into()))?;
     // Binds the flow to this browser, so nobody can complete it for someone
     // else (login CSRF).
-    let cookie = flow_cookie(&state, &flow_id.to_string(), FLOW_TTL.as_secs());
-    Ok((
-        StatusCode::SEE_OTHER,
-        [
-            (
-                header::LOCATION,
-                HeaderValue::from_str(url.as_str()).map_err(anyhow::Error::from)?,
-            ),
-            (header::SET_COOKIE, cookie),
-        ],
-    )
-        .into_response())
+    let cookie = flow_cookie(state, &flow_id.to_string(), FLOW_TTL.as_secs());
+    Ok((url, cookie))
 }
 
 fn flow_cookie(state: &AppState, value: &str, max_age: u64) -> HeaderValue {
@@ -376,11 +419,7 @@ async fn finish(
         return Err(AppError::forbidden("state mismatch"));
     }
     let code = params.code.ok_or_else(|| AppError::invalid("missing code"))?;
-    let config = state
-        .config
-        .oidc
-        .as_ref()
-        .ok_or_else(|| AppError::forbidden("single sign-on is not configured"))?;
+    let config = state.config.oidc.as_ref().ok_or_else(not_configured)?;
     let client = state.auth.oidc.client(config, &redirect_uri(state)?).await?;
     let token = client
         .exchange_code(AuthorizationCode::new(code))
@@ -407,9 +446,9 @@ async fn finish(
         groups: groups_claim(&id_token.to_string()),
     };
 
-    let (user_id, cred_id) = match flow.link_user {
-        Some((user_id, session)) => {
-            link(state, user_id, &session, &identity).await?;
+    let (user_id, cred_id) = match flow.link {
+        Some(link) => {
+            add_identity(state, &link, &identity).await?;
             return Ok(None);
         }
         None => sign_in_or_up(state, &identity, flow.invitation.as_deref()).await?,
@@ -487,29 +526,23 @@ fn groups_claim(jwt: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn link(state: &AppState, user_id: Uuid, session: &str, id: &Identity) -> ApiResult<()> {
-    // Only while the session that asked for the link is still signed in.
-    let done = sqlx::query(
-        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
-         SELECT ?, ?, 'oidc', ?, ?
-         WHERE EXISTS (SELECT 1 FROM sessions WHERE token_hash = ? AND user_id = ? AND expires_at > ?)",
+async fn add_identity(state: &AppState, link: &Link, id: &Identity) -> ApiResult<()> {
+    let mut tx = begin_immediate(state).await?;
+    ensure_still_proven(&mut tx, &link.session, &link.proof).await?;
+    sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject) VALUES (?, ?, 'oidc', ?, ?)",
     )
     .bind(Uuid::now_v7().to_string())
-    .bind(user_id.to_string())
+    .bind(link.user_id.to_string())
     .bind(&id.issuer)
     .bind(&id.subject)
-    .bind(session)
-    .bind(user_id.to_string())
-    .bind(crate::util::now())
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await
     .map_err(|e| match AppError::from(e) {
         AppError::Conflict(_) => AppError::Conflict("this identity is already linked to an account".into()),
         other => other,
     })?;
-    if done.rows_affected() == 0 {
-        return Err(AppError::Unauthorized);
-    }
+    tx.commit().await?;
     Ok(())
 }
 

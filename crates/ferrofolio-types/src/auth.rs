@@ -115,6 +115,27 @@ pub struct PasskeyRegisterRequest {
     pub confirmation: Option<PasskeyResponse>,
 }
 
+/// Start linking a single sign-on identity to the signed-in account. The
+/// proof is the same as for [`PasskeyRegisterRequest`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct OidcLinkRequest {
+    /// Where to go afterwards: a path, or a URL on an allowed web UI origin.
+    #[serde(default)]
+    pub return_to: Option<String>,
+    #[serde(default)]
+    pub current_password: Option<String>,
+    #[serde(default)]
+    pub confirmation: Option<PasskeyResponse>,
+}
+
+/// The provider's page to send the browser to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct OidcLink {
+    pub url: String,
+}
+
 /// Start a passkey login. Without a username the browser offers every
 /// passkey it has for this site (discoverable login).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

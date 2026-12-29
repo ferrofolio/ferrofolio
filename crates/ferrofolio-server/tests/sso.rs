@@ -368,12 +368,14 @@ async fn signed_in_users_can_link_their_provider_identity() {
 
     let start = s
         .send(
-            Request::get("/api/v1/auth/oidc/start?link=true").header(header::COOKIE, &cookie),
-            None,
+            Request::post("/api/v1/auth/oidc/link")
+                .header(header::COOKIE, &cookie)
+                .header("x-ferrofolio-csrf", "1"),
+            Some(json!({"current_password": "correct horse battery"})),
         )
         .await;
-    assert_eq!(start.status, 303);
-    let auth_url = url::Url::parse(start.location.as_deref().unwrap()).unwrap();
+    assert_eq!(start.status, 200, "{}", start.body);
+    let auth_url = url::Url::parse(start.body["url"].as_str().unwrap()).unwrap();
     let q = |k: &str| {
         auth_url
             .query_pairs()
@@ -487,11 +489,13 @@ async fn a_link_started_before_logout_is_refused() {
     let cookie = format!("ferrofolio_session={}", res.body["token"].as_str().unwrap());
     let start = s
         .send(
-            Request::get("/api/v1/auth/oidc/start?link=true").header(header::COOKIE, &cookie),
-            None,
+            Request::post("/api/v1/auth/oidc/link")
+                .header(header::COOKIE, &cookie)
+                .header("x-ferrofolio-csrf", "1"),
+            Some(json!({"current_password": "correct horse battery"})),
         )
         .await;
-    let auth_url = url::Url::parse(start.location.as_deref().unwrap()).unwrap();
+    let auth_url = url::Url::parse(start.body["url"].as_str().unwrap()).unwrap();
     let q = |k: &str| {
         auth_url
             .query_pairs()
@@ -539,6 +543,106 @@ async fn a_link_started_before_logout_is_refused() {
             .await;
         assert_ne!(me.body["username"], "alice");
     }
+}
+
+async fn sso_server(p: &Provider) -> Server {
+    let vars = oidc_vars(p);
+    let vars: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    server(&vars).await
+}
+
+async fn start_linking(s: &Server, token: &str, body: Value) -> Res {
+    s.send(
+        Request::post("/api/v1/auth/oidc/link").header(header::AUTHORIZATION, format!("Bearer {token}")),
+        Some(body),
+    )
+    .await
+}
+
+/// Lets the provider vouch for `alice-sub` and returns the final redirect.
+async fn finish_linking(s: &Server, p: &Provider, start: &Res) -> String {
+    let url = url::Url::parse(start.body["url"].as_str().unwrap()).unwrap();
+    let q = |k: &str| url.query_pairs().find(|(n, _)| n == k).unwrap().1.into_owned();
+    *p.next.lock().unwrap() = Next {
+        nonce: q("nonce"),
+        subject: "alice-sub".into(),
+        username: "alice".into(),
+        groups: vec![],
+    };
+    let callback = format!("/api/v1/auth/oidc/callback?code=abc&state={}", q("state"));
+    let flow = start.cookies[0].split(';').next().unwrap();
+    let res = s
+        .send(Request::get(callback).header(header::COOKIE, flow), None)
+        .await;
+    assert_eq!(res.status, 303);
+    res.location.unwrap()
+}
+
+async fn linked(s: &Server) -> bool {
+    sqlx::query("SELECT 1 FROM credentials WHERE kind = 'oidc'")
+        .fetch_optional(&s.db)
+        .await
+        .unwrap()
+        .is_some()
+}
+
+#[tokio::test]
+async fn a_session_alone_cannot_link_single_sign_on() {
+    let p = mock_provider().await;
+    let s = sso_server(&p).await;
+    let token = password_user(&s).await;
+
+    let old = Request::get("/api/v1/auth/oidc/start?link=true")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    assert_eq!(s.send(old, None).await.status, 422);
+    assert_eq!(start_linking(&s, &token, json!({})).await.status, 422);
+    let wrong = json!({"current_password": "wrong password"});
+    let res = start_linking(&s, &token, wrong).await;
+    assert_eq!(res.status, 401, "{}", res.body);
+    assert!(res.cookies.is_empty());
+
+    let forged =
+        Request::post("/api/v1/auth/oidc/link").header(header::COOKIE, format!("ferrofolio_session={token}"));
+    let right = json!({"current_password": "correct horse battery"});
+    assert_eq!(s.send(forged, Some(right)).await.status, 403);
+}
+
+#[tokio::test]
+async fn a_passkey_account_links_single_sign_on_after_confirming() {
+    let p = mock_provider().await;
+    let s = sso_server(&p).await;
+    let key = SoftKey::new();
+    let token = passkey_only_user(&s, "alice", &key).await;
+
+    assert_eq!(start_linking(&s, &token, json!({})).await.status, 422);
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
+    let body = json!({"confirmation": answer(&ask, key.get(&ask))});
+    let start = start_linking(&s, &token, body).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    let end = finish_linking(&s, &p, &start).await;
+    assert!(!end.contains("login_error"), "{end}");
+    assert!(linked(&s).await);
+}
+
+#[tokio::test]
+async fn single_sign_on_is_not_linked_once_the_password_that_allowed_it_is_changed() {
+    let p = mock_provider().await;
+    let s = sso_server(&p).await;
+    let token = password_user(&s).await;
+    let right = "correct horse battery";
+    let start = start_linking(&s, &token, json!({"current_password": right})).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    let change = s
+        .send(
+            Request::post("/api/v1/auth/password").header(header::AUTHORIZATION, format!("Bearer {token}")),
+            Some(json!({"current_password": right, "new_password": "an even longer password"})),
+        )
+        .await;
+    assert_eq!(change.status, 204, "{}", change.body);
+
+    let end = finish_linking(&s, &p, &start).await;
+    assert!(end.contains("login_error"), "{end}");
+    assert!(!linked(&s).await);
 }
 
 #[tokio::test]
