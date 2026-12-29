@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::chart::{Point, Range};
 use super::depot::error_view;
-use super::depots::{DepotView, Position, depots, gains_since_purchase, positions};
+use super::depots::{DepotView, Position, depots, gains_since_purchase, missing_gain, positions};
 use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::savings_goals::{AccountSplit, GoalsGlance, Savings};
@@ -107,7 +107,7 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
             None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
-                <Kpis summary=d.summary.clone() plans=d.plans.clone() savings />
+                <Kpis summary=d.summary.clone() holdings=d.holdings.clone() plans=d.plans.clone() savings />
                 <NetWorthCard headline=totals(&d.summary.net_worth) history />
                 <div class="grid gap-6 lg:grid-cols-5">
                     <div class="flex flex-col gap-6 lg:col-span-2">
@@ -206,7 +206,12 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
 }
 
 #[component]
-fn Kpis(summary: Summary, plans: Vec<SavingsPlan>, savings: Savings) -> impl IntoView {
+fn Kpis(
+    summary: Summary,
+    holdings: Vec<Holding>,
+    plans: Vec<SavingsPlan>,
+    savings: Savings,
+) -> impl IntoView {
     let nav = Nav::get();
     let tile = move |label: &'static str, value: String, hint: AnyView, target: Option<Page>| {
         let card = view! {
@@ -235,7 +240,7 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>, savings: Savings) -> impl Int
     };
     let gains = gains_since_purchase(&summary.gain, &summary.invested);
     let gain_hint = if gains.is_empty() {
-        "Noch keine Kurse eingetragen".into_any()
+        missing_gain(&depots(&summary.accounts, &holdings), &holdings).into_any()
     } else {
         gains
             .into_iter()

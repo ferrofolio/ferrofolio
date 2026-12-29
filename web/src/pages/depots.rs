@@ -196,6 +196,24 @@ pub fn gains_since_purchase(gain: &[Money], invested: &[Money]) -> Vec<(String, 
         .collect()
 }
 
+/// What to say in place of a gain when no position in `depots` has one.
+pub fn missing_gain(depots: &[Account], holdings: &[Holding]) -> &'static str {
+    let held = || {
+        holdings
+            .iter()
+            .filter(|h| !is_empty(h) && depots.iter().any(|a| a.id == h.account_id))
+    };
+    if held().next().is_none() {
+        "Keine offenen Positionen"
+    } else if held().all(|h| h.value.is_none()) {
+        "Noch keine Kurse eingetragen"
+    } else if held().all(|h| h.cost_basis.is_none()) {
+        "Noch kein Einstand eingetragen"
+    } else {
+        "Kurs oder Einstand fehlt"
+    }
+}
+
 fn per_currency(amounts: impl Iterator<Item = Money>) -> Vec<Money> {
     let mut sums: BTreeMap<Currency, Decimal> = BTreeMap::new();
     for m in amounts {
@@ -796,6 +814,50 @@ mod tests {
         );
         assert_eq!(texts(&[usd("50")], &[eur("1000")]), ["+50,00 $"]);
         assert!(texts(&[], &cost).is_empty());
+    }
+
+    #[test]
+    fn a_missing_gain_is_put_down_to_what_is_missing() {
+        let a = depot(1, eur("0"));
+        let without = |no_price: bool, no_cost: bool| {
+            let mut h = holding(&a, "Apple", Some(1), "10", "80");
+            h.gain = None;
+            if no_price {
+                (h.price, h.value, h.value_base) = (None, None, None);
+            }
+            if no_cost {
+                (h.cost_basis, h.cost_base) = (None, None);
+            }
+            h
+        };
+        let text = |holdings: &[Holding]| missing_gain(std::slice::from_ref(&a), holdings);
+        let (unpriced, no_cost) = (without(true, false), without(false, true));
+        let mut sold = no_cost.clone();
+        sold.quantity = Decimal::ZERO;
+
+        assert_eq!(
+            text(std::slice::from_ref(&unpriced)),
+            "Noch keine Kurse eingetragen"
+        );
+        assert_eq!(text(&[without(true, true)]), "Noch keine Kurse eingetragen");
+        assert_eq!(
+            text(std::slice::from_ref(&no_cost)),
+            "Noch kein Einstand eingetragen"
+        );
+        assert_eq!(
+            text(&[unpriced.clone(), no_cost.clone()]),
+            "Kurs oder Einstand fehlt"
+        );
+        assert_eq!(text(&[]), "Keine offenen Positionen");
+        assert_eq!(text(std::slice::from_ref(&sold)), "Keine offenen Positionen");
+        assert_eq!(text(&[sold, unpriced]), "Noch keine Kurse eingetragen");
+        let mut archived = a.clone();
+        archived.archived = true;
+        let holdings = [no_cost];
+        assert_eq!(
+            missing_gain(&depots(&[archived], &holdings), &holdings),
+            "Keine offenen Positionen"
+        );
     }
 
     #[test]
