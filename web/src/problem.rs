@@ -531,9 +531,6 @@ pub fn backend_message(message: &str) -> Problem {
         return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."
             .into();
     }
-    if message.ends_with(" is too large") && message != "the request is too large" {
-        return "Eine der Zahlen ist zu groß.".into();
-    }
     let with_details = [
         (
             "cannot reach Enable Banking",
@@ -558,6 +555,9 @@ pub fn backend_message(message: &str) -> Problem {
             },
             details: Some(details),
         };
+    }
+    if message.ends_with(" is too large") && message != "the request is too large" {
+        return "Eine der Zahlen ist zu groß.".into();
     }
     message.into()
 }
@@ -889,6 +889,7 @@ mod tests {
             "(VERA_GEHEIM): locked",
             "Vera Geheim",
             "unexpected answer (line 1 of Vera Geheim)",
+            "transaction is too large",
         ] {
             let p = backend_message(&format!("Enable Banking answered 400: {words}"));
             assert!(p.message.contains(words), "{}", p.message);

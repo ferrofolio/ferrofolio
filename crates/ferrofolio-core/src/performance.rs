@@ -45,7 +45,7 @@ impl Performance {
 ///
 /// `values` are end-of-day values, oldest first. A flow on a day without a
 /// value counts on the next day that has one. Returns `None` without values
-/// in the period.
+/// in the period, or if a sum is too large to represent.
 pub fn performance(
     values: &[(NaiveDate, Decimal)],
     flows: &[(NaiveDate, Decimal)],
@@ -87,10 +87,14 @@ pub fn performance(
         if counts(*d) && *d <= last.0 {
             // Onto the first valuation on or after the flow.
             let day = inside.iter().map(|(v, _)| *v).find(|v| v >= d).unwrap_or(last.0);
-            *by_day.entry(day).or_default() += *f;
+            let sum = by_day.entry(day).or_default();
+            *sum = sum.checked_add(*f)?;
         }
     }
-    let net_inflow: Decimal = by_day.values().copied().sum();
+    let net_inflow = by_day
+        .values()
+        .try_fold(Decimal::ZERO, |sum, f| sum.checked_add(*f))?;
+    let gain = last.1.checked_sub(start_value)?.checked_sub(net_inflow)?;
 
     // TTWROR: chain the daily returns. A buy counts at the start of its
     // day, a sale at its end.
@@ -99,10 +103,10 @@ pub fn performance(
     let mut any = false;
     for (d, v) in &inside {
         let f = by_day.get(d).copied().unwrap_or_default();
-        let denominator = previous + f.max(Decimal::ZERO);
-        let numerator = *v - f.min(Decimal::ZERO);
+        let denominator = previous.checked_add(f.max(Decimal::ZERO))?;
+        let numerator = v.checked_sub(f.min(Decimal::ZERO))?;
         if denominator > Decimal::ZERO
-            && let Some(r) = (numerator / denominator).to_f64()
+            && let Some(r) = numerator.checked_div(denominator)?.to_f64()
         {
             product *= r;
             any = true;
@@ -133,7 +137,7 @@ pub fn performance(
         start_value,
         end_value: last.1,
         net_inflow,
-        gain: last.1 - start_value - net_inflow,
+        gain,
         ttwror,
         xirr,
     })
@@ -333,6 +337,17 @@ mod tests {
         assert_eq!(p.start_value, dec!(1000));
         assert!(close(p.ttwror.unwrap(), 0.2));
         assert!(close(p.xirr.unwrap(), 0.2));
+    }
+
+    #[test]
+    fn sums_too_large_to_represent_give_no_result() {
+        let values = [(d(2025, 1, 2), dec!(1)), (d(2026, 1, 1), dec!(1))];
+        let flows = [(d(2025, 1, 1), Decimal::MAX), (d(2025, 1, 1), dec!(1))];
+        assert_eq!(performance(&values, &flows, None), None);
+        let flows = [(d(2025, 1, 1), Decimal::MAX), (d(2025, 6, 1), dec!(1))];
+        assert_eq!(performance(&values, &flows, None), None);
+        let values = [(d(2025, 1, 1), Decimal::MIN), (d(2026, 1, 1), Decimal::MAX)];
+        assert_eq!(performance(&values, &[], None), None);
     }
 
     #[test]

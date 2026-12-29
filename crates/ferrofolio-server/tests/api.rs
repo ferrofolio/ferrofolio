@@ -1608,6 +1608,10 @@ async fn dates_and_amounts_beyond_anything_real_are_refused() {
         ),
         (
             format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "0.00000000000000000001", "amount": "1"}),
+        ),
+        (
+            format!("{holding}/transactions"),
             json!({"kind": "dividend", "amount": huge}),
         ),
         (
@@ -1618,6 +1622,20 @@ async fn dates_and_amounts_beyond_anything_real_are_refused() {
         let res = s.post(&uri, Some(&t), body).await;
         assert_eq!(res.status, 422, "{uri}: {}", res.body);
     }
+
+    // The price of what the position held before its first transaction.
+    let tiny = json!({"name": "Tiny", "asset_class": "other", "quantity": "0.00000000000000000001",
+        "cost_basis": "1"});
+    let tiny = s
+        .post(&format!("{base}/accounts/{}/holdings", ids[1]), Some(&t), tiny)
+        .await;
+    let uri = format!(
+        "{base}/holdings/{}/transactions",
+        tiny.body["id"].as_str().unwrap()
+    );
+    let buy = json!({"kind": "buy", "quantity": "1", "price": "1"});
+    let res = s.post(&uri, Some(&t), buy).await;
+    assert_eq!(res.status, 422, "{}", res.body);
 
     let plan = json!({"name": "Plan", "amount": "1000000000000000", "interval": "monthly", "day_of_month": 1,
         "account_id": ids[1], "start_date": "2026-12-01"});
@@ -2394,6 +2412,39 @@ async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
         .unwrap();
     let holdings = s.get(&format!("{base}/holdings"), &t).await;
     assert_eq!(holdings.body[0]["instrument"], "CRYPTO:BTC-EUR");
+}
+
+#[tokio::test]
+async fn csv_preview_and_import_refuse_the_same_rows() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let accounts = format!(
+        "/api/v1/portfolios/{}/accounts",
+        portfolio.body["id"].as_str().unwrap()
+    );
+    let depot = s
+        .post(&accounts, Some(&t), json!({"name": "Depot", "kind": "brokerage"}))
+        .await;
+    let uri = format!("{accounts}/{}/import", depot.body["id"].as_str().unwrap());
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs\n\
+         2026-05-01,Buy,Fund,100000000000,100000000000\n\
+         2026-05-02,Buy,Fund,1,5\n\
+         2026-05-03,Sell,Fund,2,5\n\
+         2026-05-04,Buy,Other fund,100000000000,100000000000\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    assert_eq!(preview["errors"], 3, "{preview}");
+    assert_eq!(preview["rows"][0]["message"], "amount is too large", "{preview}");
+    assert_eq!(preview["new_positions"], json!(["Fund"]));
+    assert_eq!(preview["rows"], done["rows"]);
+    assert_eq!(preview["new_positions"], done["new_positions"]);
 }
 
 #[tokio::test]

@@ -308,25 +308,13 @@ pub async fn create_transaction(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// Validates and records a transaction; the position follows. With an
-/// `external_id` (imports) a transaction recorded before under the same id
-/// is not recorded again: then `None`.
-pub(crate) async fn record(
-    db: &sqlx::SqlitePool,
-    id: Uuid,
-    holding_id: Uuid,
-    req: CreateTransaction,
-    source: &str,
-    external_id: Option<&str>,
-) -> ApiResult<Option<Transaction>> {
-    let d = day_or_today(req.day)?;
+/// Quantity, price and amount of a transaction, checked and with the missing
+/// one filled in.
+pub(crate) fn figures(req: &CreateTransaction) -> ApiResult<(Option<Decimal>, Option<Decimal>, Decimal)> {
     let quantity = positive("quantity", req.quantity)?;
     let price = positive("price", req.price)?;
     let amount = positive("amount", req.amount)?;
-    let fees = non_negative("fees", req.fees)?;
-    let taxes = non_negative("taxes", req.taxes)?;
-    let note = clean_optional("note", req.note.as_deref(), 200)?;
-    let (quantity, price, amount) = match req.kind {
+    Ok(match req.kind {
         TransactionKind::Buy | TransactionKind::Sell => {
             let q = quantity.ok_or_else(|| AppError::invalid("quantity is required for buys and sells"))?;
             let too_large = || AppError::invalid("quantity and price are too large");
@@ -343,7 +331,7 @@ pub(crate) async fn record(
                         Some(p) => p,
                         None => a.checked_div(q).ok_or_else(too_large)?.round_dp(6),
                     };
-                    (Some(q), Some(p.normalize()), a)
+                    (Some(q), Some(check_figure("price", p)?.normalize()), a)
                 }
                 (Some(p), None) => (Some(q), Some(p), gross(p)?.normalize()),
                 (None, None) => return Err(AppError::invalid("price or amount is required")),
@@ -353,7 +341,25 @@ pub(crate) async fn record(
             let a = amount.ok_or_else(|| AppError::invalid("amount is required for dividends"))?;
             (None, None, a)
         }
-    };
+    })
+}
+
+/// Validates and records a transaction; the position follows. With an
+/// `external_id` (imports) a transaction recorded before under the same id
+/// is not recorded again: then `None`.
+pub(crate) async fn record(
+    db: &sqlx::SqlitePool,
+    id: Uuid,
+    holding_id: Uuid,
+    req: CreateTransaction,
+    source: &str,
+    external_id: Option<&str>,
+) -> ApiResult<Option<Transaction>> {
+    let d = day_or_today(req.day)?;
+    let (quantity, price, amount) = figures(&req)?;
+    let fees = non_negative("fees", req.fees)?;
+    let taxes = non_negative("taxes", req.taxes)?;
+    let note = clean_optional("note", req.note.as_deref(), 200)?;
 
     // Validation, ledger write and position update commit together or not
     // at all.
@@ -394,7 +400,7 @@ pub(crate) async fn record(
         .bind(holding_id.to_string())
         .bind(ymd(created.min(d)))
         .bind(held.normalize().to_string())
-        .bind(opening_price.normalize().to_string())
+        .bind(check_figure("price", opening_price)?.normalize().to_string())
         .bind(opening_cost.normalize().to_string())
         .execute(&mut *tx)
         .await?;

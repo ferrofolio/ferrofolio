@@ -468,6 +468,34 @@ async fn transactions(
         r.amount = t
             .amount
             .or_else(|| Some(t.quantity?.checked_mul(t.price?)?.round_dp(2)));
+        // With quantity and price, the amount may include fees: leave it out.
+        let amount = if t.kind != TransactionKind::Dividend && t.quantity.is_some() && t.price.is_some() {
+            None
+        } else {
+            t.amount
+        };
+        let req = CreateTransaction {
+            kind: t.kind,
+            day: Some(t.day),
+            quantity: if t.kind == TransactionKind::Dividend {
+                None
+            } else {
+                t.quantity
+            },
+            price: if t.kind == TransactionKind::Dividend {
+                None
+            } else {
+                t.price
+            },
+            amount,
+            fees: t.fees,
+            taxes: t.taxes,
+            note: t.note.clone(),
+        };
+        if let Err(e) = crate::transactions::figures(&req) {
+            out.push(error(r, e.to_string()));
+            continue;
+        }
         // By name only where the ISINs don't differ: share classes (Acc,
         // Dist) often have the same name.
         let known = t.isin.as_ref().and_then(|i| by_isin.get(i)).copied().or_else(|| {
@@ -562,30 +590,6 @@ async fn transactions(
             }
             continue;
         }
-        // With quantity and price, the amount may include fees: leave it out.
-        let amount = if t.kind != TransactionKind::Dividend && t.quantity.is_some() && t.price.is_some() {
-            None
-        } else {
-            t.amount
-        };
-        let req = CreateTransaction {
-            kind: t.kind,
-            day: Some(t.day),
-            quantity: if t.kind == TransactionKind::Dividend {
-                None
-            } else {
-                t.quantity
-            },
-            price: if t.kind == TransactionKind::Dividend {
-                None
-            } else {
-                t.price
-            },
-            amount,
-            fees: t.fees,
-            taxes: t.taxes,
-            note: t.note.clone(),
-        };
         match crate::transactions::record(&state.db, portfolio, holding, req, "csv", Some(&t.id)).await {
             Ok(Some(_)) => out.push(r),
             Ok(None) => {
