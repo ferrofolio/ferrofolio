@@ -30,26 +30,30 @@ pub struct Attempt {
 
 /// No provider delivered.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("no provider delivered a price: {}", summary(.attempts))]
+#[error("no provider delivered a price: {}", summary(.attempts, .paused))]
 pub struct Failure {
     pub attempts: Vec<Attempt>,
+    /// Providers that were not asked, as they failed too often before.
+    pub paused: Vec<&'static str>,
 }
 
-fn summary(attempts: &[Attempt]) -> String {
-    if attempts.is_empty() {
+fn summary(attempts: &[Attempt], paused: &[&str]) -> String {
+    if attempts.is_empty() && paused.is_empty() {
         return "no provider supports this instrument".into();
     }
-    attempts
+    let asked = attempts.iter().map(|a| format!("{}: {}", a.provider, a.error));
+    let not_asked = paused
         .iter()
-        .map(|a| format!("{}: {}", a.provider, a.error))
-        .collect::<Vec<_>>()
-        .join("; ")
+        .map(|p| format!("{p}: paused after too many failures"));
+    asked.chain(not_asked).collect::<Vec<_>>().join("; ")
 }
 
 impl Failure {
     /// Whether every provider said it does not know the instrument.
     pub fn not_found(&self) -> bool {
-        !self.attempts.is_empty() && self.attempts.iter().all(|a| a.error == Error::NotFound)
+        !self.attempts.is_empty()
+            && self.paused.is_empty()
+            && self.attempts.iter().all(|a| a.error == Error::NotFound)
     }
 }
 
@@ -134,6 +138,7 @@ impl Registry {
         ) -> std::pin::Pin<Box<dyn Future<Output = Result<Fetched, Error>> + Send + 'a>>,
     {
         let mut attempts = Vec::new();
+        let mut paused = Vec::new();
         let mut order: Vec<&Arc<dyn Provider>> = self.providers.iter().collect();
         if let Some(id) = preferred {
             // Stable: the others keep their priority order.
@@ -145,6 +150,7 @@ impl Registry {
             }
             if !self.allowed(p.id()) {
                 debug!(provider = p.id(), "skipped: circuit open");
+                paused.push(p.id());
                 continue;
             }
             let result = call(p.as_ref(), lookup).await.and_then(|mut f| {
@@ -176,7 +182,7 @@ impl Registry {
                 }
             }
         }
-        Err(Failure { attempts })
+        Err(Failure { attempts, paused })
     }
 
     fn allowed(&self, id: &'static str) -> bool {
@@ -308,6 +314,24 @@ mod tests {
             r.latest(&Lookup::default()).await.unwrap();
         }
         assert_eq!(broken.calls.load(Ordering::SeqCst), BREAKER_THRESHOLD);
+    }
+
+    #[tokio::test]
+    async fn a_failure_names_the_providers_that_were_not_asked() {
+        let broken = fake("a", Err(Error::Http("down".into())));
+        let missing = fake("b", Err(Error::NotFound));
+        let r = Registry::new(vec![broken, missing]);
+        for _ in 0..BREAKER_THRESHOLD {
+            let e = r.latest(&Lookup::default()).await.unwrap_err();
+            assert!(e.paused.is_empty());
+        }
+        let e = r.latest(&Lookup::default()).await.unwrap_err();
+        assert_eq!(e.paused, ["a"]);
+        assert!(!e.not_found(), "a might know it");
+        assert_eq!(
+            e.to_string(),
+            "no provider delivered a price: b: not found; a: paused after too many failures"
+        );
     }
 
     #[tokio::test]
