@@ -25,7 +25,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{clean_name, clean_optional, from_db, parse_uuid, to_db};
+use crate::util::{check_figure, clean_name, clean_optional, day_or_today, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -71,15 +71,11 @@ fn clean_isin(isin: Option<&str>) -> ApiResult<Option<String>> {
     Ok(Some(isin))
 }
 
-/// Largest quantity, price or cost a position may have (10^14): beyond any
-/// real holding, and small enough that quantity × price always fits.
-const MAX_FIGURE: Decimal = Decimal::from_parts(276_447_232, 23_283, 0, false, 0);
-
 fn non_negative(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v < Decimal::ZERO => Err(AppError::invalid(format!("{field} must not be negative"))),
-        Some(v) if v > MAX_FIGURE => Err(AppError::invalid(format!("{field} is too large"))),
-        other => Ok(other.map(|v| v.normalize())),
+        Some(v) => Ok(Some(check_figure(field, v)?.normalize())),
+        None => Ok(None),
     }
 }
 
@@ -316,7 +312,7 @@ pub(crate) async fn insert_holding(
     let quantity = non_negative("quantity", Some(req.quantity))?.unwrap_or_default();
     let cost = non_negative("cost_basis", req.cost_basis)?;
     let price = non_negative("price", req.price)?;
-    let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
+    let as_of = price.map(|_| day_or_today(req.price_as_of)).transpose()?;
     let isin = clean_isin(req.isin.as_deref())?;
     let symbol = clean_optional("symbol", req.symbol.as_deref(), 20)?;
     let mode = req.price_mode.unwrap_or_default();
@@ -388,7 +384,7 @@ pub async fn update_holding(
     let cost = non_negative("cost_basis", req.cost_basis)?;
     let ledger_fields = quantity.is_some() || cost.is_some();
     let price = non_negative("price", req.price)?;
-    let as_of = price.map(|_| req.price_as_of.unwrap_or_else(today));
+    let as_of = price.map(|_| day_or_today(req.price_as_of)).transpose()?;
     // Crypto and securities are looked up differently (BTC vs. BTC-EUR), so
     // crossing that line moves the position to the matching instrument. The
     // shared instrument itself stays as it is for everyone else.
@@ -607,18 +603,11 @@ fn check_day(day: Option<u8>) -> ApiResult<Option<u8>> {
     }
 }
 
-/// Largest savings plan amount: far beyond any real plan, and small enough
-/// that monthly and yearly figures can never overflow.
-const MAX_PLAN_AMOUNT: Decimal = Decimal::from_parts(1_874_919_424, 2_328_306, 0, false, 0); // 10^16
-
 fn positive_amount(v: Decimal) -> ApiResult<Decimal> {
     if v <= Decimal::ZERO {
         return Err(AppError::invalid("the amount must be positive"));
     }
-    if v > MAX_PLAN_AMOUNT {
-        return Err(AppError::invalid("the amount is too large"));
-    }
-    Ok(v.normalize())
+    Ok(check_figure("amount", v)?.normalize())
 }
 
 /// Add a savings plan to a securities account.

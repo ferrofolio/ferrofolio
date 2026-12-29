@@ -1,10 +1,12 @@
 //! Reading CSV exports of banks and brokers: encoding, separator, headers,
 //! German and English numbers and dates.
 
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use ferrofolio_types::portfolio::ColumnMapping;
 use rust_decimal::Decimal;
 use std::str::FromStr;
+
+use crate::util::is_plausible;
 
 /// The file as text: UTF-8 (with or without BOM), else Windows-1252.
 pub fn decode(bytes: &[u8]) -> String {
@@ -450,11 +452,10 @@ fn is_grouped(s: &str, sep: char) -> bool {
 pub fn date(s: &str) -> Option<NaiveDate> {
     let s = s.trim();
     let head = s.split(['T', ' ']).next().unwrap_or(s);
-    let plausible = |d: NaiveDate| (1900..=2200).contains(&d.year());
     ["%Y-%m-%d", "%d.%m.%Y", "%d/%m/%Y", "%d.%m.%y", "%d/%m/%y"]
         .iter()
         .filter_map(|f| NaiveDate::parse_from_str(head, f).ok())
-        .find(|d| plausible(*d))
+        .find(|d| is_plausible(*d))
 }
 
 #[cfg(test)]

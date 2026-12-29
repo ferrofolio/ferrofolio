@@ -11,6 +11,8 @@ pub mod passkeys;
 pub mod password;
 pub mod pending;
 
+use std::sync::Arc;
+
 use axum::Json;
 use axum::extract::{FromRequestParts, State};
 use axum::http::StatusCode;
@@ -51,7 +53,10 @@ pub fn routes() -> OpenApiRouter<AppState> {
 pub struct AuthState {
     pub passkeys: passkeys::Passkeys,
     pub oidc: oidc::Oidc,
-    pub limiter: pending::LoginLimiter,
+    limiter: Arc<pending::LoginLimiter>,
+    /// Checks of the current password by signed-in users, by session: a
+    /// stolen one must not keep its owner from changing the password.
+    password_changes: Arc<pending::LoginLimiter>,
 }
 
 impl AuthState {
@@ -59,7 +64,8 @@ impl AuthState {
         Ok(Self {
             passkeys: passkeys::Passkeys::new(config)?,
             oidc: oidc::Oidc::new()?,
-            limiter: pending::LoginLimiter::new(),
+            limiter: Arc::default(),
+            password_changes: Arc::default(),
         })
     }
 }
@@ -239,6 +245,10 @@ pub async fn start_session_checked(
         .and_then(|v| v.to_str().ok())
         .map(|v| v.chars().take(200).collect::<String>());
     let (cred_id, cred_hash) = verified.unzip();
+    sqlx::query("DELETE FROM sessions WHERE expires_at <= ?")
+        .bind(now)
+        .execute(&state.db)
+        .await?;
     let inserted = sqlx::query(
         "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at, user_agent)
          SELECT ?, ?, ?, ?, ?, ?
@@ -544,9 +554,6 @@ pub async fn login(
     // The demo login is public: throttling it would only let one visitor
     // lock everyone else out.
     let throttled = !is_demo_login(&state, username);
-    if throttled && state.auth.limiter.is_blocked(username) {
-        return Err(AppError::TooManyAttempts);
-    }
     if req.password.len() > password::MAX_LENGTH {
         return Err(AppError::BadCredentials);
     }
@@ -562,14 +569,12 @@ pub async fn login(
         Some((user_id, cred_id, hash)) => (Some(hash.clone()), Some((user_id, cred_id, hash))),
         None => (None, None),
     };
-    if !password::verify(stored, req.password).await? {
-        if throttled {
-            state.auth.limiter.failed(username);
-        }
-        return Err(AppError::BadCredentials);
-    }
+    let attempts = throttled.then(|| password::Attempts {
+        limiter: state.auth.limiter.clone(),
+        key: username.to_owned(),
+    });
+    password::verify(stored, req.password, attempts).await?;
     let (user_id, cred_id, hash) = ids.ok_or(AppError::BadCredentials)?;
-    state.auth.limiter.succeeded(username);
     sqlx::query("UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?")
         .bind(&cred_id)
         .execute(&state.db)
@@ -636,7 +641,8 @@ pub async fn me(user: CurrentUser) -> Json<User> {
         (status = 204, description = "Password changed"),
         (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
         (status = 403, description = "This account has no password", body = ferrofolio_types::ApiError),
-        (status = 422, description = "Invalid new password, or `weak_password`", body = ferrofolio_types::ApiError)
+        (status = 422, description = "Invalid new password, or `weak_password`", body = ferrofolio_types::ApiError),
+        (status = 429, description = "Too many attempts with a wrong current password", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]
@@ -656,11 +662,14 @@ pub async fn change_password(
     };
     password::validate(&req.new_password)?;
     let verified_hash = stored.clone();
-    if req.current_password.len() > password::MAX_LENGTH
-        || !password::verify(Some(stored), req.current_password).await?
-    {
+    if req.current_password.len() > password::MAX_LENGTH {
         return Err(AppError::BadCredentials);
     }
+    let attempts = password::Attempts {
+        limiter: state.auth.password_changes.clone(),
+        key: user.token_hash.clone(),
+    };
+    password::verify(Some(stored), req.current_password, Some(attempts)).await?;
     password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let hash = password::hash(req.new_password).await?;
     let mut tx = state.db.begin().await?;

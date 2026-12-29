@@ -184,7 +184,8 @@ name you gave them. The backend must be able to reach `api.enablebanking.com`.
 - **Username and password**, with Argon2id. A new password needs at least 14
   characters and must be hard to guess, which rules out common passwords and
   the user's own name. After 10 failed attempts a username is locked for
-  15 minutes.
+  15 minutes. The same limit holds for the current password when a session
+  changes the password.
 
 The last login method of an account cannot be removed.
 

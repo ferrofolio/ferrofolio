@@ -228,6 +228,79 @@ async fn login_logout_and_password_change() {
     assert_eq!(s.get("/api/v1/auth/me", &second).await.status, 401);
 }
 
+/// How many of `count` requests sent at the same time get 200, 401 and 429.
+async fn at_once(s: &TestServer, count: usize, uri: &str, token: Option<&str>, body: Value) -> [usize; 3] {
+    let requests = (0..count).map(|_| s.post(uri, token, body.clone()));
+    let answers = futures_util::future::join_all(requests).await;
+    [200, 401, 429].map(|status| answers.iter().filter(|a| a.status == status).count())
+}
+
+#[tokio::test]
+async fn parallel_logins_get_no_extra_attempts() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let wrong = json!({"username": "alice", "password": "not the password"});
+    let [_, refused, blocked] = at_once(&s, 15, "/api/v1/auth/login", None, wrong).await;
+    assert_eq!((refused, blocked), (10, 5));
+}
+
+#[tokio::test]
+async fn only_checked_passwords_count_as_attempts() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let uri = "/api/v1/auth/login";
+    let right = json!({"username": "alice", "password": "correct horse battery"});
+    assert_eq!(at_once(&s, 30, uri, None, right.clone()).await, [30, 0, 0]);
+
+    // Clients that hang up while others are being served.
+    let requests = (0..100).map(|_| s.post(uri, None, right.clone()));
+    let all = futures_util::future::join_all(requests);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), all).await;
+    assert_eq!(s.post(uri, None, right).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_session_cannot_be_used_to_guess_the_password() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let change = |current: &str| json!({"current_password": current, "new_password": "Kaffee Fenster Wolke"});
+    let uri = "/api/v1/auth/password";
+    let [_, refused, blocked] = at_once(&s, 15, uri, Some(&t), change("not the password")).await;
+    assert_eq!((refused, blocked), (10, 5));
+    let right = change("correct horse battery");
+    assert_eq!(s.post(uri, Some(&t), right).await.status, 429);
+
+    // Whoever knows the password can still sign in and change it.
+    let login = json!({"username": "alice", "password": "correct horse battery"});
+    let res = s.post("/api/v1/auth/login", None, login).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let fresh = res.body["token"].as_str().unwrap().to_owned();
+    let right = change("correct horse battery");
+    assert_eq!(s.post(uri, Some(&fresh), right).await.status, 204);
+    assert_eq!(s.get("/api/v1/auth/me", &t).await.status, 401);
+}
+
+#[tokio::test]
+async fn signing_in_clears_away_expired_sessions() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let login = json!({"username": "alice", "password": "correct horse battery"});
+    s.post("/api/v1/auth/login", None, login.clone()).await;
+    sqlx::query("UPDATE sessions SET expires_at = 1 WHERE rowid = (SELECT MIN(rowid) FROM sessions)")
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    s.post("/api/v1/auth/login", None, login).await;
+
+    let expiries: Vec<i64> = sqlx::query_scalar("SELECT expires_at FROM sessions")
+        .fetch_all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(expiries.len(), 2);
+    assert!(expiries.iter().all(|e| *e > 1));
+}
+
 #[tokio::test]
 async fn new_passwords_must_be_long_and_hard_to_guess() {
     let s = TestServer::new(&[]).await;
@@ -494,7 +567,7 @@ async fn portfolios_are_private_until_shared() {
     assert_eq!(res.status, 204);
     assert_eq!(s.get(&base, &alice).await.status, 404);
 
-    assert_eq!(s.send(Method::DELETE, &base, Some(&bob), None).await.status, 204);
+    assert_eq!(s.send(Method::DELETE, &base, Some(&bob), None).await.status, 200);
     assert_eq!(s.get(&base, &bob).await.status, 404);
 }
 
@@ -900,7 +973,7 @@ async fn a_savings_goal_sent_twice_is_created_once() {
     }
     let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
     assert_eq!(list, json!([]));
-    assert_eq!(s.send(Method::DELETE, &base, Some(&t), None).await.status, 204);
+    assert_eq!(s.send(Method::DELETE, &base, Some(&t), None).await.status, 200);
 }
 
 #[tokio::test]
@@ -1532,6 +1605,126 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
             .status,
         404
     );
+}
+
+#[tokio::test]
+async fn dates_and_amounts_beyond_anything_real_are_refused() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(
+        &s,
+        &t,
+        &[("Giro", "checking", "100"), ("Depot", "brokerage", "0")],
+    )
+    .await;
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{}/holdings", ids[1]),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "0"}),
+        )
+        .await;
+    let holding = format!("{base}/holdings/{}", holding.body["id"].as_str().unwrap());
+    let giro = format!("{base}/accounts/{}", ids[0]);
+
+    // The date field of a browser makes the year 26 out of "28.12.26".
+    for day in ["0026-12-28", "2201-01-01", "+262000-01-01"] {
+        for (method, uri, body) in [
+            (
+                Method::POST,
+                format!("{giro}/balances"),
+                json!({"amount": "5", "as_of": day}),
+            ),
+            (
+                Method::POST,
+                format!("{giro}/bookings"),
+                json!({"kind": "deposit", "amount": "5", "day": day}),
+            ),
+            (
+                Method::POST,
+                format!("{holding}/transactions"),
+                json!({"kind": "buy", "quantity": "1", "price": "5", "day": day}),
+            ),
+            (
+                Method::PATCH,
+                holding.clone(),
+                json!({"price": "5", "price_as_of": day}),
+            ),
+            (
+                Method::POST,
+                format!("{base}/accounts/{}/holdings", ids[1]),
+                json!({"name": "SAP", "asset_class": "stock", "quantity": "1", "price": "5", "price_as_of": day}),
+            ),
+        ] {
+            let res = s.send(method, &uri, Some(&t), Some(body)).await;
+            assert_eq!(res.status, 422, "{uri} {day}: {}", res.body);
+        }
+    }
+
+    // Two of these could no longer be added up, and then the overview of the
+    // portfolio would not open any more.
+    let huge = "70000000000000000000000000000";
+    for (uri, body) in [
+        (format!("{giro}/balances"), json!({"amount": huge})),
+        (format!("{giro}/balances"), json!({"amount": format!("-{huge}")})),
+        (
+            format!("{giro}/bookings"),
+            json!({"kind": "deposit", "amount": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "1", "price": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "100000000000", "price": "100000000000"}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "0.00000000000000000001", "amount": "1"}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "dividend", "amount": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "dividend", "amount": "1", "taxes": huge}),
+        ),
+    ] {
+        let res = s.post(&uri, Some(&t), body).await;
+        assert_eq!(res.status, 422, "{uri}: {}", res.body);
+    }
+
+    // The price of what the position held before its first transaction.
+    let tiny = json!({"name": "Tiny", "asset_class": "other", "quantity": "0.00000000000000000001",
+        "cost_basis": "1"});
+    let tiny = s
+        .post(&format!("{base}/accounts/{}/holdings", ids[1]), Some(&t), tiny)
+        .await;
+    let uri = format!(
+        "{base}/holdings/{}/transactions",
+        tiny.body["id"].as_str().unwrap()
+    );
+    let buy = json!({"kind": "buy", "quantity": "1", "price": "1"});
+    let res = s.post(&uri, Some(&t), buy).await;
+    assert_eq!(res.status, 422, "{}", res.body);
+
+    let plan = json!({"name": "Plan", "amount": "1000000000000000", "interval": "monthly", "day_of_month": 1,
+        "account_id": ids[1], "start_date": "2026-12-01"});
+    let res = s.post(&format!("{base}/savings-plans"), Some(&t), plan).await;
+    assert_eq!(res.body["message"], "amount is too large", "{}", res.body);
+
+    let content = {
+        use base64::Engine;
+        let csv = format!("Datum;Betrag;Saldo\n28.12.2026;5,00;{huge}\n28.12.2026;{huge};5,00\n");
+        base64::engine::general_purpose::STANDARD.encode(csv)
+    };
+    let import = json!({"target": "bookings", "content": content});
+    let res = s.post(&format!("{giro}/import"), Some(&t), import).await;
+    assert_eq!(res.body["imported"], 1, "{}", res.body);
+    assert_eq!(res.body["errors"], 1, "{}", res.body);
+    assert_eq!(res.body["balances"], 0, "{}", res.body);
 }
 
 #[tokio::test]
@@ -2292,6 +2485,68 @@ async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
         .unwrap();
     let holdings = s.get(&format!("{base}/holdings"), &t).await;
     assert_eq!(holdings.body[0]["instrument"], "CRYPTO:BTC-EUR");
+}
+
+#[tokio::test]
+async fn csv_preview_and_import_refuse_the_same_rows() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let accounts = format!(
+        "/api/v1/portfolios/{}/accounts",
+        portfolio.body["id"].as_str().unwrap()
+    );
+    let depot = s
+        .post(&accounts, Some(&t), json!({"name": "Depot", "kind": "brokerage"}))
+        .await;
+    let uri = format!("{accounts}/{}/import", depot.body["id"].as_str().unwrap());
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs\n\
+         2026-05-01,Buy,Fund,100000000000,100000000000\n\
+         2026-05-02,Buy,Fund,1,5\n\
+         2026-05-03,Sell,Fund,2,5\n\
+         2026-05-04,Buy,Other fund,100000000000,100000000000\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    assert_eq!(preview["errors"], 3, "{preview}");
+    assert_eq!(preview["rows"][0]["message"], "amount is too large", "{preview}");
+    assert_eq!(preview["new_positions"], json!(["Fund"]));
+    assert_eq!(preview["rows"], done["rows"]);
+    assert_eq!(preview["new_positions"], done["new_positions"]);
+
+    // What a position held before its first transaction has to be recorded
+    // with it, whichever kind that is.
+    let uri = format!("{accounts}/{}", depot.body["id"].as_str().unwrap());
+    for (name, cost) in [("Tiny", json!("1")), ("No cost", json!(null))] {
+        let body = json!({"name": name, "asset_class": "other", "quantity": "0.00000000000000000001",
+            "cost_basis": cost});
+        let res = s.post(&format!("{uri}/holdings"), Some(&t), body).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs,Betrag\n\
+         2026-05-01,Buy,Tiny,1,1,\n\
+         2026-05-02,Dividend,Tiny,,,1\n\
+         2026-05-03,Buy,No cost,1,1,\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s
+        .post(&format!("{uri}/import"), Some(&t), import(true))
+        .await
+        .body;
+    let done = s
+        .post(&format!("{uri}/import"), Some(&t), import(false))
+        .await
+        .body;
+    assert_eq!(done["errors"], 3, "{done}");
+    let message = "the position's quantity and cost are too far apart";
+    assert_eq!(done["rows"][0]["message"], message, "{done}");
+    assert_eq!(preview["rows"], done["rows"]);
 }
 
 #[tokio::test]

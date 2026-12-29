@@ -17,7 +17,7 @@ pub fn Input(
     #[prop(optional, into)] invalid: Signal<bool>,
     /// Id of the element with the hint or error for this input.
     #[prop(optional, into)]
-    described_by: MaybeProp<&'static str>,
+    described_by: MaybeProp<String>,
     #[prop(optional)] required: bool,
     /// For input that is not prose, such as usernames: no spell check, no
     /// autocorrect, no automatic capitals.
@@ -77,7 +77,7 @@ pub fn PasswordInput(
                 value=value
                 autocomplete=autocomplete
                 invalid=invalid
-                described_by=described_by
+                described_by=Signal::derive(move || described_by.get().map(str::to_owned))
                 readonly=readonly
                 class="pr-9 [&::-ms-reveal]:hidden"
                 required=true

@@ -2,11 +2,14 @@
 //! shares it with editors and viewers. Portfolios a user is no member of
 //! answer 404, so their existence does not leak (admins included).
 
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use ferrofolio_core::{Action, Currency, PortfolioRole};
 use ferrofolio_types::auth::UserRef;
+use ferrofolio_types::banking::Disconnected;
 use ferrofolio_types::portfolio::{
     CreatePortfolio, Member, Portfolio, ShareRequest, TransferOwnership, UpdatePortfolio,
 };
@@ -17,6 +20,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::auth::{CurrentUser, begin_immediate};
+use crate::enable_banking::{end_consents, portfolio_consents};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::util::{clean_name, from_db, parse_uuid, to_db};
 
@@ -216,26 +220,48 @@ pub async fn update_portfolio(
     Ok(Json(load_portfolio(&state.db, id, &user).await?))
 }
 
-/// Delete a portfolio with all its data (owner only).
+/// Delete a portfolio with all its data (owner only). Ends the consents of
+/// its connected banks first, including those other members connected.
 #[utoipa::path(
     delete,
     path = "/api/v1/portfolios/{id}",
     tag = "portfolios",
     params(("id" = Uuid, Path, description = "Portfolio id")),
-    responses((status = 204, description = "Deleted")),
+    responses(
+        (status = 200, description = "Deleted", body = Disconnected),
+        (status = 502, description = "Enable Banking cannot be reached; the portfolio and its connections stay, those whose consent has ended as expired")
+    ),
     security(("session" = []))
 )]
 pub async fn delete_portfolio(
     State(state): State<AppState>,
     user: CurrentUser,
     Path(id): Path<Uuid>,
-) -> ApiResult<StatusCode> {
-    authorize(&state.db, id, &user, Action::Delete).await?;
+) -> ApiResult<Json<Disconnected>> {
+    let mut open_consents = Vec::new();
+    let mut handled = HashSet::new();
+    // While the banks are asked, a member may connect another one or the
+    // owner may change, so both are checked again before anything is deleted.
+    let mut tx = loop {
+        let mut tx = begin_immediate(&state).await?;
+        authorize(&mut *tx, id, &user, Action::Delete).await?;
+        let left: Vec<_> = portfolio_consents(&mut *tx, id)
+            .await?
+            .into_iter()
+            .filter(|c| handled.insert(c.connection_id.clone()))
+            .collect();
+        if left.is_empty() {
+            break tx;
+        }
+        tx.rollback().await?;
+        open_consents.extend(end_consents(&state, left).await?);
+    };
     sqlx::query("DELETE FROM portfolios WHERE id = ?")
         .bind(id.to_string())
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
-    Ok(StatusCode::NO_CONTENT)
+    tx.commit().await?;
+    Ok(Json(Disconnected { open_consents }))
 }
 
 async fn members(db: impl SqliteExecutor<'_>, id: Uuid) -> ApiResult<Vec<Member>> {

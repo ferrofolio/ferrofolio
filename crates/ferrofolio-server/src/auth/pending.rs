@@ -85,8 +85,8 @@ fn limiter_key(username: &str) -> String {
         .to_lowercase()
 }
 
-/// Counts failed password logins per username: after `MAX_FAILURES` within
-/// `WINDOW`, further attempts are refused until the window has passed.
+/// Counts password attempts per name until one succeeds: after `MAX_FAILURES`
+/// within `WINDOW`, further ones are refused until the window has passed.
 pub struct LoginLimiter {
     failures: Mutex<HashMap<String, (Instant, u32)>>,
 }
@@ -101,14 +101,9 @@ impl LoginLimiter {
         }
     }
 
-    pub fn is_blocked(&self, username: &str) -> bool {
-        let failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
-        failures
-            .get(&limiter_key(username))
-            .is_some_and(|(start, n)| start.elapsed() < WINDOW && *n >= MAX_FAILURES)
-    }
-
-    pub fn failed(&self, username: &str) {
+    /// Whether the password may be checked. Counts the attempt right away, so
+    /// that others sent before it is checked do not get past the limit.
+    pub fn attempt(&self, username: &str) -> bool {
         let mut failures = self.failures.lock().unwrap_or_else(|e| e.into_inner());
         let key = limiter_key(username);
         if failures.len() >= CAPACITY && !failures.contains_key(&key) {
@@ -133,7 +128,9 @@ impl LoginLimiter {
         if entry.0.elapsed() >= WINDOW {
             *entry = (Instant::now(), 0);
         }
-        entry.1 += 1;
+        let allowed = entry.1 < MAX_FAILURES;
+        entry.1 += u32::from(allowed);
+        allowed
     }
 
     pub fn succeeded(&self, username: &str) {
@@ -176,10 +173,10 @@ mod tests {
     fn limiter_table_stays_bounded() {
         let l = LoginLimiter::new();
         for i in 0..CAPACITY + 5 {
-            l.failed(&format!("user{i}"));
+            l.attempt(&format!("user{i}"));
         }
         let long = "x".repeat(10_000);
-        l.failed(&long);
+        l.attempt(&long);
         let failures = l.failures.lock().unwrap();
         assert!(failures.len() <= CAPACITY);
         assert!(failures.keys().all(|k| k.chars().count() <= MAX_KEY_CHARS));
@@ -189,11 +186,10 @@ mod tests {
     fn blocks_after_repeated_failures() {
         let l = LoginLimiter::new();
         for _ in 0..MAX_FAILURES {
-            assert!(!l.is_blocked("Alice"));
-            l.failed("alice");
+            assert!(l.attempt("Alice"));
         }
-        assert!(l.is_blocked("ALICE"));
+        assert!(!l.attempt("ALICE"));
         l.succeeded("alice");
-        assert!(!l.is_blocked("alice"));
+        assert!(l.attempt("alice"));
     }
 }

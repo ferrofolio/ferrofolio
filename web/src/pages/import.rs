@@ -115,6 +115,12 @@ fn message_text(m: &str) -> String {
         "kein gültiges Datum".into()
     } else if m.ends_with("is not a number") {
         format!("„{}“ ist keine Zahl", quoted())
+    } else if m == "amount is too large" {
+        "Betrag ist zu groß".into()
+    } else if m == "price is too large" {
+        "Kurs ist zu groß".into()
+    } else if m.ends_with("is too large") {
+        format!("„{}“ ist zu groß", quoted())
     } else if m.ends_with("is not an ISIN") {
         format!("„{}“ ist keine ISIN", quoted())
     } else if m == "no ISIN and no name" {
@@ -132,6 +138,8 @@ fn message_text(m: &str) -> String {
         format!("am {day} waren nur {held} Stück im Bestand, nicht {rest}")
     } else if let Some(name) = m.strip_suffix(" is not in this account") {
         format!("{name} ist nicht in diesem Depot")
+    } else if m == "the position's quantity and cost are too far apart" {
+        "Stückzahl und Einstand der Position passen nicht zusammen".into()
     } else if m == "set the purchase cost of the position before recording transactions" {
         "Position hat Stück ohne Kaufpreis: erst den Einstand eintragen".into()
     } else if let Some(day) = m.strip_prefix("the interest of this period was booked automatically on ") {
@@ -537,5 +545,24 @@ fn row(r: ImportRow, currency: Currency) -> impl IntoView {
                 {status_badge(r.status)}
             </div>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rows_say_which_figure_is_too_large() {
+        for (message, text) in [
+            (
+                "\"1000000000000000\" is too large",
+                "„1000000000000000“ ist zu groß",
+            ),
+            ("amount is too large", "Betrag ist zu groß"),
+            ("price is too large", "Kurs ist zu groß"),
+        ] {
+            assert_eq!(message_text(message), text);
+        }
     }
 }

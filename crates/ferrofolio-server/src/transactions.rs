@@ -23,7 +23,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{clean_optional, from_db, parse_uuid, to_db};
+use crate::util::{MAX_FIGURE, check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -281,7 +281,8 @@ pub(crate) fn unit_price(amount: Decimal, quantity: Decimal) -> Option<Decimal> 
 fn positive(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v <= Decimal::ZERO => Err(AppError::invalid(format!("{field} must be greater than zero"))),
-        other => Ok(other.map(|v| v.normalize())),
+        Some(v) => Ok(Some(check_figure(field, v)?.normalize())),
+        None => Ok(None),
     }
 }
 
@@ -289,7 +290,8 @@ fn non_negative(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v < Decimal::ZERO => Err(AppError::invalid(format!("{field} must not be negative"))),
         Some(v) if v.is_zero() => Ok(None),
-        other => Ok(other.map(|v| v.normalize())),
+        Some(v) => Ok(Some(check_figure(field, v)?.normalize())),
+        None => Ok(None),
     }
 }
 
@@ -323,29 +325,18 @@ pub async fn create_transaction(
     Ok((StatusCode::CREATED, Json(created)))
 }
 
-/// Validates and records a transaction; the position follows. With an
-/// `external_id` (imports) a transaction recorded before under the same id
-/// is not recorded again: then `None`.
-pub(crate) async fn record(
-    db: &sqlx::SqlitePool,
-    id: Uuid,
-    holding_id: Uuid,
-    req: CreateTransaction,
-    source: &str,
-    external_id: Option<&str>,
-) -> ApiResult<Option<Transaction>> {
-    let d = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
+/// Quantity, price and amount of a transaction, checked and with the missing
+/// one filled in.
+pub(crate) fn figures(req: &CreateTransaction) -> ApiResult<(Option<Decimal>, Option<Decimal>, Decimal)> {
     let quantity = positive("quantity", req.quantity)?;
     let price = positive("price", req.price)?;
     let amount = positive("amount", req.amount)?;
-    let fees = non_negative("fees", req.fees)?;
-    let taxes = non_negative("taxes", req.taxes)?;
-    let note = clean_optional("note", req.note.as_deref(), 200)?;
-    let (quantity, price, amount) = match req.kind {
+    Ok(match req.kind {
         TransactionKind::Buy | TransactionKind::Sell => {
             let q = quantity.ok_or_else(|| AppError::invalid("quantity is required for buys and sells"))?;
             let too_large = || AppError::invalid("quantity and price are too large");
-            let gross = |p: Decimal| q.checked_mul(p).map(|g| g.round_dp(2)).ok_or_else(too_large);
+            let gross =
+                |p: Decimal| check_figure("amount", q.checked_mul(p).ok_or_else(too_large)?.round_dp(2));
             match (price, amount) {
                 (Some(p), Some(a)) if (gross(p)? - a).abs() > CENT => {
                     return Err(AppError::invalid(
@@ -357,7 +348,7 @@ pub(crate) async fn record(
                         Some(p) => p,
                         None => unit_price(a, q).ok_or_else(too_large)?,
                     };
-                    (Some(q), Some(p.normalize()), a)
+                    (Some(q), Some(check_figure("price", p)?.normalize()), a)
                 }
                 (Some(p), None) => (Some(q), Some(p), gross(p)?.normalize()),
                 (None, None) => return Err(AppError::invalid("price or amount is required")),
@@ -367,7 +358,38 @@ pub(crate) async fn record(
             let a = amount.ok_or_else(|| AppError::invalid("amount is required for dividends"))?;
             (None, None, a)
         }
-    };
+    })
+}
+
+/// Cost and price of what a position held before its first transaction. An
+/// unknown purchase cost must not become a zero one: that would turn the
+/// whole value into gain, and the ledger then owns the cost.
+pub(crate) fn opening(held: Decimal, cost: Option<Decimal>) -> ApiResult<(Decimal, Decimal)> {
+    let cost = cost.ok_or_else(|| {
+        AppError::invalid("set the purchase cost of the position before recording transactions")
+    })?;
+    let price = unit_price(cost, held)
+        .filter(|p| *p <= MAX_FIGURE)
+        .ok_or_else(|| AppError::invalid("the position's quantity and cost are too far apart"))?;
+    Ok((cost, price))
+}
+
+/// Validates and records a transaction; the position follows. With an
+/// `external_id` (imports) a transaction recorded before under the same id
+/// is not recorded again: then `None`.
+pub(crate) async fn record(
+    db: &sqlx::SqlitePool,
+    id: Uuid,
+    holding_id: Uuid,
+    req: CreateTransaction,
+    source: &str,
+    external_id: Option<&str>,
+) -> ApiResult<Option<Transaction>> {
+    let d = day_or_today(req.day)?;
+    let (quantity, price, amount) = figures(&req)?;
+    let fees = non_negative("fees", req.fees)?;
+    let taxes = non_negative("taxes", req.taxes)?;
+    let note = clean_optional("note", req.note.as_deref(), 200)?;
 
     // Validation, ledger write and position update commit together or not
     // at all.
@@ -390,14 +412,8 @@ pub(crate) async fn record(
         .await?;
     if existing == 0 && held > Decimal::ZERO {
         // Take over what the position held before transactions, on the day
-        // it was created or before the new one, whichever is earlier. An
-        // unknown purchase cost must not become a zero one: that would turn
-        // the whole value into gain, and the ledger then owns the cost.
-        let opening_cost = cost.ok_or_else(|| {
-            AppError::invalid("set the purchase cost of the position before recording transactions")
-        })?;
-        let opening_price = unit_price(opening_cost, held)
-            .ok_or_else(|| AppError::invalid("the position's quantity and cost are too far apart"))?;
+        // it was created or before the new one, whichever is earlier.
+        let (opening_cost, opening_price) = opening(held, cost)?;
         sqlx::query(
             "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, source, note)
              VALUES (?, ?, 'buy', ?, ?, ?, ?, 'opening', 'Anfangsbestand')",
