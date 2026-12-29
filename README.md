@@ -170,7 +170,8 @@ name you gave them. The backend must be able to reach `api.enablebanking.com`.
 <summary><b>Login methods</b></summary>
 
 - **Passkeys** are the preferred way in. An account can be created with a
-  passkey alone, and more passkeys can be added later. They need
+  passkey alone. Adding one to an existing account needs its password, so
+  accounts without a password cannot add any. Passkeys need
   `FERROFOLIO_PUBLIC_URL`, whose host is the relying party ID: a web UI can
   use them only on that host or one of its subdomains. Listing another
   domain in `FERROFOLIO_CORS_ORIGINS` passes the server's origin check, but
@@ -185,7 +186,7 @@ name you gave them. The backend must be able to reach `api.enablebanking.com`.
   characters and must be hard to guess, which rules out common passwords and
   the user's own name. After 10 failed attempts a username is locked for
   15 minutes. The same limit holds for the current password when a session
-  changes the password.
+  changes the password or adds a passkey.
 
 The last login method of an account cannot be removed.
 

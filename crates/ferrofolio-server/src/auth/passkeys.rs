@@ -16,8 +16,8 @@ use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ferrofolio_types::auth::{
-    Credential, CredentialKind, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse, PasskeySignupRequest,
-    Session,
+    Credential, CredentialKind, PasskeyChallenge, PasskeyLoginRequest, PasskeyRegisterRequest,
+    PasskeyResponse, PasskeySignupRequest, Session,
 };
 use url::Url;
 use utoipa_axum::router::OpenApiRouter;
@@ -30,8 +30,8 @@ use webauthn_rs::prelude::{
 
 use super::pending::Pending;
 use super::{
-    CurrentUser, admission, begin_immediate, ensure_username_free, insert_user, start_session,
-    start_session_checked, validate_username,
+    CurrentUser, admission, begin_immediate, check_current_password, ensure_username_free, insert_user,
+    password_hash, start_session, start_session_checked, validate_username,
 };
 use crate::Config;
 use crate::app::AppState;
@@ -286,15 +286,24 @@ pub async fn signup_finish(
     post,
     path = "/api/v1/auth/passkeys/register/start",
     tag = "auth",
-    responses((status = 200, description = "Challenge for navigator.credentials.create()", body = PasskeyChallenge)),
+    request_body = PasskeyRegisterRequest,
+    responses(
+        (status = 200, description = "Challenge for navigator.credentials.create()", body = PasskeyChallenge),
+        (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
+        (status = 403, description = "This account has no password, or passkeys not allowed", body = ferrofolio_types::ApiError),
+        (status = 429, description = "Too many attempts with a wrong current password", body = ferrofolio_types::ApiError)
+    ),
     security(("session" = []))
 )]
 pub async fn register_start(
     State(state): State<AppState>,
     user: CurrentUser,
+    JsonBody(req): JsonBody<PasskeyRegisterRequest>,
 ) -> ApiResult<Json<PasskeyChallenge>> {
     super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
     let webauthn = state.auth.passkeys.webauthn()?;
+    let stored = password_hash(&state, &user).await?;
+    check_current_password(&state, &user, stored, req.current_password).await?;
     let (existing,): (Option<String>,) = sqlx::query_as("SELECT webauthn_id FROM users WHERE id = ?")
         .bind(user.id.to_string())
         .fetch_one(&state.db)

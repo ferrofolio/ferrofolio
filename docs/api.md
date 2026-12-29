@@ -16,7 +16,7 @@ show both rules before the user submits.
 | Area | Routes |
 | --- | --- |
 | Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |
-| Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…`, `auth/passkeys/login/…` (each `start` and `finish`) |
+| Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…` (`start` takes `current_password`; `403` if the account has none), `auth/passkeys/login/…` (each `start` and `finish`) |
 | Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}` (`DELETE` first ends the consents of all its connected banks and lists those the bank may still honour in `open_consents`; if Enable Banking cannot be reached, it answers `502` and the portfolio stays), `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |

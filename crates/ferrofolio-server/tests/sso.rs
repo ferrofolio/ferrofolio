@@ -596,6 +596,84 @@ async fn passkey_challenges_use_the_public_url_and_expire() {
     assert_eq!(res.status, 403);
 }
 
+/// Signs up `alice` and returns her session token.
+async fn passkey_user(s: &Server) -> String {
+    let res = s
+        .send(
+            Request::post("/api/v1/auth/signup"),
+            Some(json!({"username": "alice", "password": "correct horse battery"})),
+        )
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    res.body["token"].as_str().unwrap().to_owned()
+}
+
+async fn start_adding_passkey(s: &Server, token: &str, body: Value) -> Res {
+    s.send(
+        Request::post("/api/v1/auth/passkeys/register/start")
+            .header(header::AUTHORIZATION, format!("Bearer {token}")),
+        Some(body),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn adding_a_passkey_needs_the_current_password() {
+    let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
+    let token = passkey_user(&s).await;
+
+    let res = start_adding_passkey(&s, &token, json!({})).await;
+    assert_eq!(res.status, 422, "{}", res.body);
+    for wrong in ["", "wrong password", &"x".repeat(1025)] {
+        let res = start_adding_passkey(&s, &token, json!({"current_password": wrong})).await;
+        assert_eq!(res.status, 401, "{}", res.body);
+        assert_eq!(res.body["code"], "bad_credentials");
+        assert_eq!(res.body["challenge_id"], json!(null));
+    }
+
+    let res = start_adding_passkey(&s, &token, json!({"current_password": "correct horse battery"})).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    assert_eq!(res.body["options"]["publicKey"]["user"]["name"], "alice");
+}
+
+#[tokio::test]
+async fn an_account_without_a_password_cannot_add_a_passkey() {
+    let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
+    let token = passkey_user(&s).await;
+    sqlx::query("DELETE FROM credentials")
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    for password in ["", "correct horse battery"] {
+        let res = start_adding_passkey(&s, &token, json!({"current_password": password})).await;
+        assert_eq!(res.status, 403, "{}", res.body);
+    }
+}
+
+#[tokio::test]
+async fn guesses_when_adding_a_passkey_and_changing_the_password_count_together() {
+    let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
+    let token = passkey_user(&s).await;
+    let change = |current: &str| {
+        s.send(
+            Request::post("/api/v1/auth/password").header(header::AUTHORIZATION, format!("Bearer {token}")),
+            Some(json!({"current_password": current, "new_password": "an even longer password"})),
+        )
+    };
+
+    for _ in 0..5 {
+        let res = start_adding_passkey(&s, &token, json!({"current_password": "wrong password"})).await;
+        assert_eq!(res.status, 401, "{}", res.body);
+        assert_eq!(change("wrong password").await.status, 401);
+    }
+
+    let right = "correct horse battery";
+    let res = start_adding_passkey(&s, &token, json!({"current_password": right})).await;
+    assert_eq!(res.status, 429, "{}", res.body);
+    assert_eq!(change(right).await.status, 429);
+}
+
 #[tokio::test]
 async fn repeated_wrong_passwords_are_throttled() {
     let s = server(&[]).await;

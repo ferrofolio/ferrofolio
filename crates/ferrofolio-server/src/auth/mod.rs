@@ -56,7 +56,7 @@ pub struct AuthState {
     limiter: Arc<pending::LoginLimiter>,
     /// Checks of the current password by signed-in users, by session: a
     /// stolen one must not keep its owner from changing the password.
-    password_changes: Arc<pending::LoginLimiter>,
+    current_password_checks: Arc<pending::LoginLimiter>,
 }
 
 impl AuthState {
@@ -65,7 +65,7 @@ impl AuthState {
             passkeys: passkeys::Passkeys::new(config)?,
             oidc: oidc::Oidc::new()?,
             limiter: Arc::default(),
-            password_changes: Arc::default(),
+            current_password_checks: Arc::default(),
         })
     }
 }
@@ -631,6 +631,30 @@ pub async fn me(user: CurrentUser) -> Json<User> {
     Json(user.to_api())
 }
 
+async fn password_hash(state: &AppState, user: &CurrentUser) -> ApiResult<String> {
+    sqlx::query_scalar("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
+        .bind(user.id.to_string())
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::forbidden("this account has no password"))
+}
+
+async fn check_current_password(
+    state: &AppState,
+    user: &CurrentUser,
+    stored: String,
+    password: String,
+) -> ApiResult<()> {
+    if password.len() > password::MAX_LENGTH {
+        return Err(AppError::BadCredentials);
+    }
+    let attempts = password::Attempts {
+        limiter: state.auth.current_password_checks.clone(),
+        key: user.token_hash.clone(),
+    };
+    password::verify(Some(stored), password, Some(attempts)).await
+}
+
 /// Change the password. Signs out all other sessions.
 #[utoipa::path(
     post,
@@ -652,24 +676,9 @@ pub async fn change_password(
     JsonBody(req): JsonBody<ChangePasswordRequest>,
 ) -> ApiResult<StatusCode> {
     deny_in_demo(&state, "the demo password cannot be changed")?;
-    let stored: Option<(String,)> =
-        sqlx::query_as("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
-            .bind(user.id.to_string())
-            .fetch_optional(&state.db)
-            .await?;
-    let Some((stored,)) = stored else {
-        return Err(AppError::forbidden("this account has no password"));
-    };
+    let verified_hash = password_hash(&state, &user).await?;
     password::validate(&req.new_password)?;
-    let verified_hash = stored.clone();
-    if req.current_password.len() > password::MAX_LENGTH {
-        return Err(AppError::BadCredentials);
-    }
-    let attempts = password::Attempts {
-        limiter: state.auth.password_changes.clone(),
-        key: user.token_hash.clone(),
-    };
-    password::verify(Some(stored), req.current_password, Some(attempts)).await?;
+    check_current_password(&state, &user, verified_hash.clone(), req.current_password).await?;
     password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;
     let hash = password::hash(req.new_password).await?;
     let mut tx = state.db.begin().await?;
