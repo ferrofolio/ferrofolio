@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::chart::{Point, Range};
 use super::depot::error_view;
-use super::depots::{DepotView, Position, depots, positions};
+use super::depots::{DepotView, Position, depots, gains_since_purchase, positions};
 use super::detail::{ValueCard, percent_headline, return_series, segmented};
 use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::savings_goals::{AccountSplit, GoalsGlance, Savings};
@@ -233,18 +233,17 @@ fn Kpis(summary: Summary, plans: Vec<SavingsPlan>, savings: Savings) -> impl Int
             None => card.into_any(),
         }
     };
-    let gain = summary.gain.first().copied();
-    let invested = summary.invested.first().map_or(Decimal::ZERO, |m| m.amount);
-    let gain_hint = match gain {
-        Some(g) => {
-            let (text, class) = signed(&g);
-            let pct = percent(g.amount, invested)
-                .map(|p| format!(" ({p})"))
-                .unwrap_or_default();
-            view! { <span class=format!("font-medium {class}")>{format!("{text}{pct}")}</span>" seit Kauf" }
-                .into_any()
-        }
-        None => "Noch keine Kurse eingetragen".into_any(),
+    let gains = gains_since_purchase(&summary.gain, &summary.invested);
+    let gain_hint = if gains.is_empty() {
+        "Noch keine Kurse eingetragen".into_any()
+    } else {
+        gains
+            .into_iter()
+            .map(|(text, class)| {
+                view! { <div><span class=format!("font-medium {class}")>{text}</span>" seit Kauf"</div> }
+            })
+            .collect_view()
+            .into_any()
     };
     let active = plans.iter().filter(|p| p.active).count();
     let next = plans
