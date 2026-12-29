@@ -445,13 +445,16 @@ async fn transactions(
     trades.sort_by_key(|t| t.day);
 
     type Position = (String, String, Option<String>, String, Option<String>, bool);
+    // One snapshot, so a ledger started meanwhile is not counted on top of the
+    // quantity it was started with.
+    let mut snapshot = state.db.begin().await?;
     let existing: Vec<Position> = sqlx::query_as(
         "SELECT id, name, isin, quantity, cost_basis,
                 NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id)
          FROM holdings WHERE account_id = ?",
     )
     .bind(account.to_string())
-    .fetch_all(&state.db)
+    .fetch_all(&mut *snapshot)
     .await?;
     let mut by_isin: HashMap<String, Option<Uuid>> = HashMap::new();
     let mut by_name: HashMap<String, (Option<Uuid>, Option<String>)> = HashMap::new();
@@ -488,7 +491,7 @@ async fn transactions(
              WHERE h.account_id = ? AND t.quantity IS NOT NULL ORDER BY t.day, t.created_at, t.id",
         )
         .bind(account.to_string())
-        .fetch_all(&state.db)
+        .fetch_all(&mut *snapshot)
         .await?;
         for (hid, day, kind, quantity) in recorded {
             let quantity: Decimal = quantity.parse().unwrap_or_default();
@@ -503,6 +506,7 @@ async fn transactions(
                 .push_back((crate::transactions::day(&day)?, change));
         }
     }
+    snapshot.commit().await?;
     let mut new_positions = Vec::new();
     let mut kept_by_hand = Vec::new();
     let mut created: Vec<(Uuid, String)> = Vec::new();
