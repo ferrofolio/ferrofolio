@@ -597,7 +597,7 @@ async fn passkey_challenges_use_the_public_url_and_expire() {
 }
 
 /// Signs up `alice` and returns her session token.
-async fn passkey_user(s: &Server) -> String {
+async fn password_user(s: &Server) -> String {
     let res = s
         .send(
             Request::post("/api/v1/auth/signup"),
@@ -620,7 +620,7 @@ async fn start_adding_passkey(s: &Server, token: &str, body: Value) -> Res {
 #[tokio::test]
 async fn adding_a_passkey_needs_the_current_password() {
     let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
-    let token = passkey_user(&s).await;
+    let token = password_user(&s).await;
 
     let res = start_adding_passkey(&s, &token, json!({})).await;
     assert_eq!(res.status, 422, "{}", res.body);
@@ -639,7 +639,7 @@ async fn adding_a_passkey_needs_the_current_password() {
 #[tokio::test]
 async fn an_account_without_a_password_cannot_add_a_passkey() {
     let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
-    let token = passkey_user(&s).await;
+    let token = password_user(&s).await;
     sqlx::query("DELETE FROM credentials")
         .execute(&s.db)
         .await
@@ -654,7 +654,7 @@ async fn an_account_without_a_password_cannot_add_a_passkey() {
 #[tokio::test]
 async fn guesses_when_adding_a_passkey_and_changing_the_password_count_together() {
     let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
-    let token = passkey_user(&s).await;
+    let token = password_user(&s).await;
     let change = |current: &str| {
         s.send(
             Request::post("/api/v1/auth/password").header(header::AUTHORIZATION, format!("Bearer {token}")),

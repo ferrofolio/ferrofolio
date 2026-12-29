@@ -440,6 +440,10 @@ pub fn backend_message(message: &str) -> Problem {
             "Der Passkey konnte nicht geprüft werden.",
         ),
         (
+            "the passkey request expired; start again",
+            "Die Passkey-Abfrage ist abgelaufen. Bitte versuche es noch einmal.",
+        ),
+        (
             "too many failed attempts; try again in 15 minutes",
             "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
         ),

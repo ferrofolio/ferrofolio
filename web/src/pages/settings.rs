@@ -111,7 +111,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                 </Show>
                 <Show when=move || passkeys && !demo && has_password.get() == Some(false)>
                     <p class="text-muted-foreground text-sm">
-                        "Weitere Passkeys lassen sich nur zu Konten mit Passwort hinzufügen."
+                        "Passkeys lassen sich nur zu Konten mit Passwort hinzufügen."
                     </p>
                 </Show>
                 <Show when=move || !demo && has_password.get() == Some(true)>
@@ -219,8 +219,10 @@ fn AddPasskey(on_added: Callback<()>) -> impl IntoView {
     let current = CurrentPassword::new();
     let open = RwSignal::new(false);
     let busy = RwSignal::new(false);
+    let added = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
     let show = move |_| {
+        added.set(false);
         open.set(true);
         focus_later(PASSKEY_PASSWORD);
     };
@@ -251,38 +253,49 @@ fn AddPasskey(on_added: Callback<()>) -> impl IntoView {
             match res {
                 Ok(_) => {
                     close();
+                    added.set(true);
                     on_added.run(());
                 }
                 Err(AddPasskeyError::WrongPassword) => {
                     current.refused.set(Some(req.current_password));
                     focus(PASSKEY_PASSWORD);
                 }
-                Err(AddPasskeyError::Other(problem)) => error.set(Some(problem)),
+                Err(AddPasskeyError::Other(problem)) => {
+                    error.set(Some(problem));
+                    focus(PASSKEY_PASSWORD);
+                }
             }
         });
     };
     let username = StoredValue::new(username);
     view! {
-        <Show
-            when=move || open.get()
-            fallback=move || view! {
-                <div>
-                    <Button id=ADD_PASSKEY variant=ButtonVariant::Outline on_click=Callback::new(show)>
-                        "Passkey hinzufügen"
-                    </Button>
-                </div>
-            }
-        >
-            <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
-                <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
-                <CurrentPasswordField id=PASSKEY_PASSWORD error_id="passkey-password-error" form=current readonly=busy />
-                <ErrorAlert message=error.into() />
-                <div class="flex flex-wrap gap-2">
-                    <Button submit=true disabled=busy>"Passkey hinzufügen"</Button>
-                    <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
-                </div>
-            </form>
-        </Show>
+        <div>
+            <Show
+                when=move || open.get()
+                fallback=move || view! {
+                    <div>
+                        <Button id=ADD_PASSKEY variant=ButtonVariant::Outline on_click=Callback::new(show)>
+                            "Passkey hinzufügen"
+                        </Button>
+                    </div>
+                }
+            >
+                <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
+                    <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
+                    <CurrentPasswordField id=PASSKEY_PASSWORD error_id="passkey-password-error" form=current readonly=busy />
+                    <ErrorAlert message=error.into() />
+                    <div class="flex flex-wrap gap-2">
+                        <Button submit=true disabled=busy>"Passkey hinzufügen"</Button>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                    </div>
+                </form>
+            </Show>
+            // Always on the page: screen readers miss a status that appears along
+            // with its text.
+            <div role="status" class="text-sm">
+                {move || added.get().then(|| view! { <p class="mt-3">"Passkey hinzugefügt."</p> })}
+            </div>
+        </div>
     }
 }
 
