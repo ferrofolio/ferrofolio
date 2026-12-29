@@ -116,6 +116,9 @@ pub fn DeleteButton(
         <span
             node_ref=place
             on:focusout=move |_| asking.set(false)
+            // Safari takes the focus from a button that is pressed, which would
+            // take the question back before the second click.
+            on:mousedown=move |ev| if asking.get_untracked() { ev.prevent_default() }
             // Holding Enter would click again and again.
             on:keydown=move |ev| if ev.repeat() { ev.prevent_default() }
         >
