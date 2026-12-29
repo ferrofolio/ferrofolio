@@ -104,10 +104,15 @@ pub struct PasskeySignupRequest {
 }
 
 /// Start adding a passkey to the signed-in account.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "openapi", derive(ToSchema))]
 pub struct PasskeyRegisterRequest {
-    pub current_password: String,
+    /// Needed if the account has a password.
+    #[serde(default)]
+    pub current_password: Option<String>,
+    /// Needed if it has none: the answer to `register/confirm`.
+    #[serde(default)]
+    pub confirmation: Option<PasskeyResponse>,
 }
 
 /// Start a passkey login. Without a username the browser offers every

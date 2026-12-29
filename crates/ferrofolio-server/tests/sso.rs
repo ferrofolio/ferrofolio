@@ -11,7 +11,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use http_body_util::BodyExt;
 use rsa::pkcs1v15::SigningKey;
-use rsa::sha2::Sha256;
+use rsa::sha2::{Digest, Sha256};
 use rsa::signature::{SignatureEncoding, Signer};
 use rsa::traits::PublicKeyParts;
 use serde_json::{Value, json};
@@ -636,19 +636,235 @@ async fn adding_a_passkey_needs_the_current_password() {
     assert_eq!(res.body["options"]["publicKey"]["user"]["name"], "alice");
 }
 
+/// A software authenticator that holds one passkey for `ORIGIN`.
+struct SoftKey {
+    id: String,
+    key: SigningKey<Sha256>,
+    counter: std::cell::Cell<u32>,
+}
+
+const ORIGIN: &str = "https://finanzen.example.org";
+
+impl SoftKey {
+    fn new() -> Self {
+        Self {
+            id: URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4()),
+            key: SigningKey::new(rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap()),
+            counter: std::cell::Cell::new(0),
+        }
+    }
+
+    /// Hash of the relying party ID, flags and signature counter.
+    fn auth_data(&self, flags: u8) -> Vec<u8> {
+        self.counter.set(self.counter.get() + 1);
+        let mut data = Sha256::digest("finanzen.example.org").to_vec();
+        data.push(flags);
+        data.extend(self.counter.get().to_be_bytes());
+        data
+    }
+
+    fn client_data(kind: &str, challenge: &Value) -> String {
+        json!({
+            "type": kind, "origin": ORIGIN, "crossOrigin": false,
+            "challenge": challenge["options"]["publicKey"]["challenge"]
+        })
+        .to_string()
+    }
+
+    /// Answers `navigator.credentials.create()`.
+    fn create(&self, challenge: &Value) -> Value {
+        let id = URL_SAFE_NO_PAD.decode(&self.id).unwrap();
+        let public = self.key.as_ref().to_public_key();
+        // User present and verified, with credential data.
+        let mut data = self.auth_data(0x45);
+        data.extend([0; 16]);
+        data.extend(u16::try_from(id.len()).unwrap().to_be_bytes());
+        data.extend(&id);
+        // COSE key in CBOR: {1: 3 (RSA), 3: -257 (RS256), -1: n, -2: e}.
+        data.extend([0xa4, 0x01, 0x03, 0x03, 0x39, 0x01, 0x00, 0x20, 0x59, 0x01, 0x00]);
+        data.extend(public.n().to_bytes_be());
+        data.extend([0x21, 0x43]);
+        data.extend(public.e().to_bytes_be());
+        // {"fmt": "none", "attStmt": {}, "authData": data}
+        let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x59".to_vec();
+        attestation.extend(u16::try_from(data.len()).unwrap().to_be_bytes());
+        attestation.extend(data);
+        json!({
+            "id": self.id, "rawId": self.id, "type": "public-key", "extensions": {},
+            "response": {
+                "attestationObject": URL_SAFE_NO_PAD.encode(attestation),
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(Self::client_data("webauthn.create", challenge))
+            }
+        })
+    }
+
+    /// Answers `navigator.credentials.get()`.
+    fn get(&self, challenge: &Value) -> Value {
+        let client_data = Self::client_data("webauthn.get", challenge);
+        let data = self.auth_data(0x05);
+        let mut signed = data.clone();
+        signed.extend(Sha256::digest(&client_data));
+        json!({
+            "id": self.id, "rawId": self.id, "type": "public-key", "extensions": {},
+            "response": {
+                "authenticatorData": URL_SAFE_NO_PAD.encode(data),
+                "clientDataJSON": URL_SAFE_NO_PAD.encode(client_data),
+                "signature": URL_SAFE_NO_PAD.encode(self.key.sign(&signed).to_bytes()),
+                "userHandle": null
+            }
+        })
+    }
+}
+
+fn answer(challenge: &Value, credential: Value) -> Value {
+    json!({"challenge_id": challenge["challenge_id"], "credential": credential})
+}
+
+async fn passkeys(s: &Server, step: &str, token: &str, body: Value) -> Res {
+    s.send(
+        Request::post(format!("/api/v1/auth/passkeys/{step}"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}")),
+        Some(body),
+    )
+    .await
+}
+
+/// Signs up `username` with `key` alone and returns the session token.
+async fn passkey_only_user(s: &Server, username: &str, key: &SoftKey) -> String {
+    let start = passkeys(s, "signup/start", "", json!({"username": username})).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    let body = answer(&start.body, key.create(&start.body));
+    let res = passkeys(s, "signup/finish", "", body).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    res.body["token"].as_str().unwrap().to_owned()
+}
+
+async fn passkey_server() -> Server {
+    server(&[("PUBLIC_URL", ORIGIN), ("SIGNUP", "open")]).await
+}
+
+async fn link_sso(s: &Server) {
+    sqlx::query(
+        "INSERT INTO credentials (id, user_id, kind, oidc_issuer, oidc_subject)
+         SELECT ?, id, 'oidc', 'https://id.example.org', 'sub-1' FROM users",
+    )
+    .bind(uuid::Uuid::now_v7().to_string())
+    .execute(&s.db)
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
-async fn an_account_without_a_password_cannot_add_a_passkey() {
-    let s = server(&[("PUBLIC_URL", "https://finanzen.example.org")]).await;
+async fn a_passkey_account_adds_another_after_confirming_with_the_first() {
+    let s = passkey_server().await;
+    let (first, second) = (SoftKey::new(), SoftKey::new());
+    let token = passkey_only_user(&s, "alice", &first).await;
+
+    for unconfirmed in [json!({}), json!({"current_password": "correct horse battery"})] {
+        let res = start_adding_passkey(&s, &token, unconfirmed).await;
+        assert_eq!(res.status, 422, "{}", res.body);
+    }
+
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await;
+    assert_eq!(ask.status, 200, "{}", ask.body);
+    let allowed = &ask.body["options"]["publicKey"]["allowCredentials"];
+    assert_eq!(allowed.as_array().unwrap().len(), 1);
+    assert_eq!(allowed[0]["id"], first.id.as_str());
+
+    let confirmed = json!({"confirmation": answer(&ask.body, first.get(&ask.body))});
+    let start = start_adding_passkey(&s, &token, confirmed.clone()).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    let again = start_adding_passkey(&s, &token, confirmed).await;
+    assert_eq!(again.status, 403, "{}", again.body);
+
+    let body = answer(&start.body, second.create(&start.body));
+    let res = passkeys(&s, "register/finish", &token, body).await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let login = passkeys(&s, "login/start", "", json!({"username": "alice"})).await;
+    let body = answer(&login.body, second.get(&login.body));
+    let res = passkeys(&s, "login/finish", "", body).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+}
+
+#[tokio::test]
+async fn only_a_passkey_of_the_account_confirms_and_only_for_the_session_that_asked() {
+    let s = passkey_server().await;
+    let (own, foreign) = (SoftKey::new(), SoftKey::new());
+    let token = passkey_only_user(&s, "alice", &own).await;
+    let other = passkey_only_user(&s, "bob", &foreign).await;
+
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
+    let body = json!({"confirmation": answer(&ask, foreign.get(&ask))});
+    assert_eq!(start_adding_passkey(&s, &token, body).await.status, 403);
+
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
+    let body = json!({"confirmation": answer(&ask, own.get(&ask))});
+    assert_eq!(start_adding_passkey(&s, &other, body.clone()).await.status, 403);
+    let login = passkeys(&s, "login/start", "", json!({"username": "alice"}))
+        .await
+        .body;
+    let sign_in = answer(&login, own.get(&login));
+    let res = start_adding_passkey(&s, &token, json!({"confirmation": sign_in})).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+
+    // Someone else's attempt does not use up the confirmation.
+    assert_eq!(start_adding_passkey(&s, &token, body).await.status, 200);
+}
+
+#[tokio::test]
+async fn an_account_with_a_password_cannot_confirm_with_a_passkey_instead() {
+    let s = passkey_server().await;
+    let key = SoftKey::new();
     let token = password_user(&s).await;
-    sqlx::query("DELETE FROM credentials")
+    let start = start_adding_passkey(&s, &token, json!({"current_password": "correct horse battery"})).await;
+    let body = answer(&start.body, key.create(&start.body));
+    assert_eq!(passkeys(&s, "register/finish", &token, body).await.status, 201);
+
+    let res = passkeys(&s, "register/confirm", &token, json!({})).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}
+
+#[tokio::test]
+async fn accounts_with_single_sign_on_cannot_add_passkeys() {
+    let s = passkey_server().await;
+    let password = json!({"current_password": "correct horse battery"});
+    let token = password_user(&s).await;
+    let key = SoftKey::new();
+    let start = start_adding_passkey(&s, &token, password.clone()).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    link_sso(&s).await;
+
+    // Linked after the password was checked.
+    let body = answer(&start.body, key.create(&start.body));
+    let res = passkeys(&s, "register/finish", &token, body).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+
+    assert_eq!(start_adding_passkey(&s, &token, password).await.status, 403);
+    sqlx::query("DELETE FROM credentials WHERE kind = 'password'")
         .execute(&s.db)
         .await
         .unwrap();
+    assert_eq!(start_adding_passkey(&s, &token, json!({})).await.status, 403);
+    let res = passkeys(&s, "register/confirm", &token, json!({})).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}
 
-    for password in ["", "correct horse battery"] {
-        let res = start_adding_passkey(&s, &token, json!({"current_password": password})).await;
-        assert_eq!(res.status, 403, "{}", res.body);
-    }
+#[tokio::test]
+async fn a_passkey_account_with_single_sign_on_keeps_its_passkey_but_cannot_add_one() {
+    let s = passkey_server().await;
+    let key = SoftKey::new();
+    let token = passkey_only_user(&s, "alice", &key).await;
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
+    link_sso(&s).await;
+
+    let body = json!({"confirmation": answer(&ask, key.get(&ask))});
+    assert_eq!(start_adding_passkey(&s, &token, body).await.status, 403);
+    let login = passkeys(&s, "login/start", "", json!({"username": "alice"}))
+        .await
+        .body;
+    let res = passkeys(&s, "login/finish", "", answer(&login, key.get(&login))).await;
+    assert_eq!(res.status, 200, "{}", res.body);
 }
 
 #[tokio::test]

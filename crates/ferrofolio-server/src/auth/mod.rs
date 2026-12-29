@@ -631,12 +631,13 @@ pub async fn me(user: CurrentUser) -> Json<User> {
     Json(user.to_api())
 }
 
-async fn password_hash(state: &AppState, user: &CurrentUser) -> ApiResult<String> {
-    sqlx::query_scalar("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
-        .bind(user.id.to_string())
-        .fetch_optional(&state.db)
-        .await?
-        .ok_or_else(|| AppError::forbidden("this account has no password"))
+async fn password_hash(state: &AppState, user: &CurrentUser) -> ApiResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT password_hash FROM credentials WHERE user_id = ? AND kind = 'password'")
+            .bind(user.id.to_string())
+            .fetch_optional(&state.db)
+            .await?,
+    )
 }
 
 async fn check_current_password(
@@ -676,7 +677,9 @@ pub async fn change_password(
     JsonBody(req): JsonBody<ChangePasswordRequest>,
 ) -> ApiResult<StatusCode> {
     deny_in_demo(&state, "the demo password cannot be changed")?;
-    let verified_hash = password_hash(&state, &user).await?;
+    let verified_hash = password_hash(&state, &user)
+        .await?
+        .ok_or_else(|| AppError::forbidden("this account has no password"))?;
     password::validate(&req.new_password)?;
     check_current_password(&state, &user, verified_hash.clone(), req.current_password).await?;
     password::check_strength(&req.new_password, &[&user.username, &user.display_name]).await?;

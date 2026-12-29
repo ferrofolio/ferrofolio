@@ -440,6 +440,10 @@ pub fn backend_message(message: &str) -> Problem {
             "Der Passkey konnte nicht geprüft werden.",
         ),
         (
+            "accounts with single sign-on cannot add passkeys",
+            "Konten mit Single Sign-on können keine Passkeys hinzufügen.",
+        ),
+        (
             "the passkey request expired; start again",
             "Die Passkey-Abfrage ist abgelaufen. Bitte versuche es noch einmal.",
         ),
