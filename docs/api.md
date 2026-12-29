@@ -109,13 +109,17 @@ row of its own. `locale=de` (default) suits German Excel (`;`, decimal comma,
 dates. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
 
-Amounts are decimal strings. The `summary` adds them up per currency. `history`
-and `performance` of a whole portfolio are in its base currency, converted with
-the last ECB reference rate up to each day. Quotes in another currency than that
-of the account are converted into it.
+Amounts are decimal strings. The `summary` adds them up per currency. Two things
+are converted, with the last stored ECB reference rate up to the day in question:
+
+- Quotes, into the currency of the account. Without a rate for one that needs it,
+  the quote is not used: the position has its manual price or none, and
+  `performance` and the histories of accounts and portfolios count one without a
+  price at its cost.
+- Accounts, into the base currency for `history` and `performance` of a whole
+  portfolio. Without a rate, `history` leaves out the days that need it and
+  `performance` the days and payments.
 
 The first download of rates covers 90 days. Days before the first stored rate
-use that one, so older figures in other currencies are estimates. Without any
-rate for a currency, as with `FERROFOLIO_FX_RATES=off`, `history` leaves out the
-days that need it and `performance` the days and payments; a position then has
-its manual price or none.
+use that one, so older converted figures are estimates.
+`FERROFOLIO_FX_RATES=off` only stops the download; stored rates stay in use.
