@@ -813,6 +813,52 @@ async fn only_a_passkey_of_the_account_confirms_and_only_for_the_session_that_as
 }
 
 #[tokio::test]
+async fn a_passkey_is_not_added_once_the_password_that_allowed_it_is_changed() {
+    let s = passkey_server().await;
+    let token = password_user(&s).await;
+    let right = "correct horse battery";
+    let start = start_adding_passkey(&s, &token, json!({"current_password": right})).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+
+    let change = s
+        .send(
+            Request::post("/api/v1/auth/password").header(header::AUTHORIZATION, format!("Bearer {token}")),
+            Some(json!({"current_password": right, "new_password": "an even longer password"})),
+        )
+        .await;
+    assert_eq!(change.status, 204, "{}", change.body);
+
+    let body = answer(&start.body, SoftKey::new().create(&start.body));
+    let res = passkeys(&s, "register/finish", &token, body).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}
+
+#[tokio::test]
+async fn a_passkey_is_not_added_once_the_one_that_confirmed_it_is_removed() {
+    let s = passkey_server().await;
+    let (lost, kept) = (SoftKey::new(), SoftKey::new());
+    let token = passkey_only_user(&s, "alice", &lost).await;
+    let confirm_with_lost = async || {
+        let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
+        let body = json!({"confirmation": answer(&ask, lost.get(&ask))});
+        start_adding_passkey(&s, &token, body).await.body
+    };
+    let start = confirm_with_lost().await;
+    let body = answer(&start, kept.create(&start));
+    assert_eq!(passkeys(&s, "register/finish", &token, body).await.status, 201);
+
+    let start = confirm_with_lost().await;
+    sqlx::query("DELETE FROM credentials WHERE passkey_id = ?")
+        .bind(&lost.id)
+        .execute(&s.db)
+        .await
+        .unwrap();
+    let body = answer(&start, SoftKey::new().create(&start));
+    let res = passkeys(&s, "register/finish", &token, body).await;
+    assert_eq!(res.status, 403, "{}", res.body);
+}
+
+#[tokio::test]
 async fn an_account_with_a_password_cannot_confirm_with_a_passkey_instead() {
     let s = passkey_server().await;
     let key = SoftKey::new();

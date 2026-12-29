@@ -333,12 +333,16 @@ fn AddPasskey(on_added: Callback<()>) -> impl IntoView {
 const CONFIRM_PASSKEY: &str = "confirm-passkey";
 const CREATE_PASSKEY: &str = "create-passkey";
 
+/// A little less than the server allows, so that no device keeps a passkey
+/// the server then refuses.
+const CONFIRMED_MS: f64 = 4.0 * 60.0 * 1000.0;
+
 /// For accounts without a password. Each of the two browser prompts gets its
 /// own click, since some browsers open one only right after a click.
 #[component]
 fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
     let open = RwSignal::new(false);
-    let confirmed = RwSignal::new(None::<PasskeyChallenge>);
+    let confirmed = RwSignal::new(None::<(f64, PasskeyChallenge)>);
     let busy = RwSignal::new(false);
     let added = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
@@ -364,7 +368,7 @@ fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
             busy.set(false);
             match res {
                 Ok(challenge) => {
-                    confirmed.set(Some(challenge));
+                    confirmed.set(Some((js_sys::Date::now(), challenge)));
                     focus_later(CREATE_PASSKEY);
                 }
                 Err(problem) => {
@@ -375,9 +379,16 @@ fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
         });
     };
     let create = move |_| {
-        let Some(challenge) = confirmed.get_untracked() else {
+        let Some((at, challenge)) = confirmed.get_untracked() else {
             return;
         };
+        if js_sys::Date::now() - at > CONFIRMED_MS {
+            confirmed.set(None);
+            error.set(Some(
+                "Die Bestätigung ist abgelaufen. Bitte bestätige noch einmal.".into(),
+            ));
+            return focus_later(CONFIRM_PASSKEY);
+        }
         error.set(None);
         busy.set(true);
         spawn_local(async move {
