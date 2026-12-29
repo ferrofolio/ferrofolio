@@ -386,7 +386,6 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         )
         .await?;
 
-    // What the money is for.
     let mut goals = Vec::new();
     for (name, priority, target, from) in [
         ("Notgroschen", 1, "15000", vec![&tagesgeld]),

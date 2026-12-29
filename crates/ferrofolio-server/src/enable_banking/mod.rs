@@ -590,7 +590,6 @@ pub async fn start_connection(
         )
         .await
         .map_err(upstream)?;
-    // Logins that were never finished.
     sqlx::query("DELETE FROM bank_connections WHERE status = 'pending' AND created_at < ?")
         .bind(now() - PENDING_SECS)
         .execute(&state.db)
