@@ -524,11 +524,7 @@ pub async fn delete_app(State(state): State<AppState>, user: CurrentUser) -> Api
             break tx;
         }
         tx.rollback().await?;
-        // All at once, so together they take no longer than the slowest bank.
-        let ended = join_all(left.into_iter().map(|c| end_consent(&state, c))).await;
-        for open in ended {
-            open_consents.extend(open?);
-        }
+        open_consents.extend(end_consents(&state, left).await?);
     };
     sqlx::query("DELETE FROM bank_connections WHERE created_by = ?")
         .bind(&user_id)
@@ -757,7 +753,7 @@ async fn finish(state: &AppState, connection_id: &str, portfolio_id: &str, code:
         }
         Err(e) => {
             if let Err(end) = eb.delete_session(&session.session_id).await {
-                tracing::warn!(error = %end.for_log(), "ending an unlinked bank session failed");
+                tracing::warn!(connection = %connection_id, error = %end.for_log(), "ending an unlinked bank session failed");
             }
             Err(e)
         }
@@ -1015,9 +1011,9 @@ pub async fn delete_connection(
 
 /// The consent behind a connection.
 #[derive(sqlx::FromRow)]
-struct Consent {
+pub(crate) struct Consent {
     #[sqlx(rename = "id")]
-    connection_id: String,
+    pub connection_id: String,
     created_by: String,
     bank_name: String,
     session_id: String,
@@ -1035,6 +1031,33 @@ impl Consent {
             valid_until: timestamp(self.valid_until),
         })
     }
+}
+
+/// The consents behind a portfolio's connections, whoever made them.
+pub(crate) async fn portfolio_consents(
+    db: impl sqlx::SqliteExecutor<'_>,
+    portfolio_id: Uuid,
+) -> ApiResult<Vec<Consent>> {
+    Ok(sqlx::query_as(
+        "SELECT id, created_by, bank_name, session_id, status, valid_until FROM bank_connections
+         WHERE portfolio_id = ? AND session_id IS NOT NULL",
+    )
+    .bind(portfolio_id.to_string())
+    .fetch_all(db)
+    .await?)
+}
+
+/// Ends several consents as [`end_consent`] does; returns those that may
+/// still be valid.
+pub(crate) async fn end_consents(state: &AppState, consents: Vec<Consent>) -> ApiResult<Vec<OpenConsent>> {
+    // All at once, so together they take no longer than the slowest bank.
+    let ended = join_all(consents.into_iter().map(|c| end_consent(state, c))).await;
+    Ok(ended
+        .into_iter()
+        .collect::<ApiResult<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .collect())
 }
 
 /// Ends a consent at the bank; returns it if it may still be valid there.

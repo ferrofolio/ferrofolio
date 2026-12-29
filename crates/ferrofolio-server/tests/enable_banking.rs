@@ -25,6 +25,8 @@ struct Mock {
     /// PSU user agent of each balance read (`None`: background).
     psu: Vec<Option<String>>,
     deleted: Vec<String>,
+    /// Application and session of each ended session.
+    ended_with: Vec<(String, String)>,
     /// Answers the end of a session with this error instead.
     end_error: Option<(StatusCode, &'static str)>,
     /// Holds back the next end of a session, like `hold_auth`.
@@ -249,7 +251,11 @@ async fn transactions(
     .into_response()
 }
 
-async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl IntoResponse {
+async fn delete_session(
+    State(m): State<Shared>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> impl IntoResponse {
     let hold = m.lock().unwrap().hold_end.take();
     if let Some(hold) = hold {
         hold.0.notify_one();
@@ -259,6 +265,7 @@ async fn delete_session(State(m): State<Shared>, Path(id): Path<String>) -> impl
     if let Some((status, code)) = m.end_error {
         return (status, Json(json!({"error": code, "message": "no"}))).into_response();
     }
+    m.ended_with.push((kid(&headers).unwrap(), id.clone()));
     m.deleted.push(id);
     Json(json!({})).into_response()
 }
@@ -1721,4 +1728,209 @@ async fn a_renamed_account_keeps_its_name_when_the_bank_is_read_and_renewed() {
     let names: Vec<_> = accounts.as_array().unwrap().iter().map(|a| &a["name"]).collect();
     assert_eq!(names, ["Haushaltskonto", "Tagesgeld"]);
     assert_eq!(s.path_to(&c, "Haushaltskonto").await, giro);
+}
+
+/// Another member's connection in the customer's portfolio, made with their
+/// own application.
+async fn connect_as_member(s: &Server, c: &Customer) {
+    let t = Some(c.token.as_str());
+    let invitation = s
+        .ok(Method::POST, "/api/v1/admin/invitations", t, Some(json!({})))
+        .await;
+    let login = json!({
+        "username": "bob", "password": "correct horse battery", "invitation": invitation["token"]
+    });
+    let bob = s.ok(Method::POST, "/api/v1/auth/signup", None, Some(login)).await;
+    let share = json!({"username": "bob", "role": "editor"});
+    s.ok(Method::PUT, &format!("{}/members", c.base), t, Some(share))
+        .await;
+    let app = json!({"app_id": "app-2", "private_key": s.pem});
+    s.ok(
+        Method::PUT,
+        "/api/v1/enable-banking/app",
+        bob["token"].as_str(),
+        Some(app),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO bank_connections
+           (id, portfolio_id, bank_name, bank_country, status, session_id, valid_until, created_by, created_at)
+         SELECT '00000000-0000-7000-8000-000000000002', portfolio_id, 'Andere Bank', bank_country, status, 's2',
+                valid_until, (SELECT id FROM users WHERE username = 'bob'), created_at
+         FROM bank_connections",
+    )
+    .execute(&s.db)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn deleting_a_portfolio_ends_the_consents_of_all_members() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    connect_as_member(&s, &c).await;
+
+    let (status, body, _) = s.call(Method::DELETE, &c.base, t, None).await;
+    assert_eq!((status, body), (200, json!({"open_consents": []})));
+    let mut ended = m.lock().unwrap().ended_with.clone();
+    ended.sort();
+    let by = |app: &str, session: &str| (app.to_owned(), session.to_owned());
+    assert_eq!(ended, [by("app-1", "s1"), by("app-2", "s2")]);
+    assert_eq!(s.call(Method::GET, &c.base, t, None).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_portfolio_stays_until_its_consents_can_be_ended() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    let connections = format!("{}/connections", c.base);
+    s.connect_bank(&m, &c).await;
+
+    m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+    let (status, body, _) = s.call(Method::DELETE, &c.base, t, None).await;
+    assert_eq!(status, 502, "{body}");
+    let list = s.ok(Method::GET, &connections, t, None).await;
+    assert_eq!(list[0]["status"], "active", "{list}");
+
+    m.lock().unwrap().end_error = Some((StatusCode::UNAUTHORIZED, "UNAUTHORIZED_ACCESS"));
+    let body = s.ok(Method::DELETE, &c.base, t, None).await;
+    let open = json!([{"bank_name": "Testbank", "valid_until": "2099-01-01T00:00:00Z"}]);
+    assert_eq!(body, json!({"open_consents": open}));
+    assert_eq!(s.call(Method::GET, &c.base, t, None).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_portfolio_stays_while_one_of_its_banks_cannot_be_reached() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    connect_as_member(&s, &c).await;
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let delete = s.call(Method::DELETE, &c.base, t, None);
+    let other = async {
+        hold.0.notified().await;
+        for _ in 0..100 {
+            if m.lock().unwrap().deleted.len() == 1 {
+                m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+                hold.1.notify_one();
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        panic!("the other bank had to wait");
+    };
+    let ((status, body, _), ()) = tokio::join!(delete, other);
+    assert_eq!(status, 502, "{body}");
+    let list = s
+        .ok(Method::GET, &format!("{}/connections", c.base), t, None)
+        .await;
+    let mut states: Vec<_> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["status"].as_str())
+        .collect();
+    states.sort();
+    assert_eq!(states, [Some("active"), Some("expired")]);
+
+    m.lock().unwrap().end_error = None;
+    let body = s.ok(Method::DELETE, &c.base, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+    assert_eq!(s.call(Method::GET, &c.base, t, None).await.0, 404);
+}
+
+#[tokio::test]
+async fn an_expired_consent_does_not_keep_a_portfolio() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    sqlx::query("UPDATE bank_connections SET valid_until = 1")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    m.lock().unwrap().end_error = Some((StatusCode::BAD_GATEWAY, "ASPSP_ERROR"));
+    let body = s.ok(Method::DELETE, &c.base, t, None).await;
+    assert_eq!(body, json!({"open_consents": []}));
+    assert_eq!(s.call(Method::GET, &c.base, t, None).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_bank_connected_while_the_portfolio_is_deleted_is_disconnected_too() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    let callback = s.log_in_at_bank(&m, &c).await;
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let delete = s.ok(Method::DELETE, &c.base, t, None);
+    let login = async {
+        hold.0.notified().await;
+        s.call(Method::GET, &callback, None, None).await;
+        hold.1.notify_one();
+    };
+    let (body, ()) = tokio::join!(delete, login);
+    assert_eq!(body, json!({"open_consents": []}));
+    // The login ends the session it replaces as well.
+    assert_eq!(m.lock().unwrap().deleted.len(), 3);
+    assert_eq!(s.call(Method::GET, &c.base, t, None).await.0, 404);
+}
+
+#[tokio::test]
+async fn a_login_that_ends_after_the_portfolio_was_deleted_leaves_no_consent() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let callback = s.log_in_at_bank(&m, &c).await;
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_session = Some(hold.clone());
+
+    let login = s.call(Method::GET, &callback, None, None);
+    let delete = async {
+        hold.0.notified().await;
+        s.ok(Method::DELETE, &c.base, Some(&c.token), None).await;
+        hold.1.notify_one();
+    };
+    let ((_, _, headers), ()) = tokio::join!(login, delete);
+    let location = headers[header::LOCATION].to_str().unwrap();
+    assert!(location.contains("bank_error=failed"), "{location}");
+    assert_eq!(m.lock().unwrap().deleted, ["s1"]);
+}
+
+#[tokio::test]
+async fn a_portfolio_handed_over_while_it_is_deleted_stays() {
+    let m: Shared = Arc::default();
+    let s = Server::new(&mock(m.clone()).await).await;
+    let c = s.customer().await;
+    let t = Some(c.token.as_str());
+    s.connect_bank(&m, &c).await;
+    connect_as_member(&s, &c).await;
+    let members = s.ok(Method::GET, &format!("{}/members", c.base), t, None).await;
+    let bob = members[1]["user"]["id"].clone();
+
+    let hold = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+    m.lock().unwrap().hold_end = Some(hold.clone());
+    let delete = s.call(Method::DELETE, &c.base, t, None);
+    let transfer = async {
+        hold.0.notified().await;
+        let uri = format!("{}/transfer", c.base);
+        s.ok(Method::POST, &uri, t, Some(json!({"user_id": bob}))).await;
+        hold.1.notify_one();
+    };
+    let ((status, body, _), ()) = tokio::join!(delete, transfer);
+    assert_eq!(status, 403, "{body}");
+    s.ok(Method::GET, &c.base, t, None).await;
 }

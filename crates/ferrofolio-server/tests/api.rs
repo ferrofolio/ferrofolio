@@ -494,7 +494,7 @@ async fn portfolios_are_private_until_shared() {
     assert_eq!(res.status, 204);
     assert_eq!(s.get(&base, &alice).await.status, 404);
 
-    assert_eq!(s.send(Method::DELETE, &base, Some(&bob), None).await.status, 204);
+    assert_eq!(s.send(Method::DELETE, &base, Some(&bob), None).await.status, 200);
     assert_eq!(s.get(&base, &bob).await.status, 404);
 }
 
@@ -900,7 +900,7 @@ async fn a_savings_goal_sent_twice_is_created_once() {
     }
     let list = s.get(&format!("{base}/savings-goals"), &t).await.body;
     assert_eq!(list, json!([]));
-    assert_eq!(s.send(Method::DELETE, &base, Some(&t), None).await.status, 204);
+    assert_eq!(s.send(Method::DELETE, &base, Some(&t), None).await.status, 200);
 }
 
 #[tokio::test]
