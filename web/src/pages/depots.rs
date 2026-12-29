@@ -171,22 +171,29 @@ impl DepotTotals {
 
     /// The gain with its percentage, one line per currency.
     pub fn gain_lines(&self) -> impl IntoView + use<> {
-        self.gain
-            .iter()
-            .map(|g| {
-                let (text, class) = signed(g);
-                let invested = self
-                    .invested
-                    .iter()
-                    .find(|m| m.currency == g.currency)
-                    .map_or(Decimal::ZERO, |m| m.amount);
-                let pct = percent(g.amount, invested)
-                    .map(|p| format!(" ({p})"))
-                    .unwrap_or_default();
-                view! { <div class=format!("text-sm font-medium tabular-nums {class}")>{format!("{text}{pct}")}</div> }
+        gains_since_purchase(&self.gain, &self.invested)
+            .into_iter()
+            .map(|(text, class)| {
+                view! { <div class=format!("text-sm font-medium tabular-nums {class}")>{text}</div> }
             })
             .collect_view()
     }
+}
+
+/// Each gain with its percentage of the cost, and the class that colors it.
+pub fn gains_since_purchase(gain: &[Money], invested: &[Money]) -> Vec<(String, &'static str)> {
+    gain.iter()
+        .map(|g| {
+            let (text, class) = signed(g);
+            let pct = invested
+                .iter()
+                .find(|cost| cost.currency == g.currency)
+                .and_then(|cost| percent(g.amount, cost.amount))
+                .map(|p| format!(" ({p})"))
+                .unwrap_or_default();
+            (format!("{text}{pct}"), class)
+        })
+        .collect()
 }
 
 fn per_currency(amounts: impl Iterator<Item = Money>) -> Vec<Money> {
@@ -770,6 +777,25 @@ mod tests {
             }
         );
         assert_eq!(DepotTotals::of(&[a, c], &holdings).value, [eur("130")]);
+    }
+
+    #[test]
+    fn a_gain_is_a_percentage_of_the_cost_in_its_own_currency() {
+        let texts = |gain: &[Money], invested: &[Money]| {
+            gains_since_purchase(gain, invested)
+                .into_iter()
+                .map(|(text, _)| text)
+                .collect::<Vec<_>>()
+        };
+        let cost = [eur("1000"), usd("200")];
+        // No position in EUR has a price, so there is no gain in EUR.
+        assert_eq!(texts(&[usd("50")], &cost), ["+50,00 $ (+25,0 %)"]);
+        assert_eq!(
+            texts(&[eur("-100"), usd("50")], &cost),
+            ["−100,00 € (-10,0 %)", "+50,00 $ (+25,0 %)"]
+        );
+        assert_eq!(texts(&[usd("50")], &[eur("1000")]), ["+50,00 $"]);
+        assert!(texts(&[], &cost).is_empty());
     }
 
     #[test]
