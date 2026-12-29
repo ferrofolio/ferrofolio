@@ -453,6 +453,10 @@ pub fn backend_message(message: &str) -> Problem {
             "this ISIN is already in the account",
             "Diese ISIN gibt es in diesem Depot schon. Stückzahl und Käufe änderst du an der vorhandenen Position.",
         ),
+        (
+            "dates must be between 1900 and 2200",
+            "Bitte prüfe das Datum: Das Jahr muss zwischen 1900 und 2200 liegen.",
+        ),
         ("only the owner can do this", "Das darf nur der Besitzer."),
         (
             "name or holding_id is required",
@@ -477,6 +481,16 @@ pub fn backend_message(message: &str) -> Problem {
         (
             "a credit card cannot hold savings",
             "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
+        ),
+        ("amount is too large", "Der Betrag ist zu groß."),
+        ("quantity is too large", "Die Stückzahl ist zu groß."),
+        ("price is too large", "Der Kurs ist zu groß."),
+        ("cost_basis is too large", "Der Einstand ist zu groß."),
+        ("fees is too large", "Die Gebühren sind zu hoch."),
+        ("taxes is too large", "Die Steuern sind zu hoch."),
+        (
+            "the position's quantity and cost are too far apart",
+            "Stückzahl und Einstand der Position passen nicht zusammen.",
         ),
         ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
         (
@@ -839,6 +853,17 @@ mod tests {
                 "Der Name darf höchstens 100 Zeichen lang sein.",
             ),
             (
+                "dates must be between 1900 and 2200",
+                "Bitte prüfe das Datum: Das Jahr muss zwischen 1900 und 2200 liegen.",
+            ),
+            ("amount is too large", "Der Betrag ist zu groß."),
+            ("quantity is too large", "Die Stückzahl ist zu groß."),
+            ("price is too large", "Der Kurs ist zu groß."),
+            ("cost_basis is too large", "Der Einstand ist zu groß."),
+            ("fees is too large", "Die Gebühren sind zu hoch."),
+            ("taxes is too large", "Die Steuern sind zu hoch."),
+            ("the request is too large", "the request is too large"),
+            (
                 "the accounts must be in the target's currency",
                 "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
             ),
@@ -877,6 +902,7 @@ mod tests {
             "(VERA_GEHEIM): locked",
             "Vera Geheim",
             "unexpected answer (line 1 of Vera Geheim)",
+            "transaction is too large",
         ] {
             let p = backend_message(&format!("Enable Banking answered 400: {words}"));
             assert!(p.message.contains(words), "{}", p.message);

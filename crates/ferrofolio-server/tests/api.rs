@@ -1608,6 +1608,126 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
 }
 
 #[tokio::test]
+async fn dates_and_amounts_beyond_anything_real_are_refused() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(
+        &s,
+        &t,
+        &[("Giro", "checking", "100"), ("Depot", "brokerage", "0")],
+    )
+    .await;
+    let holding = s
+        .post(
+            &format!("{base}/accounts/{}/holdings", ids[1]),
+            Some(&t),
+            json!({"name": "Apple", "asset_class": "stock", "quantity": "0"}),
+        )
+        .await;
+    let holding = format!("{base}/holdings/{}", holding.body["id"].as_str().unwrap());
+    let giro = format!("{base}/accounts/{}", ids[0]);
+
+    // The date field of a browser makes the year 26 out of "28.12.26".
+    for day in ["0026-12-28", "2201-01-01", "+262000-01-01"] {
+        for (method, uri, body) in [
+            (
+                Method::POST,
+                format!("{giro}/balances"),
+                json!({"amount": "5", "as_of": day}),
+            ),
+            (
+                Method::POST,
+                format!("{giro}/bookings"),
+                json!({"kind": "deposit", "amount": "5", "day": day}),
+            ),
+            (
+                Method::POST,
+                format!("{holding}/transactions"),
+                json!({"kind": "buy", "quantity": "1", "price": "5", "day": day}),
+            ),
+            (
+                Method::PATCH,
+                holding.clone(),
+                json!({"price": "5", "price_as_of": day}),
+            ),
+            (
+                Method::POST,
+                format!("{base}/accounts/{}/holdings", ids[1]),
+                json!({"name": "SAP", "asset_class": "stock", "quantity": "1", "price": "5", "price_as_of": day}),
+            ),
+        ] {
+            let res = s.send(method, &uri, Some(&t), Some(body)).await;
+            assert_eq!(res.status, 422, "{uri} {day}: {}", res.body);
+        }
+    }
+
+    // Two of these could no longer be added up, and then the overview of the
+    // portfolio would not open any more.
+    let huge = "70000000000000000000000000000";
+    for (uri, body) in [
+        (format!("{giro}/balances"), json!({"amount": huge})),
+        (format!("{giro}/balances"), json!({"amount": format!("-{huge}")})),
+        (
+            format!("{giro}/bookings"),
+            json!({"kind": "deposit", "amount": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "1", "price": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "100000000000", "price": "100000000000"}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "buy", "quantity": "0.00000000000000000001", "amount": "1"}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "dividend", "amount": huge}),
+        ),
+        (
+            format!("{holding}/transactions"),
+            json!({"kind": "dividend", "amount": "1", "taxes": huge}),
+        ),
+    ] {
+        let res = s.post(&uri, Some(&t), body).await;
+        assert_eq!(res.status, 422, "{uri}: {}", res.body);
+    }
+
+    // The price of what the position held before its first transaction.
+    let tiny = json!({"name": "Tiny", "asset_class": "other", "quantity": "0.00000000000000000001",
+        "cost_basis": "1"});
+    let tiny = s
+        .post(&format!("{base}/accounts/{}/holdings", ids[1]), Some(&t), tiny)
+        .await;
+    let uri = format!(
+        "{base}/holdings/{}/transactions",
+        tiny.body["id"].as_str().unwrap()
+    );
+    let buy = json!({"kind": "buy", "quantity": "1", "price": "1"});
+    let res = s.post(&uri, Some(&t), buy).await;
+    assert_eq!(res.status, 422, "{}", res.body);
+
+    let plan = json!({"name": "Plan", "amount": "1000000000000000", "interval": "monthly", "day_of_month": 1,
+        "account_id": ids[1], "start_date": "2026-12-01"});
+    let res = s.post(&format!("{base}/savings-plans"), Some(&t), plan).await;
+    assert_eq!(res.body["message"], "amount is too large", "{}", res.body);
+
+    let content = {
+        use base64::Engine;
+        let csv = format!("Datum;Betrag;Saldo\n28.12.2026;5,00;{huge}\n28.12.2026;{huge};5,00\n");
+        base64::engine::general_purpose::STANDARD.encode(csv)
+    };
+    let import = json!({"target": "bookings", "content": content});
+    let res = s.post(&format!("{giro}/import"), Some(&t), import).await;
+    assert_eq!(res.body["imported"], 1, "{}", res.body);
+    assert_eq!(res.body["errors"], 1, "{}", res.body);
+    assert_eq!(res.body["balances"], 0, "{}", res.body);
+}
+
+#[tokio::test]
 async fn openapi_lists_every_route_and_the_session_scheme() {
     let s = TestServer::new(&[]).await;
     let t = s.user("alice", None).await;
@@ -2365,6 +2485,68 @@ async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
         .unwrap();
     let holdings = s.get(&format!("{base}/holdings"), &t).await;
     assert_eq!(holdings.body[0]["instrument"], "CRYPTO:BTC-EUR");
+}
+
+#[tokio::test]
+async fn csv_preview_and_import_refuse_the_same_rows() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let accounts = format!(
+        "/api/v1/portfolios/{}/accounts",
+        portfolio.body["id"].as_str().unwrap()
+    );
+    let depot = s
+        .post(&accounts, Some(&t), json!({"name": "Depot", "kind": "brokerage"}))
+        .await;
+    let uri = format!("{accounts}/{}/import", depot.body["id"].as_str().unwrap());
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs\n\
+         2026-05-01,Buy,Fund,100000000000,100000000000\n\
+         2026-05-02,Buy,Fund,1,5\n\
+         2026-05-03,Sell,Fund,2,5\n\
+         2026-05-04,Buy,Other fund,100000000000,100000000000\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    assert_eq!(preview["errors"], 3, "{preview}");
+    assert_eq!(preview["rows"][0]["message"], "amount is too large", "{preview}");
+    assert_eq!(preview["new_positions"], json!(["Fund"]));
+    assert_eq!(preview["rows"], done["rows"]);
+    assert_eq!(preview["new_positions"], done["new_positions"]);
+
+    // What a position held before its first transaction has to be recorded
+    // with it, whichever kind that is.
+    let uri = format!("{accounts}/{}", depot.body["id"].as_str().unwrap());
+    for (name, cost) in [("Tiny", json!("1")), ("No cost", json!(null))] {
+        let body = json!({"name": name, "asset_class": "other", "quantity": "0.00000000000000000001",
+            "cost_basis": cost});
+        let res = s.post(&format!("{uri}/holdings"), Some(&t), body).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs,Betrag\n\
+         2026-05-01,Buy,Tiny,1,1,\n\
+         2026-05-02,Dividend,Tiny,,,1\n\
+         2026-05-03,Buy,No cost,1,1,\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s
+        .post(&format!("{uri}/import"), Some(&t), import(true))
+        .await
+        .body;
+    let done = s
+        .post(&format!("{uri}/import"), Some(&t), import(false))
+        .await
+        .body;
+    assert_eq!(done["errors"], 3, "{done}");
+    let message = "the position's quantity and cost are too far apart";
+    assert_eq!(done["rows"][0]["message"], message, "{done}");
+    assert_eq!(preview["rows"], done["rows"]);
 }
 
 #[tokio::test]

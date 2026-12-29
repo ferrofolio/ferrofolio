@@ -86,15 +86,18 @@ pub fn range_start(range: PerformanceRange, today: NaiveDate) -> Option<NaiveDat
     }
 }
 
-/// A transaction as a payment into (+) or out of (−) the position.
-fn flow(t: &Transaction) -> (NaiveDate, Decimal) {
+/// A transaction as a payment into (+) or out of (−) the position, `None` if
+/// it is too large to represent.
+fn flow(t: &Transaction) -> Option<(NaiveDate, Decimal)> {
     let fees = t.fees.map_or(Decimal::ZERO, |f| f.amount);
     let taxes = t.taxes.map_or(Decimal::ZERO, |x| x.amount);
     let amount = match t.kind {
-        TransactionKind::Buy => t.amount.amount + fees + taxes,
-        TransactionKind::Sell | TransactionKind::Dividend => -(t.amount.amount - fees - taxes),
+        TransactionKind::Buy => t.amount.amount.checked_add(fees)?.checked_add(taxes)?,
+        TransactionKind::Sell | TransactionKind::Dividend => {
+            -t.amount.amount.checked_sub(fees)?.checked_sub(taxes)?
+        }
     };
-    (t.day, amount)
+    Some((t.day, amount))
 }
 
 fn metrics(p: &Performance, currency: Currency) -> PerformanceMetrics {
@@ -146,18 +149,27 @@ impl Series {
 
 /// Adds series up in `base`: each counts with its last value on every day,
 /// payments are converted on their day. Days without a rate are left out.
-fn combine(all: &[Series], base: Currency, rates: &Rates) -> Series {
+/// `None` if any sum is too large to represent: without that day, the next
+/// one would count from an older value and with payments that are not in it.
+fn combine(all: &[Option<Series>], base: Currency, rates: &Rates) -> Option<Series> {
+    let all: Vec<&Series> = all.iter().map(Option::as_ref).collect::<Option<_>>()?;
+    // The outer `None`: there is a rate, but the result is too large.
+    let convert = |amount: Decimal, from: Currency, day: NaiveDate| {
+        let rate = |v| rates.convert(v, from.as_str(), base.as_str(), day);
+        let converted = rate(amount);
+        (converted.is_some() || rate(Decimal::ONE).is_none()).then_some(converted)
+    };
     let days: BTreeSet<NaiveDate> = all.iter().flat_map(|s| s.values.iter().map(|v| v.0)).collect();
     let mut values = Vec::with_capacity(days.len());
     for d in days {
         let mut total = Decimal::ZERO;
         let mut known = true;
-        for s in all {
+        for s in &all {
             let Some((_, v)) = s.values.iter().rev().find(|(day, _)| *day <= d) else {
                 continue;
             };
-            match rates.convert(*v, s.currency.as_str(), base.as_str(), d) {
-                Some(v) => total += v,
+            match convert(*v, s.currency, d)? {
+                Some(v) => total = total.checked_add(v)?,
                 None => known = false,
             }
         }
@@ -168,28 +180,28 @@ fn combine(all: &[Series], base: Currency, rates: &Rates) -> Series {
     let mut flows = Vec::new();
     for s in all {
         for (d, f) in &s.flows {
-            if let Some(f) = rates.convert(*f, s.currency.as_str(), base.as_str(), *d) {
+            if let Some(f) = convert(*f, s.currency, *d)? {
                 flows.push((*d, f));
             }
         }
     }
-    Series {
+    Some(Series {
         currency: base,
         values,
         flows,
-    }
+    })
 }
 
 fn series(
     points: Vec<ferrofolio_types::portfolio::HistoryPoint>,
     ledger: &[Transaction],
     currency: Currency,
-) -> Series {
-    Series {
+) -> Option<Series> {
+    Some(Series {
         currency,
         values: points.into_iter().map(|p| (p.day, p.value)).collect(),
-        flows: ledger.iter().map(flow).collect(),
-    }
+        flows: ledger.iter().map(flow).collect::<Option<_>>()?,
+    })
 }
 
 /// TTWROR and XIRR of the securities: in all, per securities account and
@@ -242,6 +254,10 @@ pub async fn portfolio_performance(
     }
 
     let rates = Rates::load(&state.db).await?;
+    let whole = |parts: &[Option<Series>], currency| {
+        let sum = combine(parts, currency, &rates)?;
+        performance(&sum.values, &sum.flows, from)
+    };
     let mut accounts = Vec::new();
     let mut holdings = Vec::new();
     let mut all = Vec::new();
@@ -252,18 +268,17 @@ pub async fn portfolio_performance(
         let mut parts = Vec::new();
         for holding_id in ids {
             let (points, ledger) = position_values(&state, account_id, currency, Some(holding_id)).await?;
-            let s = series(points, &ledger, currency).until(today);
-            if let Some(p) = performance(&s.values, &s.flows, from) {
+            let s = series(points, &ledger, currency).map(|s| s.until(today));
+            if let Some(p) = s.as_ref().and_then(|s| performance(&s.values, &s.flows, from)) {
                 holdings.push(HoldingPerformance {
                     holding_id,
                     account_id,
                     metrics: metrics(&p, currency),
                 });
             }
-            parts.push(s.with_opening_flow());
+            parts.push(s.map(Series::with_opening_flow));
         }
-        let whole = combine(&parts, currency, &rates);
-        if let Some(p) = performance(&whole.values, &whole.flows, from) {
+        if let Some(p) = whole(&parts, currency) {
             accounts.push(AccountPerformance {
                 account_id,
                 metrics: metrics(&p, currency),
@@ -271,8 +286,7 @@ pub async fn portfolio_performance(
         }
         all.extend(parts);
     }
-    let total = combine(&all, base, &rates);
-    let total = performance(&total.values, &total.flows, from).map(|p| metrics(&p, base));
+    let total = whole(&all, base).map(|p| metrics(&p, base));
     Ok(Json(PortfolioPerformance {
         range,
         total,
@@ -284,6 +298,23 @@ pub async fn portfolio_performance(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sums_too_large_to_represent_are_not_left_out_silently() {
+        let day = |d| NaiveDate::from_ymd_opt(2026, 12, d).unwrap();
+        let currency: Currency = "EUR".parse().unwrap();
+        let series = |values| {
+            Some(Series {
+                currency,
+                values,
+                flows: Vec::new(),
+            })
+        };
+        let huge = series(vec![(day(1), Decimal::ONE), (day(2), Decimal::MAX)]);
+        let one = series(vec![(day(1), Decimal::ONE)]);
+        let sum = |all: &[Option<Series>]| combine(all, currency, &Rates::default());
+        assert!(sum(&[huge, one]).is_none());
+    }
 
     #[test]
     fn ranges_end_today() {

@@ -24,7 +24,7 @@ use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::{authorize, base_currency};
 use crate::savings_goals::{load_goals, load_weights};
-use crate::util::{clean_name, clean_optional, from_db, parse_uuid, to_db};
+use crate::util::{check_figure, clean_name, clean_optional, day_or_today, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -550,8 +550,8 @@ pub async fn record_balance(
     let mut tx = begin_immediate(&state).await?;
     authorize(&mut *tx, id, &user, Action::EditData).await?;
     let currency = ensure_account(&mut *tx, id, account_id).await?;
-    let as_of = req.as_of.unwrap_or_else(|| chrono::Utc::now().date_naive());
-    let amount = req.amount.normalize();
+    let as_of = day_or_today(req.as_of)?;
+    let amount = check_figure("amount", req.amount)?.normalize();
     let balance_id = Uuid::now_v7();
     sqlx::query(
         "INSERT INTO balances (id, account_id, as_of, amount, source) VALUES (?, ?, ?, ?, 'manual')

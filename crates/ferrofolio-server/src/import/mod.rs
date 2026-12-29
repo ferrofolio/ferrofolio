@@ -32,7 +32,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{from_db, to_db};
+use crate::util::{MAX_FIGURE, from_db, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -85,9 +85,11 @@ impl Row<'_> {
     fn number(&self, column: &Option<String>) -> Result<Option<Decimal>, String> {
         match self.get(column) {
             None => Ok(None),
-            Some(s) => parse::number(s, self.table.decimal_comma)
-                .map(Some)
-                .ok_or_else(|| format!("{:?} is not a number", s)),
+            Some(s) => match parse::number(s, self.table.decimal_comma) {
+                None => Err(format!("{s:?} is not a number")),
+                Some(n) if n.abs() > MAX_FIGURE => Err(format!("{s:?} is too large")),
+                Some(n) => Ok(Some(n)),
+            },
         }
     }
 }
@@ -422,8 +424,9 @@ async fn transactions(
     }
     trades.sort_by_key(|t| t.day);
 
-    let existing: Vec<(String, String, Option<String>, String, bool)> = sqlx::query_as(
-        "SELECT id, name, isin, quantity,
+    type Position = (String, String, Option<String>, String, Option<String>, bool);
+    let existing: Vec<Position> = sqlx::query_as(
+        "SELECT id, name, isin, quantity, cost_basis,
                 NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id)
          FROM holdings WHERE account_id = ?",
     )
@@ -435,9 +438,10 @@ async fn transactions(
     // Units held, for the preview: by position id, or by ISIN or name for
     // positions the import would create.
     let mut held: HashMap<String, Decimal> = HashMap::new();
-    // Positions with units but no ledger, by id, with their name.
-    let mut by_hand: HashMap<Uuid, String> = HashMap::new();
-    for (hid, name, isin, quantity, no_ledger) in existing {
+    // Positions with units but no ledger, by id, with their name and what
+    // keeps a ledger from being started.
+    let mut by_hand: HashMap<Uuid, (String, Option<String>)> = HashMap::new();
+    for (hid, name, isin, quantity, cost, no_ledger) in existing {
         let quantity: Decimal = quantity.parse().unwrap_or_default();
         held.insert(hid.clone(), quantity);
         let hid = Uuid::parse_str(&hid).ok();
@@ -445,7 +449,9 @@ async fn transactions(
             && no_ledger
             && quantity > Decimal::ZERO
         {
-            by_hand.insert(h, name.clone());
+            let cost = cost.and_then(|c| c.parse().ok());
+            let refused = crate::transactions::opening(quantity, cost).err();
+            by_hand.insert(h, (name.clone(), refused.map(|e| e.to_string())));
         }
         let isin = isin.map(|i| i.to_ascii_uppercase());
         if let Some(isin) = &isin {
@@ -466,6 +472,34 @@ async fn transactions(
         r.amount = t
             .amount
             .or_else(|| Some(t.quantity?.checked_mul(t.price?)?.round_dp(2)));
+        // With quantity and price, the amount may include fees: leave it out.
+        let amount = if t.kind != TransactionKind::Dividend && t.quantity.is_some() && t.price.is_some() {
+            None
+        } else {
+            t.amount
+        };
+        let req = CreateTransaction {
+            kind: t.kind,
+            day: Some(t.day),
+            quantity: if t.kind == TransactionKind::Dividend {
+                None
+            } else {
+                t.quantity
+            },
+            price: if t.kind == TransactionKind::Dividend {
+                None
+            } else {
+                t.price
+            },
+            amount,
+            fees: t.fees,
+            taxes: t.taxes,
+            note: t.note.clone(),
+        };
+        if let Err(e) = crate::transactions::figures(&req) {
+            out.push(error(r, e.to_string()));
+            continue;
+        }
         // By name only where the ISINs don't differ: share classes (Acc,
         // Dist) often have the same name.
         let known = t.isin.as_ref().and_then(|i| by_isin.get(i)).copied().or_else(|| {
@@ -522,7 +556,7 @@ async fn transactions(
                 created
             }
         };
-        if let Some(name) = holding.and_then(|h| by_hand.get(&h))
+        if let Some((name, _)) = holding.and_then(|h| by_hand.get(&h))
             && !kept_by_hand.contains(name)
         {
             kept_by_hand.push(name.clone());
@@ -554,36 +588,13 @@ async fn transactions(
             continue;
         }
         if dry_run {
-            match oversold(held.entry(key).or_default(), &t) {
+            let refused = by_hand.get(&holding).and_then(|(_, refused)| refused.clone());
+            match refused.or_else(|| oversold(held.entry(key).or_default(), &t)) {
                 Some(e) => out.push(error(r, e)),
                 None => out.push(r),
             }
             continue;
         }
-        // With quantity and price, the amount may include fees: leave it out.
-        let amount = if t.kind != TransactionKind::Dividend && t.quantity.is_some() && t.price.is_some() {
-            None
-        } else {
-            t.amount
-        };
-        let req = CreateTransaction {
-            kind: t.kind,
-            day: Some(t.day),
-            quantity: if t.kind == TransactionKind::Dividend {
-                None
-            } else {
-                t.quantity
-            },
-            price: if t.kind == TransactionKind::Dividend {
-                None
-            } else {
-                t.price
-            },
-            amount,
-            fees: t.fees,
-            taxes: t.taxes,
-            note: t.note.clone(),
-        };
         match crate::transactions::record(&state.db, portfolio, holding, req, "csv", Some(&t.id)).await {
             Ok(Some(_)) => out.push(r),
             Ok(None) => {

@@ -45,12 +45,12 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
-use self::client::{Banking, Client, EbError, EbTransaction, Psu};
+use self::client::{Banking, Client, EbBalance, EbError, EbTransaction, Psu};
 use crate::app::AppState;
 use crate::auth::{CurrentUser, begin_immediate, new_token};
 use crate::error::{ApiResult, AppError, JsonBody, Quoted};
 use crate::portfolios::{authorize, base_currency};
-use crate::util::{from_db, now, parse_uuid, to_db};
+use crate::util::{MAX_FIGURE, from_db, is_plausible, now, parse_uuid, to_db};
 
 /// How long the user has to finish the login at the bank.
 const PENDING_SECS: i64 = 3600;
@@ -1260,14 +1260,14 @@ fn booked(transactions: &[EbTransaction], currency: &str, today: NaiveDate) -> V
             continue;
         };
         let amount = amount.abs().normalize();
-        if amount.is_zero() {
-            continue;
-        }
         let day = t
             .booking_date
             .or(t.value_date)
             .or(t.transaction_date)
             .unwrap_or(today);
+        if amount.is_zero() || amount > MAX_FIGURE || !is_plausible(day) {
+            continue;
+        }
         // Equal bookings on one day (two equal card payments) stay apart;
         // the read covers whole days, so the count is stable.
         let id = external_id(t, day);
@@ -1531,9 +1531,8 @@ async fn read(
         balances.sort_by_key(|b| balance_rank(b.balance_type.as_deref()));
         let mut closing: Option<(NaiveDate, Decimal)> = None;
         if let Some(b) = balances.first()
-            && let Ok(amount) = Decimal::from_str(&b.balance_amount.amount)
+            && let Some((day, amount)) = stated(b, today)
         {
-            let day = b.reference_date.unwrap_or(today).min(today);
             // Writes only while this link still feeds the account: a
             // disconnect or renewal during the read wins.
             let mut tx = state.db.begin().await?;
@@ -1797,6 +1796,13 @@ pub fn spawn_scheduler(state: AppState) {
     });
 }
 
+/// Day and amount of a balance, if it can be real.
+fn stated(balance: &EbBalance, today: NaiveDate) -> Option<(NaiveDate, Decimal)> {
+    let amount = Decimal::from_str(&balance.balance_amount.amount).ok()?;
+    let day = balance.reference_date.filter(|d| is_plausible(*d));
+    (amount.abs() <= MAX_FIGURE).then(|| (day.unwrap_or(today).min(today), amount))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1864,6 +1870,30 @@ mod tests {
         let ids: Vec<String> = booked(&sent, "EUR", day).into_iter().map(|b| b.id).collect();
         assert_eq!(ids.len(), 3, "equal ones without an id are two: {ids:?}");
         assert_eq!(ids[2], "ref-1");
+    }
+
+    #[test]
+    fn dates_and_amounts_beyond_anything_real_are_not_taken_over() {
+        let today = NaiveDate::from_ymd_opt(2026, 3, 1).unwrap();
+        let long_ago = NaiveDate::from_ymd_opt(26, 3, 1);
+        let mut old = tx("DBIT", &["Kaffee"], None);
+        old.booking_date = long_ago;
+        let mut huge = tx("DBIT", &["Kaffee"], None);
+        huge.transaction_amount.amount = "70000000000000000000000000000".into();
+        let sent = [old, huge, tx("DBIT", &["Kaffee"], None)];
+        assert_eq!(booked(&sent, "EUR", today).len(), 1);
+
+        let balance = |amount: &str, day: Option<NaiveDate>| {
+            let b = serde_json::json!({"balance_amount": {"currency": "EUR", "amount": amount}, "reference_date": day});
+            stated(&serde_json::from_value(b).unwrap(), today)
+        };
+        assert_eq!(balance("5", long_ago), Some((today, Decimal::from(5))));
+        assert_eq!(balance("5", today.succ_opt()), Some((today, Decimal::from(5))));
+        assert_eq!(
+            balance("5", today.pred_opt()),
+            Some((today.pred_opt().unwrap(), Decimal::from(5)))
+        );
+        assert_eq!(balance("70000000000000000000000000000", None), None);
     }
 
     #[test]

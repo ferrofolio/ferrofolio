@@ -24,7 +24,7 @@ use crate::app::AppState;
 use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{clean_optional, from_db, parse_uuid, to_db};
+use crate::util::{check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -223,6 +223,7 @@ pub async fn create_booking(
     if req.amount <= Decimal::ZERO {
         return Err(AppError::invalid("amount must be positive"));
     }
+    check_figure("amount", req.amount)?;
     let taxes = req.taxes.filter(|t| !t.is_zero());
     match taxes {
         Some(_) if req.kind != BookingKind::Interest => {
@@ -234,7 +235,7 @@ pub async fn create_booking(
         _ => {}
     }
     let note = clean_optional("note", req.note.as_deref(), 200)?;
-    let day = req.day.unwrap_or_else(|| chrono::Utc::now().date_naive());
+    let day = day_or_today(req.day)?;
     if req.kind == BookingKind::Interest
         && let Some(calculated) = calculated_for(&mut tx, account_id, day).await?
     {
