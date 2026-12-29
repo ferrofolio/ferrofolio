@@ -20,6 +20,10 @@ show both rules before the user submits.
 | Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}`, `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
+| Positions | `…/accounts/{account_id}/holdings` (add), `…/holdings`, `…/holdings/{holding_id}`, `…/holdings/{holding_id}/transactions` |
+| Savings plans | `…/savings-plans`, `…/savings-plans/{plan_id}` |
+| History | `…/history`, `…/accounts/{account_id}/history`, `…/holdings/{holding_id}/history` |
+| Market data | `market-data` (providers and schedule), `instruments/search?q=…`, `…/quotes/refresh` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE` also disconnects its banks), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects; like removing the application, it lists consents the bank may still honour in `open_consents`), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
@@ -104,5 +108,8 @@ row of its own. `locale=de` (default) suits German Excel (`;`, decimal comma,
 `dd.mm.yyyy`, UTF-8 with BOM), `locale=en` writes `,`, decimal point and ISO
 dates. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
-Amounts are decimal strings and are summed per currency; there is no currency
-conversion yet.
+
+Amounts are decimal strings. The `summary` adds them up per currency. `history`
+and `performance` of a whole portfolio are in its base currency, converted with
+the ECB reference rate of each day. Quotes in another currency than that of the
+account are converted into it.
