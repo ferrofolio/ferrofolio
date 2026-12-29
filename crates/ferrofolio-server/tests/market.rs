@@ -12,12 +12,23 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
+use ferrofolio_server::config::QuotesConfig;
 use ferrofolio_server::market::{Market, refresh_all};
 use ferrofolio_server::{Config, app, db};
 
 const WORLD: &str = "IE00BK5BQT80";
 const APPLE: &str = "US0378331005";
 const UNKNOWN: &str = "DE000BASF111";
+/// Börse Frankfurt fails for these. They are more than it takes to pause it,
+/// and sort before the others.
+const BROKEN: [&str; 6] = [
+    "BR0000000006",
+    "BR0000000014",
+    "BR0000000022",
+    "BR0000000030",
+    "BR0000000048",
+    "BR0000000055",
+];
 
 type Params = Query<HashMap<String, String>>;
 
@@ -26,6 +37,9 @@ fn now() -> i64 {
 }
 
 async fn bf_price(Query(q): Params) -> impl IntoResponse {
+    if q.get("isin").is_some_and(|i| BROKEN.contains(&i.as_str())) {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     if q.get("isin").map(String::as_str) == Some(WORLD) && q.get("mic").map(String::as_str) == Some("XETR") {
         let ts = chrono::Utc::now().to_rfc3339();
         Json(
@@ -128,6 +142,7 @@ struct Server {
     app: Router,
     db: sqlx::SqlitePool,
     market: Market,
+    quotes: QuotesConfig,
     dir: std::path::PathBuf,
     token: String,
 }
@@ -154,11 +169,13 @@ impl Server {
         .collect();
         let config = Config::from_lookup(|k| vars.get(k).cloned()).unwrap();
         let pool = db::connect(&config).await.unwrap();
-        let market = Market::new(&config.quotes).unwrap();
+        let quotes = config.quotes.clone();
+        let market = Market::new(&quotes).unwrap();
         let mut s = Server {
             app: app::router(config, pool.clone()).unwrap(),
             db: pool,
             market,
+            quotes,
             dir,
             token: String::new(),
         };
@@ -515,4 +532,26 @@ async fn an_instrument_nobody_knows_is_asked_for_once_a_day() {
     failing(&s, UNKNOWN, 10, 24).await;
     assert_eq!(scheduled(&s).await, (0, 1));
     assert_eq!(scheduled(&s).await, (0, 0), "not again the same day");
+}
+
+#[tokio::test]
+async fn an_instrument_that_missed_its_turn_comes_first_the_next_day() {
+    let mut s = Server::new().await;
+    for isin in [WORLD].iter().chain(&BROKEN) {
+        failing(&s, isin, 10, 24).await;
+    }
+    assert_eq!(
+        scheduled(&s).await,
+        (0, 7),
+        "the provider is paused before its turn"
+    );
+
+    sqlx::query(
+        "UPDATE quote_sync_state SET last_attempt = strftime('%Y-%m-%dT%H:%M:%fZ', last_attempt, '-1 day')",
+    )
+    .execute(&s.db)
+    .await
+    .unwrap();
+    s.market = Market::new(&s.quotes).unwrap();
+    assert_eq!(scheduled(&s).await, (1, 6));
 }

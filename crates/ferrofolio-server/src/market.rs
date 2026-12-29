@@ -228,7 +228,9 @@ async fn targets(
                          AND (? IS NULL OR a.portfolio_id = ?))
            AND (? IS NULL OR i.id = ?)
            AND (? OR COALESCE(s.errors, 0) < ? OR s.last_attempt < ?)
-         ORDER BY i.key",
+         -- Who waited longest comes first: failures early in a run can pause
+         -- a provider for the rest of it.
+         ORDER BY s.last_attempt, i.key",
     )
     .bind(portfolio.map(|p| p.to_string()))
     .bind(portfolio.map(|p| p.to_string()))
@@ -349,6 +351,13 @@ pub async fn refresh_instrument(db: &SqlitePool, market: &Market, instrument: Uu
 
 async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(), String> {
     let now = stamp(Utc::now());
+    let result = market.registry.latest(&t.lookup).await;
+    if let Err(failure) = &result
+        && !failure.paused.is_empty()
+    {
+        // Not a full attempt, so the instrument keeps its turn.
+        return Err(failure.to_string());
+    }
     sqlx::query(
         "INSERT INTO quote_sync_state (instrument_id, last_attempt) VALUES (?, ?)
          ON CONFLICT (instrument_id) DO UPDATE SET last_attempt = excluded.last_attempt",
@@ -359,7 +368,6 @@ async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(),
     .await
     .map_err(|e| e.to_string())?;
 
-    let result = market.registry.latest(&t.lookup).await;
     match result {
         Ok(fetched) => {
             store(db, &t.id, &fetched).await.map_err(|e| e.to_string())?;
