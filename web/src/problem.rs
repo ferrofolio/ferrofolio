@@ -481,6 +481,16 @@ pub fn backend_message(message: &str) -> Problem {
             "a credit card cannot hold savings",
             "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
         ),
+        ("amount is too large", "Der Betrag ist zu groß."),
+        ("quantity is too large", "Die Stückzahl ist zu groß."),
+        ("price is too large", "Der Kurs ist zu groß."),
+        ("cost_basis is too large", "Der Einstand ist zu groß."),
+        ("fees is too large", "Die Gebühren sind zu hoch."),
+        ("taxes is too large", "Die Steuern sind zu hoch."),
+        (
+            "the position's quantity and cost are too far apart",
+            "Stückzahl und Einstand der Position passen nicht zusammen.",
+        ),
         ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
         (
             "the savings goal was deleted",
@@ -555,9 +565,6 @@ pub fn backend_message(message: &str) -> Problem {
             },
             details: Some(details),
         };
-    }
-    if message.ends_with(" is too large") && message != "the request is too large" {
-        return "Eine der Zahlen ist zu groß.".into();
     }
     message.into()
 }
@@ -848,7 +855,12 @@ mod tests {
                 "dates must be between 1900 and 2200",
                 "Bitte prüfe das Datum: Das Jahr muss zwischen 1900 und 2200 liegen.",
             ),
-            ("amount is too large", "Eine der Zahlen ist zu groß."),
+            ("amount is too large", "Der Betrag ist zu groß."),
+            ("quantity is too large", "Die Stückzahl ist zu groß."),
+            ("price is too large", "Der Kurs ist zu groß."),
+            ("cost_basis is too large", "Der Einstand ist zu groß."),
+            ("fees is too large", "Die Gebühren sind zu hoch."),
+            ("taxes is too large", "Die Steuern sind zu hoch."),
             ("the request is too large", "the request is too large"),
             (
                 "the accounts must be in the target's currency",

@@ -2445,6 +2445,35 @@ async fn csv_preview_and_import_refuse_the_same_rows() {
     assert_eq!(preview["new_positions"], json!(["Fund"]));
     assert_eq!(preview["rows"], done["rows"]);
     assert_eq!(preview["new_positions"], done["new_positions"]);
+
+    // What a position held before its first transaction has to be recorded
+    // with it, whichever kind that is.
+    let uri = format!("{accounts}/{}", depot.body["id"].as_str().unwrap());
+    for (name, cost) in [("Tiny", json!("1")), ("No cost", json!(null))] {
+        let body = json!({"name": name, "asset_class": "other", "quantity": "0.00000000000000000001",
+            "cost_basis": cost});
+        let res = s.post(&format!("{uri}/holdings"), Some(&t), body).await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs,Betrag\n\
+         2026-05-01,Buy,Tiny,1,1,\n\
+         2026-05-02,Dividend,Tiny,,,1\n\
+         2026-05-03,Buy,No cost,1,1,\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s
+        .post(&format!("{uri}/import"), Some(&t), import(true))
+        .await
+        .body;
+    let done = s
+        .post(&format!("{uri}/import"), Some(&t), import(false))
+        .await
+        .body;
+    assert_eq!(done["errors"], 3, "{done}");
+    let message = "the position's quantity and cost are too far apart";
+    assert_eq!(done["rows"][0]["message"], message, "{done}");
+    assert_eq!(preview["rows"], done["rows"]);
 }
 
 #[tokio::test]

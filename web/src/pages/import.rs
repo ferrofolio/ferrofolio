@@ -138,6 +138,8 @@ fn message_text(m: &str) -> String {
         format!("am {day} waren nur {held} Stück im Bestand, nicht {rest}")
     } else if let Some(name) = m.strip_suffix(" is not in this account") {
         format!("{name} ist nicht in diesem Depot")
+    } else if m == "the position's quantity and cost are too far apart" {
+        "Stückzahl und Einstand der Position passen nicht zusammen".into()
     } else if m == "set the purchase cost of the position before recording transactions" {
         "Position hat Stück ohne Kaufpreis: erst den Einstand eintragen".into()
     } else if let Some(day) = m.strip_prefix("the interest of this period was booked automatically on ") {

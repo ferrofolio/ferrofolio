@@ -23,7 +23,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
+use crate::util::{MAX_FIGURE, check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -344,6 +344,20 @@ pub(crate) fn figures(req: &CreateTransaction) -> ApiResult<(Option<Decimal>, Op
     })
 }
 
+/// Cost and price of what a position held before its first transaction. An
+/// unknown purchase cost must not become a zero one: that would turn the
+/// whole value into gain, and the ledger then owns the cost.
+pub(crate) fn opening(held: Decimal, cost: Option<Decimal>) -> ApiResult<(Decimal, Decimal)> {
+    let cost = cost.ok_or_else(|| {
+        AppError::invalid("set the purchase cost of the position before recording transactions")
+    })?;
+    let price = cost
+        .checked_div(held)
+        .filter(|p| *p <= MAX_FIGURE)
+        .ok_or_else(|| AppError::invalid("the position's quantity and cost are too far apart"))?;
+    Ok((cost, price.round_dp(6)))
+}
+
 /// Validates and records a transaction; the position follows. With an
 /// `external_id` (imports) a transaction recorded before under the same id
 /// is not recorded again: then `None`.
@@ -382,16 +396,8 @@ pub(crate) async fn record(
         .await?;
     if existing == 0 && held > Decimal::ZERO {
         // Take over what the position held before transactions, on the day
-        // it was created or before the new one, whichever is earlier. An
-        // unknown purchase cost must not become a zero one: that would turn
-        // the whole value into gain, and the ledger then owns the cost.
-        let opening_cost = cost.ok_or_else(|| {
-            AppError::invalid("set the purchase cost of the position before recording transactions")
-        })?;
-        let opening_price = opening_cost
-            .checked_div(held)
-            .ok_or_else(|| AppError::invalid("the position's quantity and cost are too far apart"))?
-            .round_dp(6);
+        // it was created or before the new one, whichever is earlier.
+        let (opening_cost, opening_price) = opening(held, cost)?;
         sqlx::query(
             "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, source, note)
              VALUES (?, ?, 'buy', ?, ?, ?, ?, 'opening', 'Anfangsbestand')",
@@ -400,7 +406,7 @@ pub(crate) async fn record(
         .bind(holding_id.to_string())
         .bind(ymd(created.min(d)))
         .bind(held.normalize().to_string())
-        .bind(check_figure("price", opening_price)?.normalize().to_string())
+        .bind(opening_price.normalize().to_string())
         .bind(opening_cost.normalize().to_string())
         .execute(&mut *tx)
         .await?;

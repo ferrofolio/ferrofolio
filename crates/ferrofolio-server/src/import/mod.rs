@@ -424,8 +424,9 @@ async fn transactions(
     }
     trades.sort_by_key(|t| t.day);
 
-    let existing: Vec<(String, String, Option<String>, String, bool)> = sqlx::query_as(
-        "SELECT id, name, isin, quantity,
+    type Position = (String, String, Option<String>, String, Option<String>, bool);
+    let existing: Vec<Position> = sqlx::query_as(
+        "SELECT id, name, isin, quantity, cost_basis,
                 NOT EXISTS (SELECT 1 FROM transactions t WHERE t.holding_id = holdings.id)
          FROM holdings WHERE account_id = ?",
     )
@@ -437,9 +438,10 @@ async fn transactions(
     // Units held, for the preview: by position id, or by ISIN or name for
     // positions the import would create.
     let mut held: HashMap<String, Decimal> = HashMap::new();
-    // Positions with units but no ledger, by id, with their name.
-    let mut by_hand: HashMap<Uuid, String> = HashMap::new();
-    for (hid, name, isin, quantity, no_ledger) in existing {
+    // Positions with units but no ledger, by id, with their name and what
+    // keeps a ledger from being started.
+    let mut by_hand: HashMap<Uuid, (String, Option<String>)> = HashMap::new();
+    for (hid, name, isin, quantity, cost, no_ledger) in existing {
         let quantity: Decimal = quantity.parse().unwrap_or_default();
         held.insert(hid.clone(), quantity);
         let hid = Uuid::parse_str(&hid).ok();
@@ -447,7 +449,9 @@ async fn transactions(
             && no_ledger
             && quantity > Decimal::ZERO
         {
-            by_hand.insert(h, name.clone());
+            let cost = cost.and_then(|c| c.parse().ok());
+            let refused = crate::transactions::opening(quantity, cost).err();
+            by_hand.insert(h, (name.clone(), refused.map(|e| e.to_string())));
         }
         let isin = isin.map(|i| i.to_ascii_uppercase());
         if let Some(isin) = &isin {
@@ -552,7 +556,7 @@ async fn transactions(
                 created
             }
         };
-        if let Some(name) = holding.and_then(|h| by_hand.get(&h))
+        if let Some((name, _)) = holding.and_then(|h| by_hand.get(&h))
             && !kept_by_hand.contains(name)
         {
             kept_by_hand.push(name.clone());
@@ -584,7 +588,8 @@ async fn transactions(
             continue;
         }
         if dry_run {
-            match oversold(held.entry(key).or_default(), &t) {
+            let refused = by_hand.get(&holding).and_then(|(_, refused)| refused.clone());
+            match refused.or_else(|| oversold(held.entry(key).or_default(), &t)) {
                 Some(e) => out.push(error(r, e)),
                 None => out.push(r),
             }
