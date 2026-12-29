@@ -228,11 +228,11 @@ async fn login_logout_and_password_change() {
     assert_eq!(s.get("/api/v1/auth/me", &second).await.status, 401);
 }
 
-/// How many of `count` requests sent at the same time get 401 and 429.
-async fn at_once(s: &TestServer, count: usize, uri: &str, token: Option<&str>, body: Value) -> [usize; 2] {
+/// How many of `count` requests sent at the same time get 200, 401 and 429.
+async fn at_once(s: &TestServer, count: usize, uri: &str, token: Option<&str>, body: Value) -> [usize; 3] {
     let requests = (0..count).map(|_| s.post(uri, token, body.clone()));
     let answers = futures_util::future::join_all(requests).await;
-    [401, 429].map(|status| answers.iter().filter(|a| a.status == status).count())
+    [200, 401, 429].map(|status| answers.iter().filter(|a| a.status == status).count())
 }
 
 #[tokio::test]
@@ -240,7 +240,7 @@ async fn parallel_logins_get_no_extra_attempts() {
     let s = TestServer::new(&[]).await;
     s.user("alice", None).await;
     let wrong = json!({"username": "alice", "password": "not the password"});
-    let [refused, blocked] = at_once(&s, 15, "/api/v1/auth/login", None, wrong).await;
+    let [_, refused, blocked] = at_once(&s, 15, "/api/v1/auth/login", None, wrong).await;
     assert_eq!((refused, blocked), (10, 5));
 }
 
@@ -250,7 +250,7 @@ async fn only_checked_passwords_count_as_attempts() {
     s.user("alice", None).await;
     let uri = "/api/v1/auth/login";
     let right = json!({"username": "alice", "password": "correct horse battery"});
-    assert_eq!(at_once(&s, 30, uri, None, right.clone()).await, [0, 0]);
+    assert_eq!(at_once(&s, 30, uri, None, right.clone()).await, [30, 0, 0]);
 
     // Clients that hang up while others are being served.
     let requests = (0..100).map(|_| s.post(uri, None, right.clone()));
@@ -265,7 +265,7 @@ async fn a_session_cannot_be_used_to_guess_the_password() {
     let t = s.user("alice", None).await;
     let change = |current: &str| json!({"current_password": current, "new_password": "Kaffee Fenster Wolke"});
     let uri = "/api/v1/auth/password";
-    let [refused, blocked] = at_once(&s, 15, uri, Some(&t), change("not the password")).await;
+    let [_, refused, blocked] = at_once(&s, 15, uri, Some(&t), change("not the password")).await;
     assert_eq!((refused, blocked), (10, 5));
     let right = change("correct horse battery");
     assert_eq!(s.post(uri, Some(&t), right).await.status, 429);
