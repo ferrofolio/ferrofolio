@@ -228,6 +228,79 @@ async fn login_logout_and_password_change() {
     assert_eq!(s.get("/api/v1/auth/me", &second).await.status, 401);
 }
 
+/// How many of `count` requests sent at the same time get 200, 401 and 429.
+async fn at_once(s: &TestServer, count: usize, uri: &str, token: Option<&str>, body: Value) -> [usize; 3] {
+    let requests = (0..count).map(|_| s.post(uri, token, body.clone()));
+    let answers = futures_util::future::join_all(requests).await;
+    [200, 401, 429].map(|status| answers.iter().filter(|a| a.status == status).count())
+}
+
+#[tokio::test]
+async fn parallel_logins_get_no_extra_attempts() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let wrong = json!({"username": "alice", "password": "not the password"});
+    let [_, refused, blocked] = at_once(&s, 15, "/api/v1/auth/login", None, wrong).await;
+    assert_eq!((refused, blocked), (10, 5));
+}
+
+#[tokio::test]
+async fn only_checked_passwords_count_as_attempts() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let uri = "/api/v1/auth/login";
+    let right = json!({"username": "alice", "password": "correct horse battery"});
+    assert_eq!(at_once(&s, 30, uri, None, right.clone()).await, [30, 0, 0]);
+
+    // Clients that hang up while others are being served.
+    let requests = (0..100).map(|_| s.post(uri, None, right.clone()));
+    let all = futures_util::future::join_all(requests);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(20), all).await;
+    assert_eq!(s.post(uri, None, right).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_session_cannot_be_used_to_guess_the_password() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let change = |current: &str| json!({"current_password": current, "new_password": "Kaffee Fenster Wolke"});
+    let uri = "/api/v1/auth/password";
+    let [_, refused, blocked] = at_once(&s, 15, uri, Some(&t), change("not the password")).await;
+    assert_eq!((refused, blocked), (10, 5));
+    let right = change("correct horse battery");
+    assert_eq!(s.post(uri, Some(&t), right).await.status, 429);
+
+    // Whoever knows the password can still sign in and change it.
+    let login = json!({"username": "alice", "password": "correct horse battery"});
+    let res = s.post("/api/v1/auth/login", None, login).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+    let fresh = res.body["token"].as_str().unwrap().to_owned();
+    let right = change("correct horse battery");
+    assert_eq!(s.post(uri, Some(&fresh), right).await.status, 204);
+    assert_eq!(s.get("/api/v1/auth/me", &t).await.status, 401);
+}
+
+#[tokio::test]
+async fn signing_in_clears_away_expired_sessions() {
+    let s = TestServer::new(&[]).await;
+    s.user("alice", None).await;
+    let login = json!({"username": "alice", "password": "correct horse battery"});
+    s.post("/api/v1/auth/login", None, login.clone()).await;
+    sqlx::query("UPDATE sessions SET expires_at = 1 WHERE rowid = (SELECT MIN(rowid) FROM sessions)")
+        .execute(&s.db)
+        .await
+        .unwrap();
+
+    s.post("/api/v1/auth/login", None, login).await;
+
+    let expiries: Vec<i64> = sqlx::query_scalar("SELECT expires_at FROM sessions")
+        .fetch_all(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(expiries.len(), 2);
+    assert!(expiries.iter().all(|e| *e > 1));
+}
+
 #[tokio::test]
 async fn new_passwords_must_be_long_and_hard_to_guess() {
     let s = TestServer::new(&[]).await;
