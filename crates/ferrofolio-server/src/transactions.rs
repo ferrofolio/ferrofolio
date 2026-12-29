@@ -39,7 +39,7 @@ fn dec_opt(s: Option<String>) -> ApiResult<Option<Decimal>> {
     s.as_deref().map(dec).transpose()
 }
 
-fn day(s: &str) -> ApiResult<NaiveDate> {
+pub(crate) fn day(s: &str) -> ApiResult<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .map_err(|e| AppError::Internal(anyhow::anyhow!("bad date in database: {e}")))
 }

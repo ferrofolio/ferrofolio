@@ -9,7 +9,7 @@
 
 pub mod parse;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -361,27 +361,47 @@ fn read_trade(
     }))
 }
 
-/// Follows the units held through the file, for the preview; the import
-/// itself is checked against the whole ledger.
-fn oversold(held: &mut Decimal, t: &Trade) -> Option<String> {
-    let q = t.quantity.unwrap_or_default();
-    match t.kind {
-        TransactionKind::Buy => match held.checked_add(q) {
-            Some(sum) => *held = sum,
-            None => return Some("too many units".into()),
-        },
-        TransactionKind::Sell if q > *held => {
-            return Some(format!(
-                "on {} only {} units were held, not {}",
-                t.day.format("%d.%m.%Y"),
-                held.normalize(),
-                q.normalize()
-            ));
+/// Units of a position while the preview goes through the file, whose trades
+/// are sorted by day.
+#[derive(Default)]
+struct Stock {
+    held: Decimal,
+    /// Changes by recorded transactions the file has not reached yet, oldest
+    /// first; sales are negative.
+    later: VecDeque<(NaiveDate, Decimal)>,
+}
+
+impl Stock {
+    /// Takes the trade in, or says why the import would refuse it.
+    fn record(&mut self, t: &Trade) -> Result<(), String> {
+        while let Some((_, change)) = self.later.pop_front_if(|(day, _)| *day <= t.day) {
+            self.held = self.held.saturating_add(change);
         }
-        TransactionKind::Sell => *held -= q,
-        TransactionKind::Dividend => {}
+        let q = t.quantity.unwrap_or_default();
+        match t.kind {
+            TransactionKind::Buy => {
+                self.held = self.held.checked_add(q).ok_or("too many units")?;
+            }
+            TransactionKind::Sell => {
+                // Sales recorded for later days need their units as well.
+                let mut left = self.held;
+                for (day, change) in [(t.day, -q)].iter().chain(&self.later) {
+                    if left.saturating_add(*change) < Decimal::ZERO {
+                        return Err(format!(
+                            "on {} only {} units were held, not {}",
+                            day.format("%d.%m.%Y"),
+                            left.normalize(),
+                            change.abs().normalize()
+                        ));
+                    }
+                    left = left.saturating_add(*change);
+                }
+                self.held -= q;
+            }
+            TransactionKind::Dividend => {}
+        }
+        Ok(())
     }
-    None
 }
 
 async fn transactions(
@@ -437,13 +457,15 @@ async fn transactions(
     let mut by_name: HashMap<String, (Option<Uuid>, Option<String>)> = HashMap::new();
     // Units held, for the preview: by position id, or by ISIN or name for
     // positions the import would create.
-    let mut held: HashMap<String, Decimal> = HashMap::new();
+    let mut held: HashMap<String, Stock> = HashMap::new();
     // Positions with units but no ledger, by id, with their name and what
     // keeps a ledger from being started.
     let mut by_hand: HashMap<Uuid, (String, Option<String>)> = HashMap::new();
     for (hid, name, isin, quantity, cost, no_ledger) in existing {
         let quantity: Decimal = quantity.parse().unwrap_or_default();
-        held.insert(hid.clone(), quantity);
+        if no_ledger {
+            held.entry(hid.clone()).or_default().held = quantity;
+        }
         let hid = Uuid::parse_str(&hid).ok();
         if let Some(h) = hid
             && no_ledger
@@ -458,6 +480,28 @@ async fn transactions(
             by_isin.insert(isin.clone(), hid);
         }
         by_name.insert(name.to_lowercase(), (hid, isin));
+    }
+    if dry_run {
+        let recorded: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT t.holding_id, t.day, t.kind, t.quantity
+             FROM transactions t JOIN holdings h ON h.id = t.holding_id
+             WHERE h.account_id = ? AND t.quantity IS NOT NULL ORDER BY t.day, t.created_at, t.id",
+        )
+        .bind(account.to_string())
+        .fetch_all(&state.db)
+        .await?;
+        for (hid, day, kind, quantity) in recorded {
+            let quantity: Decimal = quantity.parse().unwrap_or_default();
+            let change = match from_db(&kind)? {
+                TransactionKind::Buy => quantity,
+                TransactionKind::Sell => -quantity,
+                TransactionKind::Dividend => continue,
+            };
+            held.entry(hid)
+                .or_default()
+                .later
+                .push_back((crate::transactions::day(&day)?, change));
+        }
     }
     let mut new_positions = Vec::new();
     let mut kept_by_hand = Vec::new();
@@ -571,9 +615,9 @@ async fn transactions(
         };
         let Some(holding) = holding else {
             // Dry run: a position that would be created holds nothing yet.
-            match oversold(held.entry(key).or_default(), &t) {
-                Some(e) => out.push(error(r, e)),
-                None => out.push(r),
+            match held.entry(key).or_default().record(&t) {
+                Err(e) => out.push(error(r, e)),
+                Ok(()) => out.push(r),
             }
             continue;
         };
@@ -589,9 +633,9 @@ async fn transactions(
         }
         if dry_run {
             let refused = by_hand.get(&holding).and_then(|(_, refused)| refused.clone());
-            match refused.or_else(|| oversold(held.entry(key).or_default(), &t)) {
-                Some(e) => out.push(error(r, e)),
-                None => out.push(r),
+            match refused.map_or_else(|| held.entry(key).or_default().record(&t), Err) {
+                Err(e) => out.push(error(r, e)),
+                Ok(()) => out.push(r),
             }
             continue;
         }
