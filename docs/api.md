@@ -110,15 +110,18 @@ dates. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
 
 Amounts are decimal strings. The `summary` adds them up per currency. Two things
-are converted, with the last stored ECB reference rate up to the day in question:
+are converted with stored ECB reference rates. Current figures use the
+latest rate, whatever the day of the quote; the histories and `performance` use
+the last rate up to each day:
 
 - Quotes, into the currency of the account. Without a rate for one that needs it,
   the quote is not used: the position has its manual price or none, and
   `performance` and the histories of accounts and portfolios count one without a
   price at its cost.
 - Accounts, into the base currency for `history` and `performance` of a whole
-  portfolio. Without a rate, `history` leaves out the days that need it and
-  `performance` the days and payments.
+  portfolio and for `value_base` and `cost_base` of a position. Without a rate,
+  `history` leaves out the days that need it, `performance` the days and
+  payments, and the two fields are null.
 
 The first download of rates covers 90 days. Days before the first stored rate
 use that one, so older converted figures are estimates.
