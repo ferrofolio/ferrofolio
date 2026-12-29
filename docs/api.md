@@ -39,6 +39,8 @@ the answer is `422`. Accounts with a linked single sign-on identity get `403`.
 and takes the same `current_password` or `confirmation`. It answers with the
 `url` to send the browser to and a cookie the browser needs on its way back, so
 call it from that browser. Afterwards the account can no longer add passkeys.
+An account without a password that already has such an identity cannot add
+another one.
 
 Portfolios that are not shared with a user answer 404, admins included.
 

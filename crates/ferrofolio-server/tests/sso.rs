@@ -616,9 +616,13 @@ async fn a_passkey_account_links_single_sign_on_after_confirming() {
 
     assert_eq!(start_linking(&s, &token, json!({})).await.status, 422);
     let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
-    let body = json!({"confirmation": answer(&ask, key.get(&ask))});
-    let start = start_linking(&s, &token, body).await;
+    let mut body = json!({"confirmation": answer(&ask, key.get(&ask)), "return_to": "https://evil.example"});
+    assert_eq!(start_linking(&s, &token, body.clone()).await.status, 422);
+    body["return_to"] = json!("/");
+    let start = start_linking(&s, &token, body.clone()).await;
     assert_eq!(start.status, 200, "{}", start.body);
+    assert_eq!(start_linking(&s, &token, body.clone()).await.status, 403);
+    assert_eq!(start_adding_passkey(&s, &token, body).await.status, 403);
     let end = finish_linking(&s, &p, &start).await;
     assert!(!end.contains("login_error"), "{end}");
     assert!(linked(&s).await);

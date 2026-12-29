@@ -211,7 +211,8 @@ pub async fn start(State(state): State<AppState>, Query(params): Query<StartPara
     if params.link {
         return Err(AppError::invalid("link with POST /api/v1/auth/oidc/link"));
     }
-    let (url, cookie) = authorize(&state, params.return_to.as_deref(), params.invitation, None).await?;
+    let return_to = return_url(&state, params.return_to.as_deref())?;
+    let (url, cookie) = authorize(&state, return_to, params.invitation, None).await?;
     Ok(redirect(&url, vec![cookie]))
 }
 
@@ -241,13 +242,15 @@ pub async fn start_link(
     if state.config.oidc.is_none() {
         return Err(not_configured());
     }
+    // Before the confirmation, which works only once.
+    let return_to = return_url(&state, req.return_to.as_deref())?;
     let proof = confirm_identity(&state, &user, req.current_password, req.confirmation).await?;
     let link = Link {
         user_id: user.id,
         session: user.token_hash,
         proof,
     };
-    let (url, cookie) = authorize(&state, req.return_to.as_deref(), None, Some(link)).await?;
+    let (url, cookie) = authorize(&state, return_to, None, Some(link)).await?;
     let body = OidcLink { url: url.into() };
     Ok(([(header::SET_COOKIE, cookie)], Json(body)).into_response())
 }
@@ -260,12 +263,11 @@ fn not_configured() -> AppError {
 /// this browser.
 async fn authorize(
     state: &AppState,
-    return_to: Option<&str>,
+    return_to: Url,
     invitation: Option<String>,
     link: Option<Link>,
 ) -> ApiResult<(Url, HeaderValue)> {
     let config = state.config.oidc.as_ref().ok_or_else(not_configured)?;
-    let return_to = return_url(state, return_to)?;
     let client = state.auth.oidc.client(config, &redirect_uri(state)?).await?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let mut request = client
