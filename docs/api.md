@@ -111,5 +111,11 @@ what each account holds today, with balances for accounts without positions.
 
 Amounts are decimal strings. The `summary` adds them up per currency. `history`
 and `performance` of a whole portfolio are in its base currency, converted with
-the ECB reference rate of each day. Quotes in another currency than that of the
-account are converted into it.
+the last ECB reference rate up to each day. Quotes in another currency than that
+of the account are converted into it.
+
+The first download of rates covers 90 days. Days before the first stored rate
+use that one, so older figures in other currencies are estimates. Without any
+rate for a currency, as with `FERROFOLIO_FX_RATES=off`, `history` leaves out the
+days that need it and `performance` the days and payments; a position then has
+its manual price or none.
