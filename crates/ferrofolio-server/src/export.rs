@@ -27,6 +27,7 @@ use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError};
 use crate::portfolios::authorize;
 use crate::transactions::unit_price;
+use crate::util::MAX_FIGURE;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -350,6 +351,7 @@ async fn movements(
             quantity
                 .filter(|q| !gives_amount(q))
                 .and_then(|q| unit_price(amount, q))
+                .filter(|corrected| *corrected <= MAX_FIGURE)
                 .unwrap_or(price)
         });
         by_day
