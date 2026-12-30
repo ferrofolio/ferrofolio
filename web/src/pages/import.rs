@@ -34,6 +34,8 @@ pub struct ImportState {
     file: RwSignal<Option<(String, String)>>,
     mapping: RwSignal<Option<ColumnMapping>>,
     report: RwSignal<Option<ImportReport>>,
+    /// Whether the column choices are unfolded; every choice draws them anew.
+    columns_open: RwSignal<bool>,
     done: RwSignal<Option<String>>,
     /// Rows the last import could not take.
     failed: RwSignal<Vec<ImportRow>>,
@@ -49,6 +51,7 @@ impl ImportState {
             file: RwSignal::new(None),
             mapping: RwSignal::new(None),
             report: RwSignal::new(None),
+            columns_open: RwSignal::new(false),
             done: RwSignal::new(None),
             failed: RwSignal::new(Vec::new()),
             error: RwSignal::new(None),
@@ -61,6 +64,7 @@ impl ImportState {
         self.file.set(None);
         self.mapping.set(None);
         self.report.set(None);
+        self.columns_open.set(false);
         self.error.set(None);
     }
 }
@@ -273,6 +277,11 @@ fn preview(pid: Uuid, aid: Uuid, target: ImportTarget, state: ImportState) {
         }
         if let Some(r) = &r {
             let _ = state.mapping.try_set(Some(r.mapping.clone()));
+            let problem = r.problem.clone().map(|p| error_text(p).into());
+            if problem.is_some() {
+                let _ = state.columns_open.try_set(true);
+            }
+            let _ = state.error.try_set(problem);
         }
         let _ = state.report.try_set(r);
     });
@@ -487,7 +496,11 @@ fn Preview(
             report.kept_by_hand.join(", ")
         )
     });
-    let summary = counts(&report, true);
+    let summary = if report.problem.is_some() {
+        String::new()
+    } else {
+        counts(&report, true)
+    };
     let total = report.rows.len();
     let more = total.saturating_sub(PREVIEW_ROWS);
     // Errors first, so none hide behind the cut.
@@ -505,7 +518,11 @@ fn Preview(
             {new_positions.map(|t| view! { <div class="text-muted-foreground text-sm">{t}</div> })}
             {kept_by_hand.map(|t| view! { <div class="text-sm text-amber-700 dark:text-amber-400">{t}</div> })}
         </div>
-        <details class="rounded-md border px-3 py-2">
+        <details
+            class="rounded-md border px-3 py-2"
+            open=state.columns_open.get_untracked()
+            on:toggle=move |ev| state.columns_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
+        >
             <summary class="cursor-pointer text-sm">"Spalten"</summary>
             <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{selects}</div>
         </details>

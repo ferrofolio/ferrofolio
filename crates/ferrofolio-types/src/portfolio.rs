@@ -966,4 +966,8 @@ pub struct ImportReport {
     /// imported trades come on top.
     #[serde(default)]
     pub kept_by_hand: Vec<String>,
+    /// Dry run only: why no row can be read with this mapping, e.g. because no
+    /// date column was found.
+    #[serde(default)]
+    pub problem: Option<String>,
 }

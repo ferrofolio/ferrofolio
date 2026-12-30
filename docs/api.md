@@ -84,7 +84,9 @@ and the effective yield of the last twelve months.
 The CSV import takes the file base64-encoded (UTF-8 or Windows-1252,
 separated by `;`, `,` or tabs, up to 5 MB). Columns are recognised by their
 German or English headers; `mapping` corrects single columns by header name,
-and an empty name drops a column. Transactions need a date and an ISIN or
+and an empty name drops a column. If a needed column is not recognised, a
+`dry_run` names it in `problem` and lists the file's `columns` to choose from.
+Transactions need a date and an ISIN or
 name; positions that do not exist yet are created, and their quotes are
 fetched afterwards. A position kept by hand keeps its units as the opening
 balance, with the imported trades on top (`kept_by_hand` names them).
