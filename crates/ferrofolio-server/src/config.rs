@@ -100,7 +100,7 @@ pub struct BackupConfig {
     #[serde(with = "duration_secs_opt")]
     pub interval: Option<Duration>,
     /// How many scheduled backups are kept, and how many from before
-    /// migrations.
+    /// migrations (at least two).
     pub keep: u32,
 }
 

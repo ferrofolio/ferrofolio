@@ -77,7 +77,22 @@ async fn main() -> anyhow::Result<()> {
     let config = Config::from_env().context("invalid configuration")?;
     logging::subscriber(&config, std::io::stdout).init();
 
-    match cli.command.unwrap_or(Command::Serve) {
+    let command = cli.command.unwrap_or(Command::Serve);
+    let _lock = match &command {
+        Command::Serve
+        | Command::Migrate
+        | Command::Invite { .. }
+        | Command::Backup {
+            command: BackupCommand::Create,
+        } => db::lock_for_use(&config)?,
+        Command::DemoSnapshot { .. } if std::env::var_os("FERROFOLIO_DATABASE_URL").is_some() => {
+            db::lock_for_use(&config)?
+        }
+        Command::DemoSnapshot { .. } | Command::Backup { .. } | Command::Config | Command::Healthcheck => {
+            None
+        }
+    };
+    match command {
         Command::Serve => serve(config).await,
         Command::Migrate => {
             db::connect(&config).await?;
@@ -172,7 +187,6 @@ async fn run_backup(command: BackupCommand, config: &Config) -> anyhow::Result<(
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
-    let _lock = db::lock_for_serving(&config)?;
     let pool = db::connect(&config).await?;
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await

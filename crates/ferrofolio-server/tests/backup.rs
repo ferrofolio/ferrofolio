@@ -185,7 +185,11 @@ async fn a_failed_backup_names_the_cause_and_leaves_nothing_behind() {
         backup::create(&pool, &config, Kind::Manual).await.unwrap_err()
     );
     assert!(error.contains("cannot write the backup"), "{error}");
-    assert_eq!(std::fs::read_dir(backup::dir(&config)).unwrap().count(), 0);
+    let left: Vec<_> = std::fs::read_dir(backup::dir(&config))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, [".lock"]);
 }
 
 #[tokio::test]
@@ -292,7 +296,7 @@ async fn a_running_server_blocks_the_restore_even_when_idle() {
     let backup = backup::create(&pool, &config, Kind::Manual).await.unwrap();
     pool.close().await;
 
-    let lock = db::lock_for_serving(&config).unwrap();
+    let lock = db::lock_for_use(&config).unwrap();
     assert!(lock.is_some());
     let error = backup::restore(&config, &backup.path).await.unwrap_err();
     assert!(error.to_string().contains("stop the server"), "{error:#}");
@@ -318,6 +322,70 @@ async fn a_running_server_blocks_the_restore_even_when_idle() {
     server.wait().unwrap();
     assert!(refused);
     backup::restore(&config, &backup.path).await.unwrap();
+}
+
+#[tokio::test]
+async fn no_command_changes_the_database_during_a_restore() {
+    let data = Data::new();
+    let config = data.config(&[]);
+    db::connect(&config).await.unwrap().close().await;
+    let lock = std::fs::File::create(data.0.join("ferrofolio.db.lock")).unwrap();
+    lock.lock().unwrap();
+    for command in [&["invite"][..], &["migrate"], &["backup", "create"], &["serve"]] {
+        assert!(
+            failure(data.cli(command)).contains("being restored"),
+            "{command:?}"
+        );
+    }
+    lock.unlock().unwrap();
+    stdout(data.cli(&["invite"]));
+}
+
+#[tokio::test]
+async fn files_of_killed_processes_are_removed() {
+    let data = Data::new();
+    let config = data.config(&[]);
+    let pool = db::connect(&config).await.unwrap();
+    let dir = backup::dir(&config);
+    std::fs::create_dir_all(&dir).unwrap();
+    let partial = "ferrofolio-20260101T000000.000Z-migration.db.partial";
+    let left = [
+        dir.join(partial),
+        dir.join(format!("{partial}-journal")),
+        data.0.join("ferrofolio.db.restoring"),
+    ];
+    for file in &left {
+        std::fs::write(file, "half").unwrap();
+    }
+    stdout(data.cli(&["backup", "create"]));
+    for file in &left {
+        assert!(!file.exists(), "{}", file.display());
+    }
+    pool.close().await;
+}
+
+#[tokio::test]
+async fn backups_from_the_future_do_not_push_out_the_others() {
+    let data = Data::new();
+    let config = data.config(&[("BACKUP_KEEP", "2")]);
+    let pool = db::connect(&config).await.unwrap();
+    let dir = backup::dir(&config);
+    std::fs::create_dir_all(&dir).unwrap();
+    let yesterday = "ferrofolio-20260101T000000.000Z-scheduled.db";
+    for name in [
+        yesterday,
+        "ferrofolio-20990101T000000.000Z-scheduled.db",
+        "ferrofolio-20990102T000000.000Z-scheduled.db",
+    ] {
+        std::fs::write(dir.join(name), "").unwrap();
+    }
+    backup::run_due(&pool, &config, Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let left = backup::list(&config).unwrap();
+    assert_eq!(left.len(), 2);
+    assert_eq!(left[1].name(), yesterday);
+    pool.close().await;
 }
 
 fn db_is_locked(data: &Data) -> bool {

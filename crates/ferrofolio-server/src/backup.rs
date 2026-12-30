@@ -4,7 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use chrono::{DateTime, NaiveDateTime, Utc};
@@ -18,6 +18,8 @@ use crate::{Config, db};
 const PREFIX: &str = "ferrofolio-";
 const SUFFIX: &str = ".db";
 const PARTIAL: &str = ".partial";
+/// A backup on its way to replace the database.
+pub(crate) const RESTORING: &str = ".restoring";
 const STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -101,7 +103,7 @@ pub fn list(config: &Config) -> anyhow::Result<Vec<Backup>> {
 pub async fn create(pool: &SqlitePool, config: &Config, kind: Kind) -> anyhow::Result<Backup> {
     let dir = dir(config);
     create_private_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    remove_stale_partials(&dir);
+    let _lock = lock_directory(&dir).await?;
 
     let created = Utc::now();
     let path = dir.join(file_name(created, kind));
@@ -184,13 +186,22 @@ async fn check(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
 }
 
 /// Deletes the oldest backups of a kind beyond the configured number, but
-/// never `latest`, even if the clock was wrong when others were made.
+/// never `latest`.
 fn prune(config: &Config, latest: &Backup) -> anyhow::Result<()> {
-    let old = list(config)?
+    let keep = match latest.kind {
+        // An update that got stuck halfway has two, and going back takes the
+        // first of them.
+        Kind::Migration => config.backup.keep.max(2),
+        _ => config.backup.keep,
+    };
+    let mut others: Vec<Backup> = list(config)?
         .into_iter()
         .filter(|b| b.kind == latest.kind && b.path != latest.path)
-        .skip(config.backup.keep.saturating_sub(1) as usize);
-    for backup in old {
+        .collect();
+    // Made while the clock was wrong: nobody knows how old these are, and
+    // they must not push out the others.
+    others.sort_by_key(|b| b.created > latest.created);
+    for backup in others.into_iter().skip(keep.saturating_sub(1) as usize) {
         fs::remove_file(&backup.path).with_context(|| format!("cannot delete {}", backup.path.display()))?;
     }
     Ok(())
@@ -205,15 +216,15 @@ fn prune_or_warn(config: &Config, latest: &Backup) {
 /// Backs the database up before migrations change it. The result goes to
 /// [`after_migration`] once they went through.
 pub async fn before_migration(pool: &SqlitePool, config: &Config) -> anyhow::Result<Backup> {
-    let previous = list(config)?.into_iter().find(|b| b.kind == Kind::Migration);
+    let earlier = list(config)?;
     let backup = create(pool, config, Kind::Migration).await?;
     // A server that restarts over and over because a migration fails must not
     // fill the disk with the same backup.
-    if let Some(previous) = previous
-        && same_content(&previous, &backup)?
-    {
-        fs::remove_file(&backup.path)?;
-        return Ok(previous);
+    for earlier in earlier.into_iter().filter(|b| b.kind == Kind::Migration) {
+        if same_content(&earlier, &backup)? {
+            fs::remove_file(&backup.path)?;
+            return Ok(earlier);
+        }
     }
     info!(backup = backup.name(), "database backed up before its migration");
     Ok(backup)
@@ -320,11 +331,7 @@ pub async fn restore(config: &Config, backup: &Path) -> anyhow::Result<Option<Pa
     let _lock = db::lock_for_restore(&database)?;
     // Behind a symbolic link, replace the file and not the link.
     let database = fs::canonicalize(&database).unwrap_or(database);
-    if database.exists() {
-        db::fold_wal(&database).await?;
-    }
-
-    let incoming = with_suffix(&database, ".restoring");
+    let incoming = with_suffix(&database, RESTORING);
     let restored = swap(backup, &incoming, &database).await;
     if restored.is_err() {
         let _ = fs::remove_file(&incoming);
@@ -340,6 +347,9 @@ async fn swap(backup: &Path, incoming: &Path, database: &Path) -> anyhow::Result
     std::io::copy(&mut File::open(backup)?, &mut to)?;
     to.sync_all()?;
     verify(incoming).await?;
+    if database.exists() {
+        db::fold_wal(database).await?;
+    }
 
     // The old database keeps its name until the rename below, so a crash
     // never leaves the server without one.
@@ -362,39 +372,72 @@ async fn swap(backup: &Path, incoming: &Path, database: &Path) -> anyhow::Result
     Ok(had_database.then_some(replaced))
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut path = path.as_os_str().to_owned();
     path.push(suffix);
     path.into()
 }
 
-/// Left behind when the server stopped in the middle of a backup. Younger
-/// ones may belong to a backup that is still running.
-fn remove_stale_partials(dir: &Path) {
+/// Lets one backup run at a time, so that every unfinished file found is one
+/// that a killed process left behind.
+async fn lock_directory(dir: &Path) -> anyhow::Result<Option<File>> {
+    let lock = db::open_lock(&dir.join(".lock"))?;
+    let lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await?;
+    match lock {
+        Ok(lock) => {
+            remove_partials(dir);
+            Ok(Some(lock))
+        }
+        Err(e) => {
+            warn!(error = %e, "cannot lock the backup directory; unfinished backups stay there");
+            Ok(None)
+        }
+    }
+}
+
+fn remove_partials(dir: &Path) {
     let Ok(entries) = fs::read_dir(dir) else { return };
     for entry in entries.flatten() {
-        let ours = entry
+        let unfinished = entry
             .file_name()
             .to_str()
-            .and_then(|n| n.strip_suffix(PARTIAL))
+            .and_then(|n| n.strip_suffix("-journal").unwrap_or(n).strip_suffix(PARTIAL))
             .is_some_and(|n| parse_name(n).is_some());
-        let stale = entry.metadata().and_then(|m| m.modified()).is_ok_and(|t| {
-            SystemTime::now()
-                .duration_since(t)
-                .is_ok_and(|age| age.as_secs() > 86_400)
-        });
-        if ours && stale {
+        if unfinished {
             let _ = fs::remove_file(entry.path());
         }
     }
 }
 
+/// Gives a new file or directory to the owner of the one it is in, so that
+/// commands run as root do not lock the server out.
+pub(crate) fn inherit_owner(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, chown};
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        if let (Ok(own), Ok(parent)) = (fs::metadata(path), fs::metadata(parent))
+            && own.uid() != parent.uid()
+        {
+            let _ = chown(path, Some(parent.uid()), Some(parent.gid()));
+        }
+    }
+}
+
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    if path.is_dir() {
+        return Ok(());
+    }
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(path)
+    builder.create(path)?;
+    inherit_owner(path);
+    Ok(())
 }
 
 fn create_private_file(path: &Path) -> std::io::Result<File> {
@@ -402,7 +445,9 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)
+    let file = options.open(path)?;
+    inherit_owner(path);
+    Ok(file)
 }
 
 fn sync_parent(path: &Path) -> std::io::Result<()> {

@@ -110,30 +110,43 @@ pub(crate) async fn ensure_known_schema(conn: &mut SqliteConnection) -> anyhow::
     Ok(())
 }
 
-fn lock_file(database: &Path) -> anyhow::Result<File> {
-    create_parent(database)?;
-    let mut path = database.as_os_str().to_owned();
-    path.push(".lock");
-    OpenOptions::new()
+/// Opens a lock file, without write access: another user may own it.
+pub(crate) fn open_lock(path: &Path) -> anyhow::Result<File> {
+    let context = || format!("cannot open {}", path.display());
+    match File::open(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        opened => return opened.with_context(context),
+    }
+    let file = OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&path)
-        .with_context(|| format!("cannot open {}", path.display()))
+        .open(path)
+        .with_context(context)?;
+    backup::inherit_owner(path);
+    Ok(file)
+}
+
+fn lock_file(database: &Path) -> anyhow::Result<File> {
+    create_parent(database)?;
+    open_lock(&backup::with_suffix(database, ".lock"))
 }
 
 /// Marks the database as in use until the returned file is dropped, so that
-/// no backup is restored under a running server.
-pub fn lock_for_serving(config: &Config) -> anyhow::Result<Option<File>> {
+/// no backup is restored under a running server or command.
+pub fn lock_for_use(config: &Config) -> anyhow::Result<Option<File>> {
     let Some(database) = file(config)? else {
         return Ok(None);
     };
     let lock = lock_file(&database)?;
     match lock.try_lock_shared() {
-        Ok(()) => Ok(Some(lock)),
-        Err(TryLockError::WouldBlock) => {
-            bail!("a backup is being restored; start the server again afterwards")
+        Ok(()) => {
+            // Of a restore that was killed: none is running now.
+            let database = std::fs::canonicalize(&database).unwrap_or(database);
+            let _ = std::fs::remove_file(backup::with_suffix(&database, backup::RESTORING));
+            Ok(Some(lock))
         }
+        Err(TryLockError::WouldBlock) => bail!("a backup is being restored; try again afterwards"),
         Err(TryLockError::Error(e)) => {
             tracing::warn!(error = %e, "cannot lock the database; stop the server before restoring a backup");
             Ok(None)
@@ -153,7 +166,7 @@ pub(crate) fn lock_for_restore(database: &Path) -> anyhow::Result<File> {
 const IN_USE: &str = "the database is in use; stop the server before restoring a backup";
 
 /// Moves what is still in the write-ahead log into the database file. Fails
-/// if anyone has the database open; a damaged one is left as it is.
+/// if anyone has the database open; one that cannot be read is left as it is.
 pub(crate) async fn fold_wal(database: &Path) -> anyhow::Result<()> {
     let options = SqliteConnectOptions::new()
         .filename(database)
@@ -170,7 +183,7 @@ pub(crate) async fn fold_wal(database: &Path) -> anyhow::Result<()> {
     match folded {
         Ok(mode) => ensure!(mode == "delete", IN_USE),
         Err(e) if is_busy(&e) => bail!(IN_USE),
-        Err(e) => tracing::warn!(error = %e, "the database to be replaced is damaged"),
+        Err(e) => tracing::warn!(error = %e, "the database to be replaced could not be closed cleanly"),
     }
     Ok(())
 }
@@ -280,6 +293,13 @@ mod tests {
         }
         assert_eq!(backup::list(&config).unwrap(), first);
 
+        // Made while the clock was wrong.
+        let future = backup::dir(&config).join("ferrofolio-20990101T000000.000Z-migration.db");
+        std::fs::write(&future, "").unwrap();
+        connect(&config).await.unwrap_err();
+        assert_eq!(backup::list(&config).unwrap().len(), 2);
+        std::fs::remove_file(future).unwrap();
+
         // Changed data gets a backup of its own, and the old one stays until
         // the migration goes through.
         sqlx::query("INSERT INTO portfolios (id, name) VALUES ('p', 'Mine')")
@@ -293,7 +313,7 @@ mod tests {
             .await
             .unwrap();
         connect(&config).await.unwrap().close().await;
-        assert_eq!(backup::list(&config).unwrap().len(), 1);
+        assert_eq!(backup::list(&config).unwrap().len(), 2);
         pool.close().await;
         std::fs::remove_dir_all(base).unwrap();
     }
