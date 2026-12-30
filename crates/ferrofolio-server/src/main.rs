@@ -143,8 +143,7 @@ async fn main() -> anyhow::Result<()> {
 async fn run_backup(command: BackupCommand, config: &Config) -> anyhow::Result<()> {
     match command {
         BackupCommand::Create => {
-            let pool = backup::open_source(config).await?;
-            let _lock = db::lock_for_use(config)?;
+            let (pool, _lock) = backup::open_source(config).await?;
             let created = backup::create(&pool, config, backup::Kind::Manual).await;
             pool.close().await;
             println!("{}", created?.name());
