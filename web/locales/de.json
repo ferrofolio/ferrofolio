@@ -553,6 +553,7 @@
   "The position's units and cost basis do not match.": "Stückzahl und Einstand der Position passen nicht zusammen.",
   "The price is too large.": "Der Kurs ist zu groß.",
   "The private key is not valid. Use the .pem file from Enable Banking.": "Der private Schlüssel ist ungültig. Nimm die .pem-Datei von Enable Banking.",
+  "The private key is too large. Use the .pem file from Enable Banking.": "Der private Schlüssel ist zu groß. Nimm die .pem-Datei von Enable Banking.",
   "The request is too large.": "Die Anfrage ist zu groß.",
   "The sample data is read-only.": "Die Beispieldaten sind schreibgeschützt.",
   "The savings goals have changed in the meantime. Please try again.": "Die Sparziele haben sich inzwischen geändert. Bitte versuche es noch einmal.",
