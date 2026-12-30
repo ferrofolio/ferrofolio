@@ -41,6 +41,8 @@ impl Data {
         let mut command = Command::new(env!("CARGO_BIN_EXE_ferrofolio"));
         command
             .args(args)
+            .env_remove("FERROFOLIO_DATABASE_URL")
+            .env_remove("FERROFOLIO_DATABASE_URL_FILE")
             .env("FERROFOLIO_DATA_DIR", &self.0)
             .env("FERROFOLIO_LOG", "warn");
         command
