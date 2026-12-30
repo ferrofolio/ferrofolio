@@ -22,7 +22,7 @@ use crate::format::{edit_amount, money, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    CardTitle, DeleteButton, ErrorAlert, Field, Input, Select,
 };
 
 pub fn asset_class_label(class: AssetClass) -> &'static str {
@@ -584,7 +584,7 @@ fn HoldingRow(
     let hid = holding.id;
     let position = Position::of(None, vec![holding.clone()]);
     let row_error = RwSignal::new(None::<Problem>);
-    let delete = move |_| {
+    let delete = move |()| {
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
@@ -619,9 +619,7 @@ fn HoldingRow(
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| editing.update(|e| *e = !*e))>
                             "Kurs"
                         </Button>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>
-                            "Löschen"
-                        </Button>
+                        <DeleteButton on_delete=Callback::new(delete) />
                     </Show>
                 </div>
             </div>
@@ -1030,7 +1028,7 @@ fn PlanRow(
             }
         });
     };
-    let delete = move |_| {
+    let delete = move |()| {
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}")).await {
@@ -1061,9 +1059,7 @@ fn PlanRow(
                     <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(toggle)>
                         {if active { "Pausieren" } else { "Fortsetzen" }}
                     </Button>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>
-                        "Löschen"
-                    </Button>
+                    <DeleteButton on_delete=Callback::new(delete) />
                 </div>
             </Show>
             <ErrorAlert message=row_error.into() />
