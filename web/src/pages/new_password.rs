@@ -1,9 +1,11 @@
 //! Choosing a new password: the rules and the repeat, shared by sign-up and
 //! the settings.
 
+use crate::t;
 use ferrofolio_types::password::{MIN_LENGTH, is_long_enough};
 use leptos::prelude::*;
 
+use crate::i18n::inside;
 use crate::ui::{Field, PasswordInput};
 
 const PASSWORD_ID: &str = "new-password";
@@ -121,7 +123,7 @@ impl NewPassword {
 #[component]
 pub fn NewPasswordFields(
     form: NewPassword,
-    #[prop(default = "Passwort")] label: &'static str,
+    #[prop(default = t!("Password"))] label: &'static str,
     #[prop(into)] readonly: Signal<bool>,
 ) -> impl IntoView {
     let long_enough = Memo::new(move |_| form.long_enough());
@@ -141,20 +143,20 @@ pub fn NewPasswordFields(
                 readonly
             />
             <ul id="new-password-rules" class="grid gap-1 text-xs">
-                <Rule met=long_enough failed=too_short text=format!("Mindestens {MIN_LENGTH} Zeichen") />
+                <Rule met=long_enough failed=too_short text=t!("At least {MIN_LENGTH} characters", MIN_LENGTH) />
                 <Rule
                     failed=guessable
-                    text="Schwer zu erraten: ohne deinen Namen, gängige Passwörter oder Folgen wie 1234"
+                    text=t!("Hard to guess: without your name, common passwords or sequences like 1234")
                 />
             </ul>
             <p class="text-muted-foreground text-xs">
-                "Tipp: Lass dir eines vom Passwortmanager erzeugen oder nimm vier zufällige Wörter."
+                {t!("Tip: let your password manager generate one, or take four random words.")}
             </p>
         </Field>
-        <Field label=format!("{label} wiederholen") r#for=REPEAT_ID>
+        <Field label=t!("Repeat {label}", label = inside(label)) r#for=REPEAT_ID>
             <PasswordInput
                 id=REPEAT_ID
-                label="Wiederholtes Passwort"
+                label=t!("Repeated password")
                 value=form.repeat
                 visible=form.repeat_visible
                 autocomplete="new-password"
@@ -166,7 +168,7 @@ pub fn NewPasswordFields(
             />
             <Show when=move || mismatch.get()>
                 <p id="new-password-repeat-error" role="alert" class="text-destructive text-xs">
-                    "Die Passwörter stimmen nicht überein."
+                    {t!("The passwords do not match.")}
                 </p>
             </Show>
         </Field>
@@ -208,13 +210,13 @@ fn Rule(
                 fallback=move || view! {
                     <span>
                         <Show when=move || met.get()>
-                            <span class="sr-only">"Erfüllt: "</span>
+                            <span class="sr-only">{t!("Met: ")}</span>
                         </Show>
                         {text}
                     </span>
                 }
             >
-                <span role="alert"><span class="sr-only">"Nicht erfüllt: "</span>{text}</span>
+                <span role="alert"><span class="sr-only">{t!("Not met: ")}</span>{text}</span>
             </Show>
         </li>
     }

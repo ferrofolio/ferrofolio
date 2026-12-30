@@ -1,5 +1,6 @@
 //! Account security, sharing, more portfolios and invitations.
 
+use crate::t;
 use ferrofolio_types::PortfolioRole;
 use ferrofolio_types::auth::{
     ChangePasswordRequest, CreateInvitationRequest, Credential, CredentialKind, Invitation, PasskeyChallenge,
@@ -12,6 +13,8 @@ use leptos::task::spawn_local;
 use super::login::{device_label, focus};
 use super::new_password::{NewPassword, NewPasswordFields};
 use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
+use crate::format::{date_format, date_text};
+use crate::i18n::Language;
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
@@ -33,7 +36,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
         .is_some_and(|(_, info)| info.auth.passkeys)
         && passkey::supported();
     view! {
-        <h1 class="text-2xl font-semibold tracking-tight">"Einstellungen"</h1>
+        <h1 class="text-2xl font-semibold tracking-tight">{t!("Settings")}</h1>
         <div class="grid gap-6 lg:grid-cols-2">
             <div class="grid content-start gap-6">
                 <LoginMethods passkeys />
@@ -41,6 +44,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 {portfolio.map(|p| view! { <ExportCard portfolio=p /> })}
             </div>
             <div class="grid content-start gap-6">
+                <LanguageCard />
                 <CreatePortfolioCard />
                 <Show when=move || is_admin>
                     <Invitations />
@@ -49,6 +53,41 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 <super::about::AboutCard />
             </div>
         </div>
+    }
+}
+
+const LANGUAGE: &str = "language";
+
+#[component]
+fn LanguageCard() -> impl IntoView {
+    let language = Session::get().language;
+    let code = |l: Language| l.code().to_owned();
+    let value = RwSignal::new(language.get_untracked().map_or_else(String::new, code));
+    let mut options = vec![(String::new(), t!("Automatic (language of the device)").to_owned())];
+    options.extend(Language::ALL.map(|l| (code(l), l.name().to_owned())));
+    Effect::new(move |before: Option<String>| {
+        let picked = value.get();
+        if before.is_some_and(|b| b != picked) {
+            language.choose(Language::from_code(&picked));
+            // The page was rebuilt, which took the focus from the field.
+            focus_later(LANGUAGE);
+        }
+        picked
+    });
+    view! {
+        <Card>
+            <CardHeader>
+                <CardTitle>{t!("Language")}</CardTitle>
+                <CardDescription>
+                    {t!("Applies to this browser. If a device's language is not available, English is used.")}
+                </CardDescription>
+            </CardHeader>
+            <CardContent>
+                <Field label=t!("Language of the web UI") r#for=LANGUAGE>
+                    <Select id=LANGUAGE value options />
+                </Field>
+            </CardContent>
+        </Card>
     }
 }
 
@@ -88,8 +127,8 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>"Anmeldung"</CardTitle>
-                <CardDescription>"Passkeys sind sicherer als Passwörter. Die letzte Anmeldemethode lässt sich nicht entfernen."</CardDescription>
+                <CardTitle>{t!("Sign-in")}</CardTitle>
+                <CardDescription>{t!("Passkeys are safer than passwords. The last sign-in method cannot be removed.")}</CardDescription>
             </CardHeader>
             <CardContent class="grid gap-3">
                 <ErrorAlert message=error.into() />
@@ -98,11 +137,11 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                     Ok(list) => list.into_iter().map(|c| {
                         let id = c.id;
                         let kind = match c.kind {
-                            CredentialKind::Password => "Passwort",
-                            CredentialKind::Passkey => "Passkey",
-                            CredentialKind::Oidc => "Single Sign-on",
+                            CredentialKind::Password => t!("Password"),
+                            CredentialKind::Passkey => t!("Passkey"),
+                            CredentialKind::Oidc => t!("Single sign-on"),
                         };
-                        let used = c.last_used_at.as_deref().map(|d| format!("zuletzt {}", &d[..10.min(d.len())])).unwrap_or_else(|| "nie benutzt".into());
+                        let used = c.last_used_at.as_deref().map(|d| t!("last used {day}", day = date_text(d))).unwrap_or_else(|| t!("never used").into());
                         view! {
                             <div class="flex items-center justify-between gap-2">
                                 <div>
@@ -112,7 +151,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                                     </div>
                                     <div class="text-muted-foreground text-xs">{used}</div>
                                 </div>
-                                <DeleteButton label="Entfernen" question="Wirklich entfernen?" on_delete=Callback::new(move |()| remove(id)) />
+                                <DeleteButton label=t!("Remove") question=t!("Really remove?") on_delete=Callback::new(move |()| remove(id)) />
                             </div>
                         }
                     }).collect_view().into_any(),
@@ -125,7 +164,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                 </Show>
                 <Show when=move || can_add && has_sso.get()>
                     <p class="text-muted-foreground text-sm">
-                        "Konten mit Single Sign-on können keine Passkeys hinzufügen."
+                        {t!("Accounts with single sign-on cannot add passkeys.")}
                     </p>
                 </Show>
                 <Show when=move || !demo && has_password.get()>
@@ -173,10 +212,10 @@ fn CurrentPasswordField(
 ) -> impl IntoView {
     let wrong = Memo::new(move |_| form.refused.get().is_some_and(|r| r == *form.password.read()));
     view! {
-        <Field label="Aktuelles Passwort" r#for=id>
+        <Field label=t!("Current password") r#for=id>
             <PasswordInput
                 id=id
-                label="Aktuelles Passwort"
+                label=t!("Current password")
                 value=form.password
                 visible=form.visible
                 autocomplete="current-password"
@@ -186,7 +225,7 @@ fn CurrentPasswordField(
             />
             <Show when=move || wrong.get()>
                 <p id=error_id role="alert" class="text-destructive text-xs">
-                    "Das aktuelle Passwort ist falsch."
+                    {t!("The current password is wrong.")}
                 </p>
             </Show>
         </Field>
@@ -309,7 +348,7 @@ fn AddPasskey(on_added: Callback<()>) -> impl IntoView {
                 fallback=move || view! {
                     <div>
                         <Button id=ADD_PASSKEY variant=ButtonVariant::Outline on_click=Callback::new(show)>
-                            "Passkey hinzufügen"
+                            {t!("Add passkey")}
                         </Button>
                     </div>
                 }
@@ -319,15 +358,15 @@ fn AddPasskey(on_added: Callback<()>) -> impl IntoView {
                     <CurrentPasswordField id=PASSKEY_PASSWORD error_id="passkey-password-error" form=current readonly=busy />
                     <ErrorAlert message=error.into() />
                     <div class="flex flex-wrap gap-2">
-                        <Button submit=true disabled=busy>"Passkey hinzufügen"</Button>
-                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                        <Button submit=true disabled=busy>{t!("Add passkey")}</Button>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>{t!("Cancel")}</Button>
                     </div>
                 </form>
             </Show>
             // Always on the page: screen readers miss a status that appears along
             // with its text.
             <div role="status" class="text-sm">
-                {move || added.get().then(|| view! { <p class="mt-3">"Passkey hinzugefügt."</p> })}
+                {move || added.get().then(|| view! { <p class="mt-3">{t!("Passkey added.")}</p> })}
             </div>
         </div>
     }
@@ -388,7 +427,7 @@ fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
         if js_sys::Date::now() - at > CONFIRMED_MS {
             confirmed.set(None);
             error.set(Some(
-                "Die Bestätigung ist abgelaufen. Bitte bestätige noch einmal.".into(),
+                t!("The confirmation has expired. Please confirm again.").into(),
             ));
             return focus_later(CONFIRM_PASSKEY);
         }
@@ -434,7 +473,7 @@ fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
                 fallback=move || view! {
                     <div>
                         <Button id=ADD_PASSKEY variant=ButtonVariant::Outline on_click=Callback::new(show)>
-                            "Passkey hinzufügen"
+                            {t!("Add passkey")}
                         </Button>
                     </div>
                 }
@@ -442,9 +481,9 @@ fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
                 <div class="grid gap-4 rounded-lg border p-4">
                     <p role="status" class="text-sm">
                         {move || if is_confirmed.get() {
-                            "Bestätigt. Lege jetzt den neuen Passkey an."
+                            t!("Confirmed. Now create the new passkey.")
                         } else {
-                            "Bestätige zuerst mit einem vorhandenen Passkey, dass du es bist."
+                            t!("First confirm that it is you with an existing passkey.")
                         }}
                     </p>
                     <ErrorAlert message=error.into() />
@@ -452,17 +491,17 @@ fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
                         <Show
                             when=move || is_confirmed.get()
                             fallback=move || view! {
-                                <Button id=CONFIRM_PASSKEY disabled=busy on_click=Callback::new(confirm)>"Mit Passkey bestätigen"</Button>
+                                <Button id=CONFIRM_PASSKEY disabled=busy on_click=Callback::new(confirm)>{t!("Confirm with a passkey")}</Button>
                             }
                         >
-                            <Button id=CREATE_PASSKEY disabled=busy on_click=Callback::new(create)>"Neuen Passkey anlegen"</Button>
+                            <Button id=CREATE_PASSKEY disabled=busy on_click=Callback::new(create)>{t!("Create new passkey")}</Button>
                         </Show>
-                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>{t!("Cancel")}</Button>
                     </div>
                 </div>
             </Show>
             <div role="status" class="text-sm">
-                {move || added.get().then(|| view! { <p class="mt-3">"Passkey hinzugefügt."</p> })}
+                {move || added.get().then(|| view! { <p class="mt-3">{t!("Passkey added.")}</p> })}
             </div>
         </div>
     }
@@ -542,7 +581,7 @@ fn ChangePassword() -> impl IntoView {
                 fallback=move || view! {
                     <div>
                         <Button id=CHANGE_PASSWORD variant=ButtonVariant::Outline on_click=Callback::new(show)>
-                            "Passwort ändern"
+                            {t!("Change password")}
                         </Button>
                     </div>
                 }
@@ -551,11 +590,11 @@ fn ChangePassword() -> impl IntoView {
                     // Tells password managers which login to update.
                     <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
                     <CurrentPasswordField id=CURRENT_PASSWORD error_id="current-password-error" form=current readonly=busy />
-                    <NewPasswordFields form=new_password label="Neues Passwort" readonly=busy />
+                    <NewPasswordFields form=new_password label=t!("New password") readonly=busy />
                     <ErrorAlert message=error.into() />
                     <div class="flex flex-wrap gap-2">
-                        <Button submit=true disabled=busy>"Passwort ändern"</Button>
-                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                        <Button submit=true disabled=busy>{t!("Change password")}</Button>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>{t!("Cancel")}</Button>
                     </div>
                 </form>
             </Show>
@@ -563,7 +602,7 @@ fn ChangePassword() -> impl IntoView {
             // with its text.
             <div role="status" class="text-sm">
                 {move || changed.get().then(|| view! {
-                    <p class="mt-3">"Passwort geändert. Alle anderen Sitzungen wurden abgemeldet."</p>
+                    <p class="mt-3">{t!("Password changed. All other sessions were signed out.")}</p>
                 })}
             </div>
         </div>
@@ -575,7 +614,7 @@ fn ChangePassword() -> impl IntoView {
 fn ExportCard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
     let name = portfolio.name.clone();
-    let locale = RwSignal::new("de".to_owned());
+    let locale = RwSignal::new(Language::current().code().to_owned());
     let error = RwSignal::new(None::<Problem>);
     let pending = RwSignal::new(false);
     let run = move |view: &'static str, suffix: &'static str| {
@@ -595,28 +634,28 @@ fn ExportCard(portfolio: Portfolio) -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>{format!("Export: {}", portfolio.name)}</CardTitle>
+                <CardTitle>{t!("Export: {name}", name = portfolio.name)}</CardTitle>
                 <CardDescription>
-                    "Alle Konten und Depots als CSV-Datei, zum Auswerten oder Sichern. Zum Wiedereinlesen den Export des einzelnen Kontos nehmen (auf der Kontoseite), sonst landen die Bewegungen aller Konten in einem."
+                    {t!("All accounts as a CSV file, to analyze or keep. To import the data again, use the export of a single account (on its page); otherwise the movements of all accounts end up in one.")}
                 </CardDescription>
             </CardHeader>
             <CardContent class="grid gap-4">
-                <Field label="Format" r#for="export-locale">
+                <Field label=t!("Format") r#for="export-locale">
                     <Select
                         id="export-locale"
                         value=locale
                         options=vec![
-                            ("de".to_owned(), "Excel (deutsch): Semikolon, Dezimalkomma".to_owned()),
-                            ("en".to_owned(), "International: Komma, Dezimalpunkt, ISO-Datum".to_owned()),
+                            ("de".to_owned(), t!("Excel (German): semicolon, decimal comma").to_owned()),
+                            ("en".to_owned(), t!("International: comma, decimal point, ISO date").to_owned()),
                         ]
                     />
                 </Field>
                 <div class="flex flex-wrap gap-2">
-                    <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(move |_| run.with_value(|r| r("movements", "bewegungen")))>
-                        "Alle Bewegungen"
+                    <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(move |_| run.with_value(|r| r("movements", t!("movements"))))>
+                        {t!("All movements")}
                     </Button>
-                    <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(move |_| run.with_value(|r| r("positions", "positionen")))>
-                        "Positionen und Kontostände"
+                    <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(move |_| run.with_value(|r| r("positions", t!("positions"))))>
+                        {t!("Positions and balances")}
                     </Button>
                 </div>
                 <ErrorAlert message=error.into() />
@@ -658,7 +697,7 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                     error.set(None);
                 }
                 Err(e) => error.set(Some(if e.status == 404 {
-                    "Diesen Benutzer gibt es nicht.".into()
+                    t!("This user does not exist.").into()
                 } else {
                     e.into()
                 })),
@@ -683,8 +722,8 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>{format!("Freigabe: {}", portfolio.name)}</CardTitle>
-                <CardDescription>"Bearbeiter dürfen Daten ändern, Leser nur ansehen. Den Besitz kann nur der Besitzer übertragen."</CardDescription>
+                <CardTitle>{t!("Sharing: {name}", name = portfolio.name)}</CardTitle>
+                <CardDescription>{t!("Editors can change data, viewers can only look. Only the owner can transfer ownership.")}</CardDescription>
             </CardHeader>
             <CardContent class="grid gap-3">
                 <ErrorAlert message=error.into() />
@@ -701,8 +740,8 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                                 {role_badge(m.role)}
                                 <Show when=move || removable>
                                     <DeleteButton
-                                        label=if Some(uid) == me { "Verlassen" } else { "Entfernen" }
-                                        question=if Some(uid) == me { "Wirklich verlassen?" } else { "Wirklich entfernen?" }
+                                        label=if Some(uid) == me { t!("Leave") } else { t!("Remove") }
+                                        question=if Some(uid) == me { t!("Really leave?") } else { t!("Really remove?") }
                                         on_delete=Callback::new(move |()| remove(uid))
                                     />
                                 </Show>
@@ -712,11 +751,11 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                 }).collect_view()}
                 <Show when=move || is_owner>
                     <form class="grid gap-3 sm:grid-cols-[1fr_9rem_auto] sm:items-end" on:submit=share>
-                        <Field label="Benutzername" r#for="share_user"><Input id="share_user" value=username required=true /></Field>
-                        <Field label="Rolle" r#for="share_role">
-                            <Select id="share_role" value=role options=vec![("viewer".to_owned(), "Leser".to_owned()), ("editor".to_owned(), "Bearbeiter".to_owned())] />
+                        <Field label=t!("Username") r#for="share_user"><Input id="share_user" value=username required=true /></Field>
+                        <Field label=t!("Role") r#for="share_role">
+                            <Select id="share_role" value=role options=vec![("viewer".to_owned(), t!("Viewer").to_owned()), ("editor".to_owned(), t!("Editor").to_owned())] />
                         </Field>
-                        <Button submit=true>"Freigeben"</Button>
+                        <Button submit=true>{t!("Share with user")}</Button>
                     </form>
                 </Show>
             </CardContent>
@@ -758,32 +797,32 @@ fn Invitations() -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>"Einladungen"</CardTitle>
-                <CardDescription>"Ein Link gilt 7 Tage und funktioniert einmal."</CardDescription>
+                <CardTitle>{t!("Invitations")}</CardTitle>
+                <CardDescription>{t!("A link is valid for 7 days and works once.")}</CardDescription>
             </CardHeader>
             <CardContent class="grid gap-3">
                 <ErrorAlert message=error.into() />
                 <div class="flex items-end gap-2">
-                    <Field label="Rolle" r#for="inv_admin">
-                        <Select id="inv_admin" value=admin options=vec![("no".to_owned(), "Nutzer".to_owned()), ("yes".to_owned(), "Admin".to_owned())] />
+                    <Field label=t!("Role") r#for="inv_admin">
+                        <Select id="inv_admin" value=admin options=vec![("no".to_owned(), t!("User").to_owned()), ("yes".to_owned(), t!("Admin").to_owned())] />
                     </Field>
-                    <Button on_click=Callback::new(create)>"Einladung erstellen"</Button>
+                    <Button on_click=Callback::new(create)>{t!("Create invitation")}</Button>
                 </div>
                 {move || created.get().map(|link| view! {
                     <div class="bg-muted rounded-md p-3 text-sm">
-                        <div class="mb-1 font-medium">"Neuer Einladungslink (wird nur jetzt angezeigt):"</div>
+                        <div class="mb-1 font-medium">{t!("New invitation link (shown only now):")}</div>
                         <code class="break-all">{link}</code>
                     </div>
                 })}
                 {move || list.get().into_iter().map(|i| {
                     let state = match &i.used_by {
-                        Some(u) => format!("benutzt von @{}", u.username),
-                        None => format!("gültig bis {}", i.expires_at.format("%d.%m.%Y")),
+                        Some(u) => t!("used by @{name}", name = u.username),
+                        None => t!("valid until {day}", day = i.expires_at.format(date_format())),
                     };
                     view! {
                         <div class="flex items-center justify-between text-sm">
                             <span class="text-muted-foreground">{state}</span>
-                            {i.admin.then(|| view! { <Badge>"Admin"</Badge> })}
+                            {i.admin.then(|| view! { <Badge>{t!("Admin")}</Badge> })}
                         </div>
                     }
                 }).collect_view()}

@@ -19,7 +19,7 @@ import { fileURLToPath } from "node:url";
 const base = process.argv[2] ?? "http://localhost:3000";
 const out = fileURLToPath(new URL("../docs/images/", import.meta.url));
 const tmp = mkdtempSync(join(tmpdir(), "ferrofolio-shots-"));
-const desktop = { viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2 };
+const desktop = { viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, locale: "en-US" };
 
 async function login(page) {
   await page.goto(base);
@@ -35,7 +35,7 @@ async function shot(page, name, hash) {
   // Hide the demo banner: the screenshots should look like a normal install.
   await page.evaluate(() => {
     for (const el of document.querySelectorAll("div")) {
-      if (el.children.length === 0 && /Demo mit Beispieldaten/.test(el.textContent)) el.style.display = "none";
+      if (el.children.length === 0 && /Demo with sample data/.test(el.textContent)) el.style.display = "none";
     }
   });
   await page.screenshot({ path: join(tmp, `${name}.png`) });
@@ -48,12 +48,12 @@ for (const colorScheme of ["light", "dark"]) {
   await login(page);
   await shot(page, `overview-${colorScheme}`, "#/");
   if (colorScheme === "light") {
-    await shot(page, "depot", "#/depot");
-    await shot(page, "savings-goals", "#/konten/sparziele");
-    await page.evaluate(() => (location.hash = "#/depot"));
+    await shot(page, "depot", "#/investments");
+    await shot(page, "savings-goals", "#/accounts/goals");
+    await page.evaluate(() => (location.hash = "#/investments"));
     await page.getByText("iShares Core MSCI World", { exact: true }).first().click();
     // Held in two depots: unfolded, the row lists the position in each.
-    await page.getByRole("button", { name: "Depot Broker", exact: true }).last().click();
+    await page.getByRole("button", { name: "Main broker", exact: true }).last().click();
     await shot(page, "position");
   }
   await ctx.close();
@@ -63,6 +63,7 @@ const phone = await browser.newContext({
   deviceScaleFactor: 2,
   isMobile: true,
   hasTouch: true,
+  locale: "en-US",
 });
 const page = await phone.newPage();
 await login(page);

@@ -1,5 +1,6 @@
 //! Signed-in layout: header with portfolio switcher, then the page.
 
+use crate::t;
 use ferrofolio_types::portfolio::{CreatePortfolio, Portfolio};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -63,48 +64,49 @@ impl Page {
     fn hash(self) -> String {
         match self {
             Page::Overview => "#/".into(),
-            Page::Holdings => "#/depot".into(),
-            Page::Plans => "#/depot/sparplaene".into(),
-            Page::Accounts => "#/konten".into(),
-            Page::SavingsGoals => "#/konten/sparziele".into(),
-            Page::Settings => "#/einstellungen".into(),
-            Page::Holding { portfolio, id } => format!("#/portfolio/{portfolio}/depot/position/{id}"),
-            Page::Account { portfolio, id } => format!("#/portfolio/{portfolio}/konten/konto/{id}"),
-            Page::Depot { portfolio, id } => format!("#/portfolio/{portfolio}/depot/{id}"),
+            Page::Holdings => "#/investments".into(),
+            Page::Plans => "#/investments/plans".into(),
+            Page::Accounts => "#/accounts".into(),
+            Page::SavingsGoals => "#/accounts/goals".into(),
+            Page::Settings => "#/settings".into(),
+            Page::Holding { portfolio, id } => format!("#/portfolio/{portfolio}/investments/position/{id}"),
+            Page::Account { portfolio, id } => format!("#/portfolio/{portfolio}/accounts/{id}"),
+            Page::Depot { portfolio, id } => format!("#/portfolio/{portfolio}/investments/{id}"),
         }
     }
 
     fn from_hash(hash: &str) -> Page {
         // Parameters after the route (e.g. `?bank=connected`) are for the page.
         let hash = hash.split_once('?').map_or(hash, |(route, _)| route);
+        let hash = &without_german(hash);
         if let Some(page) = Self::detail_from_hash(hash) {
             return page;
         }
         Page::ALL
             .into_iter()
-            .find(|p| p.hash() == hash)
+            .find(|p| p.hash() == *hash)
             .unwrap_or(Page::Overview)
     }
 
-    /// `#/portfolio/{portfolio}/` and then `depot/position/{id}`,
-    /// `depot/{id}` or `konten/konto/{id}`.
+    /// `#/portfolio/{portfolio}/` and then `investments/position/{id}`,
+    /// `investments/{id}` or `accounts/{id}`.
     fn detail_from_hash(hash: &str) -> Option<Page> {
         let rest = hash.strip_prefix("#/portfolio/")?;
         let (portfolio, rest) = rest.split_once('/')?;
         let portfolio = Uuid::parse_str(portfolio).ok()?;
-        if let Some(id) = rest.strip_prefix("depot/position/") {
+        if let Some(id) = rest.strip_prefix("investments/position/") {
             return Some(Page::Holding {
                 portfolio,
                 id: Uuid::parse_str(id).ok()?,
             });
         }
-        if let Some(id) = rest.strip_prefix("depot/") {
+        if let Some(id) = rest.strip_prefix("investments/") {
             return Some(Page::Depot {
                 portfolio,
                 id: Uuid::parse_str(id).ok()?,
             });
         }
-        let id = rest.strip_prefix("konten/konto/")?;
+        let id = rest.strip_prefix("accounts/")?;
         Some(Page::Account {
             portfolio,
             id: Uuid::parse_str(id).ok()?,
@@ -132,15 +134,15 @@ impl Page {
 
     pub fn label(self) -> &'static str {
         match self {
-            Page::Overview => "Übersicht",
-            Page::Holdings => "Positionen",
-            Page::Plans => "Sparpläne",
-            Page::Accounts => "Konten",
-            Page::SavingsGoals => "Sparziele",
-            Page::Settings => "Einstellungen",
-            Page::Holding { .. } => "Position",
-            Page::Account { .. } => "Konto",
-            Page::Depot { .. } => "Depot",
+            Page::Overview => t!("Overview"),
+            Page::Holdings => t!("Positions"),
+            Page::Plans => t!("Savings plans"),
+            Page::Accounts => t!("Accounts"),
+            Page::SavingsGoals => t!("Savings goals"),
+            Page::Settings => t!("Settings"),
+            Page::Holding { .. } => t!("Position"),
+            Page::Account { .. } => t!("Account"),
+            Page::Depot { .. } => t!("Brokerage account"),
         }
     }
 }
@@ -155,10 +157,10 @@ impl Section {
 
     fn label(self) -> &'static str {
         match self {
-            Section::Overview => "Übersicht",
-            Section::Depot => "Depot",
-            Section::Cash => "Konten",
-            Section::Settings => "Einstellungen",
+            Section::Overview => t!("Overview"),
+            Section::Depot => t!("Investments"),
+            Section::Cash => t!("Accounts"),
+            Section::Settings => t!("Settings"),
         }
     }
 
@@ -198,6 +200,22 @@ impl Nav {
         }
         window().scroll_to_with_x_and_y(0.0, 0.0);
     }
+}
+
+/// Addresses were German up to 0.4.0; bookmarks of them still open.
+fn without_german(hash: &str) -> String {
+    [
+        ("/konten/konto/", "/accounts/"),
+        ("/konten", "/accounts"),
+        ("/depot", "/investments"),
+        ("/sparplaene", "/plans"),
+        ("/sparziele", "/goals"),
+        ("/einstellungen", "/settings"),
+    ]
+    .iter()
+    .fold(hash.to_owned(), |hash, (german, english)| {
+        hash.replace(german, english)
+    })
 }
 
 fn current_hash() -> String {
@@ -314,8 +332,8 @@ pub fn Shell() -> impl IntoView {
     });
 
     let logout_error = RwSignal::new(None::<Problem>);
-    let logout = move |_| {
-        let ask = "Einige Änderungen sind noch nicht gespeichert. Trotzdem abmelden?";
+    let logout = Callback::new(move |_| {
+        let ask = t!("Some changes are not saved yet. Sign out anyway?");
         if savings.unsaved() && !window().confirm_with_message(ask).unwrap_or(true) {
             return;
         }
@@ -325,10 +343,10 @@ pub fn Shell() -> impl IntoView {
             match api::post_empty("/api/v1/auth/logout").await {
                 Ok(()) => session.signed_out(),
                 Err(e) if e.is_unauthorized() => session.signed_out(),
-                Err(e) => logout_error.set(Some(Problem::from(e).prefixed("Abmelden fehlgeschlagen"))),
+                Err(e) => logout_error.set(Some(Problem::from(e).prefixed(t!("Signing out failed")))),
             }
         });
-    };
+    });
 
     let user_name = move || session.user.get().map(|u| u.display_name).unwrap_or_default();
     let nav = move |target: Section| {
@@ -345,96 +363,106 @@ pub fn Shell() -> impl IntoView {
         }
     };
 
-    let demo = session
-        .system
-        .get_untracked()
-        .and_then(|(_, info)| info.demo)
-        .map(|d| match d.reset_minutes {
-            _ if d.read_only => "Schreibgeschützte Demo mit Beispieldaten.".to_owned(),
-            Some(m) => format!("Demo mit Beispieldaten. Änderungen werden alle {m} Minuten zurückgesetzt."),
-            None => "Demo mit Beispieldaten. Bitte keine echten Daten eingeben.".to_owned(),
-        });
+    let demo = move || {
+        session
+            .system
+            .get_untracked()
+            .and_then(|(_, info)| info.demo)
+            .map(|d| match d.reset_minutes {
+                _ if d.read_only => t!("Read-only demo with sample data.").to_owned(),
+                Some(m) => t!("Demo with sample data. Changes are reset every {m} minutes.", m),
+                None => t!("Demo with sample data. Please do not enter real data.").to_owned(),
+            })
+    };
 
-    view! {
-        {demo.map(|text| view! {
-            <div class="bg-primary text-primary-foreground px-4 py-1.5 text-center text-xs">{text}</div>
-        })}
-        <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
-            // Wide screens: three columns with equal outer ones, so the
-            // sections sit in the middle of the header whatever is left and
-            // right of them. Narrower: the sections get a row of their own.
-            <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
-                <div class="flex min-w-0 items-center gap-x-4">
-                    <span class="flex items-center gap-2">
-                        <Logo />
-                        <super::about::PreviewBadge />
-                    </span>
-                    <PortfolioSwitcher />
-                </div>
-                <nav class="order-last flex w-full gap-1 overflow-x-auto md:justify-center lg:order-none lg:w-auto">
-                    {move || Section::ALL.into_iter().map(nav).collect_view()}
-                </nav>
-                <div class="ml-auto flex min-w-0 items-center justify-end gap-2">
-                    <span class="text-muted-foreground hidden truncate text-sm sm:inline">{user_name}</span>
-                    <ThemeToggle />
-                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(logout)>
-                        "Abmelden"
-                    </Button>
-                </div>
-            </div>
-            // Up here it is seen wherever the page is scrolled to, and also if
-            // the user has left the page the change was made on.
-            <Show when=move || refused.with(Option::is_some)>
-                <div class="mx-auto flex max-w-6xl items-start gap-1 px-4 pb-2">
-                    <div class="max-h-[40dvh] min-w-0 flex-1 overflow-y-auto">
-                        <ErrorAlert message=refused />
-                    </div>
-                    <button
-                        type="button"
-                        class="hover:bg-accent size-11 shrink-0 rounded-md"
-                        aria-label="Meldung schließen"
-                        on:click=move |_| savings_error.set(None)
-                    >"✕"</button>
-                </div>
-            </Show>
-        </header>
-        // One column that may shrink below its content, so a wide row never
-        // makes the whole page wider than the screen.
-        <main class="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-6 px-4 py-8">
-            <ErrorAlert message=logout_error.into() />
-            {move || load_error.get().map(|e| view! {
-                <div class="grid justify-items-start gap-3">
-                    <ProblemAlert problem=e.prefixed("Portfolios konnten nicht geladen werden") />
-                    <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| load())>
-                        "Erneut versuchen"
-                    </Button>
-                </div>
+    let shell = move || {
+        view! {
+            {demo().map(|text| view! {
+                <div class="bg-primary text-primary-foreground px-4 py-1.5 text-center text-xs">{text}</div>
             })}
-            <Show when=move || loaded.get()>
-                // By section, so switching tabs inside one keeps its data.
-                {move || match (section.get(), portfolios.current()) {
-                    (Section::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),
-                    (_, None) => view! { <CreatePortfolioCard first=true /> }.into_any(),
-                    (Section::Overview, Some(p)) => view! { <super::dashboard::Dashboard portfolio=p /> }.into_any(),
-                    // A detail page shows the portfolio of its address; one the
-                    // user cannot see is reported, not looked up in another.
-                    (_, Some(_)) if detail.get().is_some() => {
-                        let target = detail.get().unwrap_or(Page::Overview);
-                        match (target, target.portfolio().and_then(|id| portfolios.find(id))) {
-                            (Page::Holding { id, .. }, Some(p)) => view! { <super::detail::HoldingDetail portfolio=p id /> }.into_any(),
-                            (Page::Account { id, .. } | Page::Depot { id, .. }, Some(p)) => {
-                                let back = target.section().home();
-                                view! { <super::detail::AccountDetail portfolio=p id back /> }.into_any()
+            <header class="bg-background/95 sticky top-0 z-10 border-b backdrop-blur">
+                // Wide screens: three columns with equal outer ones, so the
+                // sections sit in the middle of the header whatever is left and
+                // right of them. Narrower: the sections get a row of their own.
+                <div class="mx-auto flex min-h-14 max-w-6xl flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 lg:grid lg:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)]">
+                    <div class="flex min-w-0 items-center gap-x-4">
+                        <span class="flex items-center gap-2">
+                            <Logo />
+                            <super::about::PreviewBadge />
+                        </span>
+                        <PortfolioSwitcher />
+                    </div>
+                    <nav class="order-last flex w-full gap-1 overflow-x-auto md:justify-center lg:order-none lg:w-auto">
+                        {move || Section::ALL.into_iter().map(nav).collect_view()}
+                    </nav>
+                    <div class="ml-auto flex min-w-0 items-center justify-end gap-2">
+                        <span class="text-muted-foreground hidden truncate text-sm sm:inline">{user_name}</span>
+                        <ThemeToggle />
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=logout>
+                            {t!("Sign out")}
+                        </Button>
+                    </div>
+                </div>
+                // Up here it is seen wherever the page is scrolled to, and also if
+                // the user has left the page the change was made on.
+                <Show when=move || refused.with(Option::is_some)>
+                    <div class="mx-auto flex max-w-6xl items-start gap-1 px-4 pb-2">
+                        <div class="max-h-[40dvh] min-w-0 flex-1 overflow-y-auto">
+                            <ErrorAlert message=refused />
+                        </div>
+                        <button
+                            type="button"
+                            class="hover:bg-accent size-11 shrink-0 rounded-md"
+                            aria-label=t!("Close message")
+                            on:click=move |_| savings_error.set(None)
+                        >"✕"</button>
+                    </div>
+                </Show>
+            </header>
+            // One column that may shrink below its content, so a wide row never
+            // makes the whole page wider than the screen.
+            <main class="mx-auto grid max-w-6xl grid-cols-[minmax(0,1fr)] gap-6 px-4 py-8">
+                <ErrorAlert message=logout_error.into() />
+                {move || load_error.get().map(|e| view! {
+                    <div class="grid justify-items-start gap-3">
+                        <ProblemAlert problem=e.prefixed(t!("The portfolios could not be loaded")) />
+                        <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| load())>
+                            {t!("Try again")}
+                        </Button>
+                    </div>
+                })}
+                <Show when=move || loaded.get()>
+                    // By section, so switching tabs inside one keeps its data.
+                    {move || match (section.get(), portfolios.current()) {
+                        (Section::Settings, current) => view! { <super::settings::SettingsPage portfolio=current /> }.into_any(),
+                        (_, None) => view! { <CreatePortfolioCard first=true /> }.into_any(),
+                        (Section::Overview, Some(p)) => view! { <super::dashboard::Dashboard portfolio=p /> }.into_any(),
+                        // A detail page shows the portfolio of its address; one the
+                        // user cannot see is reported, not looked up in another.
+                        (_, Some(_)) if detail.get().is_some() => {
+                            let target = detail.get().unwrap_or(Page::Overview);
+                            match (target, target.portfolio().and_then(|id| portfolios.find(id))) {
+                                (Page::Holding { id, .. }, Some(p)) => view! { <super::detail::HoldingDetail portfolio=p id /> }.into_any(),
+                                (Page::Account { id, .. } | Page::Depot { id, .. }, Some(p)) => {
+                                    let back = target.section().home();
+                                    view! { <super::detail::AccountDetail portfolio=p id back /> }.into_any()
+                                }
+                                _ => view! { <super::detail::UnknownPortfolio page=target /> }.into_any(),
                             }
-                            _ => view! { <super::detail::UnknownPortfolio page=target /> }.into_any(),
                         }
-                    }
-                    (Section::Depot, Some(p)) => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
-                    (Section::Cash, Some(p)) => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
-                }}
-            </Show>
-        </main>
-        <super::about::Footer />
+                        (Section::Depot, Some(p)) => view! { <super::depot::DepotPage portfolio=p /> }.into_any(),
+                        (Section::Cash, Some(p)) => view! { <super::cash::CashPage portfolio=p /> }.into_any(),
+                    }}
+                </Show>
+            </main>
+            <super::about::Footer />
+        }
+    };
+    // Rebuilt in the new language; what is loaded, unsaved or selected is
+    // kept above.
+    move || {
+        session.language.track();
+        shell()
     }
 }
 
@@ -478,7 +506,7 @@ fn PortfolioSwitcher() -> impl IntoView {
 pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
     let portfolios = expect_context::<Portfolios>();
     let name = RwSignal::new(if first {
-        "Mein Portfolio".to_owned()
+        t!("My portfolio").to_owned()
     } else {
         String::new()
     });
@@ -503,22 +531,22 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
     view! {
         <Card class=if first { "mx-auto w-full max-w-md" } else { "" }>
             <CardHeader>
-                <CardTitle>{if first { "Willkommen bei ferrofolio" } else { "Neues Portfolio" }}</CardTitle>
+                <CardTitle>{if first { t!("Welcome to ferrofolio") } else { t!("New portfolio") }}</CardTitle>
                 <CardDescription>
                     {if first {
-                        "Lege dein erstes Portfolio an. Konten, Sparziele und Freigaben hängen daran."
+                        t!("Create your first portfolio. It holds your accounts, savings goals and who may see them.")
                     } else {
-                        "Zum Beispiel für den Haushalt oder ein Kind. Du kannst es später freigeben."
+                        t!("For example for the household or a child. You can share it later.")
                     }}
                 </CardDescription>
             </CardHeader>
             <CardContent>
                 <form class="grid gap-4" on:submit=submit>
                     <ErrorAlert message=error.into() />
-                    <Field label="Name" r#for="portfolio_name">
+                    <Field label=t!("Name") r#for="portfolio_name">
                         <Input id="portfolio_name" value=name required=true />
                     </Field>
-                    <Button submit=true>"Portfolio anlegen"</Button>
+                    <Button submit=true>{t!("Create portfolio")}</Button>
                 </form>
             </CardContent>
         </Card>
@@ -528,9 +556,9 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
 pub fn role_badge(role: ferrofolio_types::PortfolioRole) -> impl IntoView {
     use ferrofolio_types::PortfolioRole::*;
     let (label, variant) = match role {
-        Owner => ("Besitzer", BadgeVariant::Default),
-        Editor => ("Bearbeiter", BadgeVariant::Secondary),
-        Viewer => ("Leser", BadgeVariant::Outline),
+        Owner => (t!("Owner"), BadgeVariant::Default),
+        Editor => (t!("Editor"), BadgeVariant::Secondary),
+        Viewer => (t!("Viewer"), BadgeVariant::Outline),
     };
     view! { <Badge variant=variant>{label}</Badge> }
 }
@@ -557,7 +585,7 @@ pub fn SectionHeader(
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <Show when=move || { tabs.len() > 1 }>
                 // Ordinary links: each view has its own address.
-                <nav class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" aria-label="Ansichten">
+                <nav class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" aria-label=t!("Views")>
                     {tabs.iter().copied().map(|p| {
                         let active = move || nav.0.get() == p;
                         view! {
@@ -600,6 +628,27 @@ mod tests {
         for page in Page::ALL {
             assert_eq!(Page::from_hash(&page.hash()), page);
             assert_eq!(page.portfolio(), None);
+        }
+        for (old, page) in [
+            ("#/depot".to_owned(), Page::Holdings),
+            ("#/depot/sparplaene".to_owned(), Page::Plans),
+            ("#/konten?bank=connected".to_owned(), Page::Accounts),
+            ("#/konten/sparziele".to_owned(), Page::SavingsGoals),
+            ("#/einstellungen".to_owned(), Page::Settings),
+            (
+                format!("#/portfolio/{portfolio}/depot/position/{id}"),
+                Page::Holding { portfolio, id },
+            ),
+            (
+                format!("#/portfolio/{portfolio}/konten/konto/{id}"),
+                Page::Account { portfolio, id },
+            ),
+            (
+                format!("#/portfolio/{portfolio}/depot/{id}"),
+                Page::Depot { portfolio, id },
+            ),
+        ] {
+            assert_eq!(Page::from_hash(&old), page, "{old}");
         }
         // Old addresses without a portfolio and broken ids fall back.
         assert_eq!(Page::from_hash(&format!("#/depot/position/{id}")), Page::Overview);

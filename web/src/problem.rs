@@ -4,10 +4,12 @@
 //! the title of a page and the cause the backend tells admins: people paste
 //! those lines into public bug reports.
 
+use crate::t;
 use ferrofolio_types::{ApiError, password};
 use serde::de::DeserializeOwned;
 
 use crate::api::{Error, FOREIGN};
+use crate::format::date_text;
 
 /// An error as shown to the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -58,7 +60,10 @@ impl From<Error> for Problem {
     }
 }
 
-const UNREACHABLE: &str = "Backend nicht erreichbar";
+fn unreachable_title() -> &'static str {
+    t!("Backend unreachable")
+}
+
 const MAX_EXCERPT: usize = 300;
 
 /// A request as the browser sent it.
@@ -120,35 +125,39 @@ impl Sent {
     pub fn unanswered(&self, reason: &str, offline: bool) -> Error {
         let backend = self.backend();
         let message = if offline {
-            "Dieses Gerät ist gerade offline. Bitte prüfe die Internet- oder WLAN-Verbindung.".to_owned()
+            t!("This device is offline. Please check the internet or Wi-Fi connection.").to_owned()
         } else if self.reached {
-            format!(
-                "Der Browser bekommt von {backend} gerade keine Antwort mehr. Meist startet das Backend neu oder \
-                 die Verbindung war kurz weg. Versuche es gleich noch einmal."
+            t!(
+                "The browser gets no answer from {backend} any more. Usually the backend is restarting or \
+                 the connection was briefly lost. Try again in a moment.",
+                backend
             )
         } else if is_local(&backend) && !is_local(&self.page) {
-            format!(
-                "Als Backend ist {backend} eingestellt, also das Gerät, an dem du gerade sitzt. \
-                 Trage in FERROFOLIO_API_URL die Adresse ein, unter der dein Browser das Backend erreicht."
+            t!(
+                "The backend is set to {backend}, which is the device you are using right now. Set \
+                 FERROFOLIO_API_URL to the address at which your browser reaches the backend.",
+                backend
             )
         } else if self.page.starts_with("https://") && backend.starts_with("http://") && !is_local(&backend) {
-            format!(
-                "Diese Seite läuft über HTTPS, das Backend aber unverschlüsselt über {backend}. \
-                 Das blockiert der Browser. FERROFOLIO_API_URL braucht eine Adresse mit https://."
+            t!(
+                "This page uses HTTPS, but the backend is unencrypted at {backend}. The browser blocks \
+                 that. FERROFOLIO_API_URL needs an address with https://.",
+                backend
             )
         } else {
-            let mut m = format!(
-                "Der Browser bekommt von {backend} keine Antwort. Prüfe, ob der Backend-Container läuft \
-                 und ob die Adresse von diesem Gerät aus erreichbar ist."
+            let mut m = t!(
+                "The browser gets no answer from {backend}. Check that the backend container is running and \
+                 that this device can reach the address.",
+                backend
             );
             if backend == self.page {
-                m.push_str(
-                    " Ist eine Anmeldung vorgeschaltet, kann sie abgelaufen sein: Lade dann die Seite neu.",
-                );
+                m.push_str(t!(
+                    " If there is a login in front of it, it may have expired: reload the page then."
+                ));
             } else {
-                m.push_str(&format!(
-                    " Läuft er, fehlt vermutlich {} in FERROFOLIO_CORS_ORIGINS.",
-                    self.page
+                m.push_str(&t!(
+                    " If it is running, {page} is probably missing in FERROFOLIO_CORS_ORIGINS.",
+                    page = self.page
                 ));
             }
             m
@@ -156,7 +165,7 @@ impl Sent {
         Error {
             status: 0,
             code: "network".into(),
-            title: UNREACHABLE,
+            title: unreachable_title(),
             message,
             details: Some(self.line(&excerpt(reason))),
         }
@@ -170,11 +179,11 @@ impl Sent {
         Error {
             status: 0,
             code: "network".into(),
-            title: "Web-Oberfläche nicht erreichbar",
-            message: format!(
-                "Der Browser kann die Einstellungen der Web-Oberfläche nicht von {} laden. Prüfe, ob der \
-                 Web-Container läuft, und lade die Seite neu.",
-                self.page
+            title: t!("Web UI unreachable"),
+            message: t!(
+                "The browser cannot load the web UI's settings from {page}. Check that the web container is \
+                 running and reload the page.",
+                page = self.page
             ),
             details: Some(self.line(&excerpt(reason))),
         }
@@ -213,45 +222,60 @@ impl Sent {
         // Exactly: proxies put the host name in the titles of error pages.
         let own_ui = title.as_deref() == Some("ferrofolio");
         let message = match status {
-            200..=299 if own_ui => format!(
-                "Unter {backend} antwortet die Web-Oberfläche statt des Backends. Prüfe zuerst, ob der \
-                 Backend-Container läuft. Läuft er, leite /api/ im Reverse-Proxy an ihn weiter oder trage in \
-                 FERROFOLIO_API_URL seine Adresse ein."
+            200..=299 if own_ui => t!(
+                "The web UI answers at {backend} instead of the backend. First check that the backend \
+                 container is running. If it is, forward /api/ to it in the reverse proxy or set \
+                 FERROFOLIO_API_URL to its address.",
+                backend
             ),
-            504 | 524 => format!(
-                "Das Backend hat dem Server unter {backend} nicht rechtzeitig geantwortet (HTTP {status}). \
-                 Vielleicht läuft die Aktion noch: Lade die Seite gleich neu. Passiert das öfter, erhöhe das \
-                 Zeitlimit im Reverse-Proxy."
+            504 | 524 => t!(
+                "The backend did not answer the server at {backend} in time (HTTP {status}). The action may \
+                 still be running: reload the page in a moment. If this happens often, raise the time limit \
+                 in the reverse proxy.",
+                backend,
+                status
             ),
-            502 | 503 | 520..=523 | 530 => format!(
-                "Der Server unter {backend} antwortet, erreicht das Backend dahinter aber nicht (HTTP {status}). \
-                 Meist ist der Backend-Container gestoppt oder startet gerade."
+            502 | 503 | 520..=523 | 530 => t!(
+                "The server at {backend} answers but cannot reach the backend behind it (HTTP {status}). \
+                 Usually the backend container is stopped or still starting.",
+                backend,
+                status
             ),
-            413 => "Die Datei ist größer, als der Reverse-Proxy erlaubt (HTTP 413). \
-                    Erhöhe dort die Grenze, bei nginx mit client_max_body_size."
-                .to_owned(),
-            401 | 403 | 407 => format!(
-                "Der Zugriff auf {backend} wurde abgelehnt (HTTP {status}), bevor das Backend gefragt wurde. \
-                 Prüfe Reverse-Proxy, Firewall und eine vorgeschaltete Anmeldung."
+            413 => t!(
+                "The file is larger than the reverse proxy allows (HTTP 413). Raise the limit there; in \
+                 nginx it is client_max_body_size."
+            )
+            .to_owned(),
+            401 | 403 | 407 => t!(
+                "Access to {backend} was refused (HTTP {status}) before the backend was asked. Check the \
+                 reverse proxy, the firewall and any login in front of it.",
+                backend,
+                status
             ),
-            404 | 405 => format!(
-                "Unter {backend} gibt es diese Schnittstelle nicht (HTTP {status}). Nach einem Neustart \
-                 dauert es ein paar Sekunden, versuche es dann noch einmal. Bleibt es dabei, prüfe, ob der \
-                 Backend-Container läuft und dieselbe Version hat wie die Web-Oberfläche, dann FERROFOLIO_API_URL \
-                 und die Weiterleitung von /api/ im Reverse-Proxy."
+            404 | 405 => t!(
+                "This interface does not exist at {backend} (HTTP {status}). After a restart it takes a few \
+                 seconds, so try again then. If it stays that way, check that the backend container is \
+                 running and has the same version as the web UI, then FERROFOLIO_API_URL and how the \
+                 reverse proxy forwards /api/.",
+                backend,
+                status
             ),
-            200..=299 if answer.is_page() => format!(
-                "Unter {backend} antwortet eine andere Webseite{} statt des Backends, zum Beispiel der \
-                 Reverse-Proxy oder eine vorgeschaltete Anmeldung.",
-                title.as_deref().map(|t| format!(" („{t}“)")).unwrap_or_default()
+            200..=299 if answer.is_page() => t!(
+                "Another website{title} answers at {backend} instead of the backend, for example the \
+                 reverse proxy or a login in front of it.",
+                title = title.as_deref().map(|t| format!(" ({t})")).unwrap_or_default(),
+                backend
             ),
-            200..=299 => format!(
-                "Die Antwort von {backend} stammt nicht vom ferrofolio-Backend. Prüfe FERROFOLIO_API_URL und den \
-                 Reverse-Proxy."
+            200..=299 => t!(
+                "The answer from {backend} does not come from the ferrofolio backend. Check \
+                 FERROFOLIO_API_URL and the reverse proxy.",
+                backend
             ),
-            _ => format!(
-                "Der Server unter {backend} meldet einen Fehler (HTTP {status}), der vermutlich nicht vom \
-                 ferrofolio-Backend stammt."
+            _ => t!(
+                "The server at {backend} reports an error (HTTP {status}) that probably does not come from \
+                 the ferrofolio backend.",
+                backend,
+                status
             ),
         };
         let mut outcome = format!("HTTP {status}");
@@ -259,16 +283,16 @@ impl Sent {
             outcome.push_str(&format!(", {}", excerpt(&answer.content_type)));
         }
         if let Some(url) = &answer.redirected_to {
-            outcome.push_str(&format!(", weitergeleitet nach {}", without_query(url)));
+            outcome.push_str(&format!(", redirected to {}", without_query(url)));
         }
         let mut details = self.line(&outcome);
         if let Some(t) = &title {
-            details.push_str(&format!("\nSeitentitel: {t}"));
+            details.push_str(&format!("\nPage title: {t}"));
         }
         Error {
             status,
             code: FOREIGN.into(),
-            title: UNREACHABLE,
+            title: unreachable_title(),
             message,
             details: Some(details),
         }
@@ -279,12 +303,14 @@ impl Sent {
         Error {
             status,
             code: "format".into(),
-            title: "Unbekannte Antwort vom Backend",
-            message: "Das Backend antwortet anders, als die Web-Oberfläche es erwartet. Meist haben beide \
-                      verschiedene Versionen: Bring beide Container auf denselben Stand und lade die Seite neu."
-                .into(),
+            title: t!("Unknown answer from the backend"),
+            message: t!(
+                "The backend answers differently from what the web UI expects. Usually their versions \
+                 differ: update both containers to the same version and reload the page."
+            )
+            .into(),
             details: Some(format!(
-                "{}\nWeb-Oberfläche {web_version}: {}",
+                "{}\nWeb UI {web_version}: {}",
                 self.line(&format!("HTTP {status}")),
                 position(reason)
             )),
@@ -298,7 +324,7 @@ impl Sent {
             return Error {
                 status,
                 code: error.code,
-                title: "Fehler im Backend",
+                title: t!("Error in the backend"),
                 message: problem.message,
                 details: problem
                     .details
@@ -311,13 +337,14 @@ impl Sent {
         };
         Error {
             status,
-            title: "Fehler im Backend",
-            message: format!(
-                "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache unter der Fehler-ID {id}."
+            title: t!("Error in the backend"),
+            message: t!(
+                "An error occurred in the backend. Its log gives the cause under the error ID {id}.",
+                id
             ),
             details: Some(format!(
                 "{}\n{cause}",
-                self.line(&format!("HTTP {status}, Fehler-ID {id}"))
+                self.line(&format!("HTTP {status}, error ID {id}"))
             )),
             code: error.code,
         }
@@ -336,14 +363,14 @@ pub fn api_base(api_url: &str) -> Result<String, Error> {
     // as credentials.
     if base.contains('@') {
         return Err(bad_config(
-            "api_url: enthält ein @, Zugangsdaten sind nicht erlaubt".into(),
+            "api_url: contains an @, credentials are not allowed".into(),
         ));
     }
     let host = base.split_once("://").map_or("", |(_, rest)| rest);
     if base.is_empty() || base.starts_with('/') || !host.is_empty() {
         return Ok(base.to_owned());
     }
-    Err(bad_config("api_url: https:// oder http:// fehlt".into()))
+    Err(bad_config("api_url: https:// or http:// is missing".into()))
 }
 
 /// The web container's own settings are missing or unusable.
@@ -351,11 +378,12 @@ pub fn bad_config(details: String) -> Error {
     Error {
         status: 0,
         code: "config".into(),
-        title: "Web-Oberfläche nicht eingerichtet",
-        message:
-            "Die Adresse des Backends fehlt oder ist ungültig. Prüfe FERROFOLIO_API_URL beim Web-Container \
-                  (mit https:// oder http:// am Anfang, ohne Zugangsdaten) und starte ihn neu."
-                .into(),
+        title: t!("Web UI not set up"),
+        message: t!(
+            "The address of the backend is missing or invalid. Check FERROFOLIO_API_URL of the web \
+                 container (starting with https:// or http://, without credentials) and restart it."
+        )
+        .into(),
         details: Some(details),
     }
 }
@@ -370,9 +398,9 @@ pub fn position(e: &serde_json::Error) -> String {
         let known = text.rsplit_once(", expected ").map_or("", |(_, known)| known);
         format!("unknown variant, expected {known}")
     } else {
-        "unerwarteter Wert".to_owned()
+        "unexpected value".to_owned()
     };
-    format!("{} (Zeile {}, Spalte {})", excerpt(&kind), e.line(), e.column())
+    format!("{} (line {}, column {})", excerpt(&kind), e.line(), e.column())
 }
 
 fn is_local(origin: &str) -> bool {
@@ -414,184 +442,472 @@ fn page_title(html: &str) -> Option<String> {
     Some(excerpt(&html[start..end])).filter(|t| !t.is_empty())
 }
 
-/// German texts for the backend's most common messages.
+/// The backend's messages in the words and the language of the web UI.
 pub fn backend_message(message: &str) -> Problem {
     let known = [
         (
             "wrong username or password",
-            "Benutzername oder Passwort ist falsch.",
+            t!("The username or password is wrong."),
         ),
         (
             "sign-up needs an invitation",
-            "Für die Registrierung brauchst du eine Einladung.",
+            t!("You need an invitation to sign up."),
         ),
-        ("sign-up is closed", "Die Registrierung ist geschlossen."),
+        ("sign-up is closed", t!("Sign-up is closed.")),
         (
             "sign-up is only possible with single sign-on",
-            "Registrierung nur über Single Sign-on.",
+            t!("Signing up is only possible with single sign-on."),
         ),
-        ("this username is taken", "Dieser Benutzername ist vergeben."),
+        ("this username is taken", t!("This username is taken.")),
+        ("the demo is read-only", t!("Nothing can be changed in the demo.")),
+        ("not part of the demo", t!("The demo does not include this.")),
         (
             "the invitation is invalid, used or expired",
-            "Die Einladung ist ungültig, verbraucht oder abgelaufen.",
+            t!("The invitation is invalid, used or expired."),
         ),
         (
             "passkey verification failed",
-            "Der Passkey konnte nicht geprüft werden.",
+            t!("The passkey could not be verified."),
         ),
         (
             "accounts with single sign-on cannot add passkeys",
-            "Konten mit Single Sign-on können keine Passkeys hinzufügen.",
+            t!("Accounts with single sign-on cannot add passkeys."),
         ),
         (
             "the confirmation is no longer valid; start again",
-            "Die Bestätigung gilt nicht mehr. Bitte versuche es noch einmal.",
+            t!("The confirmation is no longer valid. Please try again."),
         ),
         (
             "confirmation with an existing passkey is required",
-            "Dieses Konto hat kein Passwort mehr. Lade die Seite neu und bestätige mit einem vorhandenen Passkey.",
+            t!(
+                "This account no longer has a password. Reload the page and confirm with an existing \
+                 passkey."
+            ),
         ),
         (
             "the passkey request expired; start again",
-            "Die Passkey-Abfrage ist abgelaufen. Bitte versuche es noch einmal.",
+            t!("The passkey request has expired. Please try again."),
         ),
         (
             "too many failed attempts; try again in 15 minutes",
-            "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
+            t!("Too many failed attempts. Please try again in 15 minutes."),
+        ),
+        ("sign in required", t!("Please sign in.")),
+        (
+            "this account has no password",
+            t!("This account has no password."),
         ),
         (
             "a backup is already being made",
-            "Es wird gerade schon ein Backup angelegt.",
+            t!("A backup is already being made."),
         ),
         (
             "an in-memory database cannot be backed up",
-            "Diese Datenbank liegt nur im Arbeitsspeicher und lässt sich nicht sichern.",
+            t!("This database is only kept in memory and cannot be backed up."),
         ),
-        ("sign in required", "Bitte melde dich an."),
-        ("this account has no password", "Dieses Konto hat kein Passwort."),
         (
             "viewers can only read this portfolio",
-            "Mit Leserechten kannst du nichts ändern.",
+            t!("You can only read this portfolio, not change it."),
         ),
         (
             "this ISIN is already in the account",
-            "Diese ISIN gibt es in diesem Depot schon. Stückzahl und Käufe änderst du an der vorhandenen Position.",
+            t!("This ISIN is already in this account. Change units and buys at the existing position."),
         ),
         (
             "dates must be between 1900 and 2200",
-            "Bitte prüfe das Datum: Das Jahr muss zwischen 1900 und 2200 liegen.",
+            t!("Please check the date: the year must be between 1900 and 2200."),
         ),
-        ("only the owner can do this", "Das darf nur der Besitzer."),
+        ("only the owner can do this", t!("Only the owner can do this.")),
         (
             "name or holding_id is required",
-            "Wähle eine Position oder gib einen Namen ein.",
+            t!("Choose a position or enter a name."),
         ),
         (
             "the target must be positive",
-            "Der Zielbetrag muss über 0 liegen und darf nicht zu groß sein.",
+            t!("The target amount must be above 0 and not too large."),
         ),
         (
             "a portfolio can have at most 50 savings goals",
-            "Mehr als 50 Sparziele sind nicht möglich.",
+            t!("More than 50 savings goals are not possible."),
         ),
         (
             "a savings goal can use at most 20 accounts",
-            "Ein Sparziel kann höchstens 20 Konten nutzen.",
+            t!("A savings goal can use at most 20 accounts."),
         ),
         (
             "the accounts must be in the target's currency",
-            "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
+            t!("A savings goal can only use accounts in its own currency."),
         ),
         (
             "a credit card cannot hold savings",
-            "Eine Kreditkarte kann nicht für ein Sparziel genutzt werden.",
+            t!("A credit card cannot be used for a savings goal."),
         ),
-        ("amount is too large", "Der Betrag ist zu groß."),
-        ("quantity is too large", "Die Stückzahl ist zu groß."),
-        ("price is too large", "Der Kurs ist zu groß."),
-        ("cost_basis is too large", "Der Einstand ist zu groß."),
-        ("fees is too large", "Die Gebühren sind zu hoch."),
-        ("taxes is too large", "Die Steuern sind zu hoch."),
+        ("amount is too large", t!("The amount is too large.")),
+        ("quantity is too large", t!("The number of units is too large.")),
+        ("price is too large", t!("The price is too large.")),
+        ("cost_basis is too large", t!("The cost basis is too large.")),
+        ("fees is too large", t!("The fees are too high.")),
+        ("taxes is too large", t!("The taxes are too high.")),
         (
             "the position's quantity and cost are too far apart",
-            "Stückzahl und Einstand der Position passen nicht zusammen.",
+            t!("The position's units and cost basis do not match."),
         ),
-        ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
+        (
+            "savings goal not found",
+            t!("This savings goal no longer exists."),
+        ),
         (
             "the savings goal was deleted",
-            "Dieses Sparziel gibt es nicht mehr.",
+            t!("This savings goal no longer exists."),
         ),
-        ("account not found", "Dieses Konto oder Depot gibt es nicht mehr."),
-        ("holding not found", "Diese Position gibt es nicht mehr."),
-        ("savings plan not found", "Diesen Sparplan gibt es nicht mehr."),
+        ("account not found", t!("This account no longer exists.")),
+        ("holding not found", t!("This position no longer exists.")),
+        (
+            "savings plan not found",
+            t!("This savings plan no longer exists."),
+        ),
         (
             "portfolio not found",
-            "Dieses Portfolio gibt es nicht mehr, oder es ist nicht mehr für dich freigegeben.",
+            t!("This portfolio no longer exists or is no longer shared with you."),
         ),
         (
             "name is longer than 100 characters",
-            "Der Name darf höchstens 100 Zeichen lang sein.",
+            t!("The name can have at most 100 characters."),
         ),
         (
             "internal server error",
-            "Im Backend ist ein Fehler aufgetreten. Sein Log nennt die Ursache.",
+            t!("An error occurred in the backend. Its log gives the cause."),
         ),
         (
             "the bank's rate limit is reached",
-            "Die Bank erlaubt gerade keine weiteren Abrufe. Bitte versuche es später noch einmal.",
+            t!("The bank does not allow any more requests right now. Please try again later."),
         ),
         (
             "the application is still being saved or removed",
-            "Die Anwendung wird gerade noch gespeichert oder entfernt. Bitte versuche es gleich noch einmal.",
+            t!("The application is still being saved or removed. Please try again in a moment."),
         ),
         (
             "the bank connection has expired or was revoked",
-            "Die Freigabe der Bank ist abgelaufen oder wurde widerrufen. Mit „Erneuern“ gibst du sie wieder frei.",
+            t!("The bank's permission has expired or was revoked. “Renew” grants it again."),
+        ),
+        (
+            "the file is larger than 5 MB",
+            t!("The file is larger than 5 MB."),
+        ),
+        ("the request is too large", t!("The request is too large.")),
+        ("content must be base64", t!("The file could not be read.")),
+        (
+            "no table found: expected columns",
+            t!("No table found: columns must be separated by semicolons, commas or tabs."),
+        ),
+        (
+            "no date column found",
+            t!("No date column found; please choose it under “Columns”."),
+        ),
+        (
+            "no amount column found",
+            t!("No amount column found; please choose it under “Columns”."),
+        ),
+        (
+            "no ISIN or name column found",
+            t!("Neither an ISIN nor a name column found; please choose one under “Columns”."),
+        ),
+        (
+            "transactions go into a securities account",
+            t!("Transactions belong in a brokerage account."),
+        ),
+        (
+            "more than 20,000 rows",
+            t!("More than 20,000 rows; please split the file."),
+        ),
+        (
+            "password is too easy to guess",
+            t!("This password is too easy to guess. Use a generated one or several random words."),
+        ),
+        (
+            "a savings goal uses this account",
+            t!("A savings goal uses this account. Remove it from the goal first."),
+        ),
+        ("IBAN must be", t!("An IBAN has 15 to 34 letters and digits.")),
+        (
+            "interest rate must be between",
+            t!("The interest rate must be between -10 and 100 percent."),
+        ),
+        (
+            "the invitation was already used",
+            t!("This invitation was already used."),
+        ),
+        (
+            "on a new server the first account must be",
+            t!("On a new server the first account must have one of the names in FERROFOLIO_ADMIN_USERS."),
+        ),
+        (
+            "password sign-in is disabled",
+            t!("Signing in with a password is switched off on this server."),
+        ),
+        ("admins only", t!("Only admins can do this.")),
+        ("this account is disabled", t!("This account is disabled.")),
+        (
+            "this identity is already linked",
+            t!("This single sign-on login already belongs to an account."),
+        ),
+        (
+            "too many logins in progress",
+            t!("Too many people are signing in right now. Please try again in a moment."),
+        ),
+        (
+            "single sign-on is not configured",
+            t!("Single sign-on is not set up on this server."),
+        ),
+        (
+            "passkeys are disabled",
+            t!("Passkeys are switched off on this server."),
+        ),
+        ("this account has no passkey", t!("This account has no passkey.")),
+        (
+            "this passkey is already registered",
+            t!("This passkey is already registered."),
+        ),
+        (
+            "this is your last way to log in",
+            t!("This is your last sign-in method. Add another one first."),
+        ),
+        ("amount must be positive", t!("The amount must be above 0.")),
+        ("the amount must be positive", t!("The amount must be above 0.")),
+        (
+            "only interest can have taxes",
+            t!("Only interest can have taxes."),
+        ),
+        (
+            "taxes must be between 0 and the amount",
+            t!("The taxes must be between 0 and the amount."),
+        ),
+        (
+            "a newer balance is recorded",
+            t!("A newer balance is already entered. Save the booking without adjusting the balance."),
+        ),
+        ("booking not found", t!("This booking no longer exists.")),
+        ("balance not found", t!("This balance no longer exists.")),
+        ("transaction not found", t!("This transaction no longer exists.")),
+        ("position not found", t!("This position no longer exists.")),
+        ("invitation not found", t!("This invitation no longer exists.")),
+        (
+            "credential not found",
+            t!("This sign-in method no longer exists."),
+        ),
+        (
+            "connection not found",
+            t!("This bank connection no longer exists."),
+        ),
+        ("bank not found", t!("This bank is no longer available.")),
+        ("user not found", t!("This user does not exist.")),
+        (
+            "member not found",
+            t!("This user is no longer a member of the portfolio."),
+        ),
+        (
+            "amounts are too large to add up",
+            t!("The amounts are too large to add up."),
+        ),
+        (
+            "the interest bookings are too large to add up",
+            t!("The amounts are too large to add up."),
+        ),
+        (
+            "the balance is too large to compute interest",
+            t!("The balance is too large to calculate interest."),
+        ),
+        (
+            "bank sync needs FERROFOLIO_PUBLIC_URL",
+            t!("Bank connections need FERROFOLIO_PUBLIC_URL to be set on the server."),
+        ),
+        (
+            "set up your Enable Banking application first",
+            t!("Set up your Enable Banking application first."),
+        ),
+        (
+            "the Enable Banking application this connection was made with is gone",
+            t!("The Enable Banking application of this connection was removed. Connect the bank again."),
+        ),
+        (
+            "the Enable Banking application changed meanwhile",
+            t!("The Enable Banking application has changed in the meantime. Connect the bank again."),
+        ),
+        ("enter the application id", t!("Please enter the application ID.")),
+        ("add the private key", t!("Please add the private key (.pem).")),
+        (
+            "private key:",
+            t!("The private key is not valid. Use the .pem file from Enable Banking."),
+        ),
+        (
+            "Enable Banking refused this application id and key",
+            t!("Enable Banking refused this application ID and key. The ID is the name of the .pem file."),
+        ),
+        (
+            "banks are connected with the current application",
+            t!(
+                "Banks are connected with the current application. Disconnect them or remove the application first."
+            ),
+        ),
+        (
+            "you can no longer edit this portfolio",
+            t!("You can only read this portfolio, not change it."),
+        ),
+        (
+            "quantity and cost basis follow from the transactions",
+            t!("Units and cost basis follow from the transactions of this position."),
+        ),
+        (
+            "day_of_month must be",
+            t!("The day of the month must be between 1 and 28."),
+        ),
+        (
+            "search needs 2 to 64 characters",
+            t!("The search needs 2 to 64 characters."),
+        ),
+        (
+            "you already own this portfolio",
+            t!("You already own this portfolio."),
+        ),
+        (
+            "the owner cannot leave",
+            t!("The owner cannot leave the portfolio. Transfer the ownership or delete the portfolio."),
+        ),
+        (
+            "share the portfolio with this user first",
+            t!("Share the portfolio with this user first."),
+        ),
+        (
+            "quantity is required for buys and sells",
+            t!("Buys and sells need the number of units."),
+        ),
+        (
+            "quantity and price are too large",
+            t!("Units and price are too large."),
+        ),
+        (
+            "amount must equal quantity",
+            t!("Enter either the price or the amount, not both."),
+        ),
+        (
+            "price or amount is required",
+            t!("Please enter the price or the amount."),
+        ),
+        (
+            "amount is required for dividends",
+            t!("Dividends need the amount."),
+        ),
+        (
+            "set the purchase cost of the position",
+            t!("The position has units without a purchase price. Enter the cost basis first."),
+        ),
+        ("already exists", t!("This already exists.")),
+        (
+            "the bank connection has expired; connect",
+            t!("The bank connection has expired. Connect the bank again."),
+        ),
+        (
+            "the bank sent more than",
+            t!("The bank sent too many transactions at once, so nothing was saved."),
+        ),
+        (
+            "cannot sign the request",
+            t!("The backend could not sign the request to Enable Banking. Check the private key."),
+        ),
+        (
+            "this account confirms with its password",
+            t!("This account confirms with its password. Reload the page."),
+        ),
+        (
+            "single sign-on needs FERROFOLIO_PUBLIC_URL",
+            t!("Single sign-on needs FERROFOLIO_PUBLIC_URL to be set on the server."),
         ),
     ];
-    if let Some((_, de)) = known.iter().find(|(en, _)| message.starts_with(en)) {
-        return (*de).into();
+    if let Some((_, text)) = known.iter().find(|(start, _)| message.starts_with(start)) {
+        return (*text).into();
     }
     if message.starts_with("password must have at least") {
-        return format!(
-            "Das Passwort braucht mindestens {} Zeichen.",
-            password::MIN_LENGTH
+        return t!(
+            "The password needs at least {n} characters.",
+            n = password::MIN_LENGTH
         )
         .into();
     }
     if message.starts_with("password must have at most") {
-        return "Das Passwort ist zu lang.".into();
+        return t!("The password is too long.").into();
     }
     if message.starts_with("username must be") {
-        return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."
-            .into();
+        return t!("Username: 3 to 32 characters, letters, digits, dots, underscores or hyphens.").into();
     }
     let with_details = [
         (
             "cannot reach Enable Banking",
-            "Das Backend erreicht Enable Banking nicht. Prüfe, ob der Server ins Internet kommt und \
-             api.enablebanking.com nicht blockiert ist.",
+            t!(
+                "The backend cannot reach Enable Banking. Check that the server has internet access and \
+                 that api.enablebanking.com is not blocked."
+            ),
         ),
         (
             "Enable Banking answered",
-            "Enable Banking hat mit einem Fehler geantwortet.",
+            t!("Enable Banking answered with an error."),
         ),
         (
             "the bank consent could not be ended",
-            "Die Freigabe bei der Bank ließ sich gerade nicht beenden. Bitte versuche es später noch einmal.",
+            t!("The bank's permission could not be ended right now. Please try again later."),
         ),
     ];
-    if let Some((_, de)) = with_details.iter().find(|(en, _)| message.starts_with(en)) {
+    if let Some((_, text)) = with_details.iter().find(|(start, _)| message.starts_with(start)) {
         let (details, words) = split_bank_words(message);
         return Problem {
             message: match words {
-                Some(words) => format!("{de} Die Meldung lautet: „{words}“"),
-                None => (*de).to_owned(),
+                Some(words) => t!("{text} The message is: “{words}”", text, words),
+                None => (*text).to_owned(),
             },
             details: Some(details),
         };
     }
-    message.into()
+    about_a_value(message)
+        .unwrap_or_else(|| t!("The backend reports: {message}", message))
+        .into()
+}
+
+fn about_a_value(message: &str) -> Option<String> {
+    if let Some(isin) = message.strip_suffix(" is not a valid ISIN") {
+        return Some(t!("{isin} is not a valid ISIN", isin));
+    }
+    if let Some(rest) = message.strip_prefix("the interest of this period was booked automatically on ") {
+        let day = date_text(rest.split(';').next().unwrap_or_default());
+        return Some(t!(
+            "Interest for this period was already booked automatically on {day}. Delete that booking first to replace it.",
+            day
+        ));
+    }
+    let (field, rule) = message.split_once(' ')?;
+    let field = match field {
+        "name" => t!("Name"),
+        "display_name" => t!("Display name"),
+        "institution" => t!("Bank"),
+        "note" => t!("Note"),
+        "quantity" => t!("Units"),
+        "price" => t!("Price"),
+        "amount" => t!("Amount"),
+        "fees" => t!("Fees"),
+        "taxes" => t!("Taxes"),
+        "cost_basis" => t!("Cost basis"),
+        other => other,
+    };
+    Some(match rule {
+        "must be greater than zero" => t!("{field}: the value must be above 0.", field),
+        "must not be negative" => t!("{field}: the value must not be negative.", field),
+        "must not be empty" => t!("{field}: please enter something.", field),
+        "is too large" => t!("{field}: the value is too large.", field),
+        _ => {
+            let max = rule
+                .strip_prefix("is longer than ")?
+                .strip_suffix(" characters")?;
+            t!("{field}: at most {max} characters are possible.", field, max)
+        }
+    })
 }
 
 /// Splits an error about Enable Banking into what may be copied and what the
@@ -660,16 +976,16 @@ mod tests {
             200,
             "<!doctype html><html><head><TITLE>ferrofolio</TITLE></head></html>",
         ));
-        assert_eq!(e.title, "Backend nicht erreichbar");
+        assert_eq!(e.title, "Backend unreachable");
         assert!(
             e.message
-                .contains("antwortet die Web-Oberfläche statt des Backends")
+                .contains("The web UI answers at https://finanzen.example.org instead of the backend")
         );
         assert!(e.message.contains("/api/"));
         assert_eq!(
             e.details.unwrap(),
             "2026-12-22T23:31:00Z GET https://finanzen.example.org/api/v1/system → HTTP 200, text/html\n\
-             Seitentitel: ferrofolio"
+             Page title: ferrofolio"
         );
     }
 
@@ -683,12 +999,12 @@ mod tests {
             )
         });
         assert!(
-            e.message.contains("andere Webseite („Anmelden“)"),
+            e.message.contains("Another website (Anmelden) answers"),
             "{}",
             e.message
         );
         let details = e.details.unwrap();
-        assert!(details.contains("weitergeleitet nach https://auth.example.org/login\n"));
+        assert!(details.contains("redirected to https://auth.example.org/login\n"));
         assert!(!details.contains("token"), "{details}");
     }
 
@@ -701,13 +1017,13 @@ mod tests {
                 "<title>ferrofolio.example.org | 502: Bad gateway</title>",
             ));
             assert!(
-                e.message.contains("erreicht das Backend dahinter aber nicht"),
+                e.message.contains("cannot reach the backend behind it"),
                 "{status}"
             );
         }
         for status in [504, 524] {
             let e = system().foreign(&html(status, "<title>504 Gateway Time-out</title>"));
-            assert!(e.message.contains("nicht rechtzeitig"), "{status}");
+            assert!(e.message.contains("in time"), "{status}");
         }
         let other = system().foreign(&html(500, ""));
         assert!(other.message.contains("HTTP 500"));
@@ -721,7 +1037,7 @@ mod tests {
         ));
         let details = e.details.unwrap();
         let line = details.lines().nth(1).unwrap();
-        assert!(line.starts_with("Seitentitel: not here [31m xxx"), "{line}");
+        assert!(line.starts_with("Page title: not here [31m xxx"), "{line}");
         assert!(line.chars().count() < 320);
         assert_eq!(details.lines().count(), 2);
     }
@@ -747,18 +1063,18 @@ mod tests {
         let text =
             |url: &str, page: &str, offline| sent(url, page).unanswered("Failed to fetch", offline).message;
         assert!(text("https://api.example.org/x", HOME, true).contains("offline"));
-        assert!(text("http://localhost:8080/x", HOME, false).contains("an dem du gerade sitzt"));
-        assert!(text("http://nas.example.org/x", HOME, false).contains("blockiert der Browser"));
+        assert!(text("http://localhost:8080/x", HOME, false).contains("the device you are using"));
+        assert!(text("http://nas.example.org/x", HOME, false).contains("The browser blocks that"));
         let cors = text("https://api.example.org/x", HOME, false);
         assert!(
-            cors.contains(&format!("{HOME} in FERROFOLIO_CORS_ORIGINS")),
+            cors.contains(&format!("{HOME} is probably missing in FERROFOLIO_CORS_ORIGINS")),
             "{cors}"
         );
         let same = text(&format!("{HOME}/x"), HOME, false);
         assert!(!same.contains("CORS"), "{same}");
-        assert!(same.contains("Anmeldung vorgeschaltet"), "{same}");
+        assert!(same.contains("a login in front of it"), "{same}");
         let dev = text("http://localhost:8080/x", "http://localhost:3000", false);
-        assert!(!dev.contains("gerade sitzt"), "{dev}");
+        assert!(!dev.contains("the device you are using"), "{dev}");
     }
 
     #[test]
@@ -768,7 +1084,10 @@ mod tests {
             ..sent("https://api.example.org/x", HOME)
         }
         .unanswered("Failed to fetch", false);
-        assert!(e.message.contains("gerade keine Antwort mehr"));
+        assert!(
+            e.message
+                .contains("no answer from https://api.example.org any more")
+        );
         assert!(!e.message.contains("FERROFOLIO_"), "{}", e.message);
     }
 
@@ -801,14 +1120,14 @@ mod tests {
         }
         let wrong = serde_json::from_str::<Balance>(r#"{"amount":"12345.67"}"#).unwrap_err();
         let e = system().unknown_format(200, &wrong, "v0.2.0");
-        assert!(e.message.contains("verschiedene Versionen"));
+        assert!(e.message.contains("their versions differ"));
         let details = e.details.unwrap();
         assert!(!details.contains("12345"), "{details}");
-        assert!(details.contains("Web-Oberfläche v0.2.0: unerwarteter Wert (Zeile 1, Spalte"));
+        assert!(details.contains("Web UI v0.2.0: unexpected value (line 1, column"));
 
         let missing = serde_json::from_str::<Balance>("{}").unwrap_err();
         let details = system().unknown_format(200, &missing, "v0.2.0").details.unwrap();
-        assert!(details.contains("missing field `amount` (Zeile 1"), "{details}");
+        assert!(details.contains("missing field `amount` (line 1"), "{details}");
     }
 
     #[test]
@@ -820,7 +1139,7 @@ mod tests {
             let text = position(&e);
             assert!(!text.contains("geheim"), "{text}");
             assert!(text.starts_with("unknown variant, expected one of `"), "{text}");
-            assert!(text.contains("(Zeile 1, Spalte"), "{text}");
+            assert!(text.contains("(line 1, column"), "{text}");
         }
     }
 
@@ -831,11 +1150,11 @@ mod tests {
             ..ApiError::new("internal", "internal server error")
         };
         let e = system().refused(500, error.clone());
-        assert!(e.message.contains("Fehler-ID 1a2b3c4d"));
+        assert!(e.message.contains("error ID 1a2b3c4d"));
         assert!(
             e.details
                 .unwrap()
-                .ends_with("HTTP 500, Fehler-ID 1a2b3c4d\ndocker compose logs backend | grep 1a2b3c4d")
+                .ends_with("HTTP 500, error ID 1a2b3c4d\ndocker compose logs backend | grep 1a2b3c4d")
         );
         let e = system().refused(
             500,
@@ -853,12 +1172,17 @@ mod tests {
             401,
             ApiError::new("bad_credentials", "wrong username or password"),
         );
-        assert_eq!(e.message, "Benutzername oder Passwort ist falsch.");
+        assert_eq!(e.message, "The username or password is wrong.");
         assert_eq!(e.details, None);
     }
 
     #[test]
-    fn refusals_are_explained_in_german() {
+    fn refusals_are_explained_in_the_language_of_the_user() {
+        assert_eq!(
+            backend_message("savings goal not found").message,
+            "This savings goal no longer exists."
+        );
+        crate::i18n::Language::German.make_current();
         for (message, text) in [
             ("savings goal not found", "Dieses Sparziel gibt es nicht mehr."),
             (
@@ -886,7 +1210,12 @@ mod tests {
             ("cost_basis is too large", "Der Einstand ist zu groß."),
             ("fees is too large", "Die Gebühren sind zu hoch."),
             ("taxes is too large", "Die Steuern sind zu hoch."),
-            ("the request is too large", "the request is too large"),
+            ("the request is too large", "Die Anfrage ist zu groß."),
+            (
+                "note is longer than 500 characters",
+                "Notiz: Höchstens 500 Zeichen sind möglich.",
+            ),
+            ("something new", "Das Backend meldet: something new"),
             (
                 "the accounts must be in the target's currency",
                 "Ein Sparziel kann nur Konten in seiner Währung nutzen.",
@@ -914,7 +1243,7 @@ mod tests {
         );
         assert!(
             p.message
-                .ends_with("„account DE89370400440532013000 of Vera Geheim is locked“"),
+                .ends_with("“account DE89370400440532013000 of Vera Geheim is locked”"),
             "{}",
             p.message
         );
@@ -936,7 +1265,7 @@ mod tests {
         let p = backend_message(
             "the bank consent could not be ended, try again later: Enable Banking answered 500 (A_B): Vera Geheim",
         );
-        assert!(p.message.contains("„Vera Geheim“"), "{}", p.message);
+        assert!(p.message.contains("“Vera Geheim”"), "{}", p.message);
         assert_eq!(
             p.details.unwrap(),
             "the bank consent could not be ended, try again later: Enable Banking answered 500 (A_B)"
@@ -950,7 +1279,7 @@ mod tests {
             "\n<html><title>502</title></html>",
         ] {
             let p = backend_message(&format!("Enable Banking answered 500: {body}"));
-            assert_eq!(p.message, "Enable Banking hat mit einem Fehler geantwortet.");
+            assert_eq!(p.message, "Enable Banking answered with an error.");
             assert_eq!(p.details.unwrap(), "Enable Banking answered 500");
         }
 
@@ -972,7 +1301,7 @@ mod tests {
     fn where_a_banks_answer_was_unexpected_is_copied() {
         let text = "Enable Banking answered 200: unexpected answer (line 1, column 8)";
         let p = backend_message(text);
-        assert_eq!(p.message, "Enable Banking hat mit einem Fehler geantwortet.");
+        assert_eq!(p.message, "Enable Banking answered with an error.");
         assert_eq!(p.details.unwrap(), text);
     }
 
@@ -1066,7 +1395,7 @@ mod tests {
                     ..ApiError::new("internal", "internal server error")
                 },
             );
-            assert!(e.message.starts_with("Im Backend ist ein Fehler aufgetreten."));
+            assert!(e.message.starts_with("An error occurred in the backend."));
             assert_eq!(e.details, None, "{id}");
         }
     }
