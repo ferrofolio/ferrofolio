@@ -248,6 +248,17 @@ async fn an_unusable_backup_changes_nothing() {
     }
 }
 
+async fn wait_until_started(s: &Server) {
+    let copy = s.dir.join("ferrofolio.db.restoring-live");
+    for _ in 0..1000 {
+        if copy.exists() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the restore never started");
+}
+
 async fn wait_until_closed(s: &Client) {
     for _ in 0..200 {
         if s.get("/api/v1/system", "").await.0 == 503 {
@@ -325,6 +336,8 @@ async fn the_server_stays_open_while_another_process_backs_up() {
         let (client, admin) = (s.client.clone(), admin.clone());
         async move { client.restore(&admin, &name).await }
     });
+    // Until then the backup below would win, and wait for `other` forever.
+    wait_until_started(&s).await;
     for _ in 0..25 {
         assert!(s.portfolios(&admin).await.contains(&"Later".to_owned()));
         tokio::time::sleep(Duration::from_millis(20)).await;
