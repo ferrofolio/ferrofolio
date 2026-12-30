@@ -1,3 +1,4 @@
+use crate::t;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::prelude::*;
@@ -36,7 +37,7 @@ pub fn TechnicalDetails(#[prop(into)] text: String, #[prop(optional)] open: bool
     };
     view! {
         <details open=open class="min-w-0 text-sm">
-            <summary class="text-muted-foreground cursor-pointer text-xs">"Technische Details"</summary>
+            <summary class="text-muted-foreground cursor-pointer text-xs">{t!("Technical details")}</summary>
             <div class="bg-muted/50 mt-2 grid justify-items-start gap-2 rounded-md border p-3">
                 <pre
                     node_ref=shown
@@ -47,9 +48,9 @@ pub fn TechnicalDetails(#[prop(into)] text: String, #[prop(optional)] open: bool
                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(copy)>
                     <span aria-live="polite">
                         {move || match copied.get() {
-                            Copied::No => "Kopieren",
-                            Copied::Yes => "Kopiert",
-                            Copied::Refused => "Markiert, bitte selbst kopieren",
+                            Copied::No => t!("Copy"),
+                            Copied::Yes => t!("Copied"),
+                            Copied::Refused => t!("Selected, please copy it yourself"),
                         }}
                     </span>
                 </Button>

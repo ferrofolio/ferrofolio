@@ -2,13 +2,13 @@
 //! positions and the savings goals at a glance. Everything else lives on the Depot
 //! and Konten pages, which the cards here link to.
 
+use crate::t;
+use ferrofolio_types::AccountKind;
 use ferrofolio_types::portfolio::{
     Account, Balance, CreateAccount, History, Holding, Portfolio, RecordBalance, SavingsPlan, Summary,
 };
-use ferrofolio_types::{AccountKind, Money};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use rust_decimal::Decimal;
 use uuid::Uuid;
 
 use super::chart::{Point, Range};
@@ -19,7 +19,7 @@ use super::investments::{AllocationCard, asset_class_label, percent, signed};
 use super::savings_goals::{AccountSplit, GoalsGlance, Savings};
 use super::shell::{Nav, Page, role_badge};
 use crate::api;
-use crate::format::{money, parse_amount, totals};
+use crate::format::{date_format, day_format, example, money, parse_amount, symbol, totals};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -35,13 +35,13 @@ pub struct Data {
 
 pub fn account_kind_label(kind: AccountKind) -> &'static str {
     match kind {
-        AccountKind::Checking => "Girokonto",
-        AccountKind::Savings => "Tagesgeld",
-        AccountKind::FixedTerm => "Festgeld",
-        AccountKind::Brokerage => "Depot",
-        AccountKind::CreditCard => "Kreditkarte",
-        AccountKind::Cash => "Bargeld",
-        AccountKind::Other => "Sonstiges",
+        AccountKind::Checking => t!("Checking account"),
+        AccountKind::Savings => t!("Savings account"),
+        AccountKind::FixedTerm => t!("Fixed-term deposit"),
+        AccountKind::Brokerage => t!("Brokerage account"),
+        AccountKind::CreditCard => t!("Credit card"),
+        AccountKind::Cash => t!("Cash in hand"),
+        AccountKind::Other => t!("Other"),
     }
 }
 
@@ -98,13 +98,13 @@ pub fn Dashboard(portfolio: Portfolio) -> impl IntoView {
             <div>
                 <h1 class="text-2xl font-semibold tracking-tight">{portfolio.name.clone()}</h1>
                 <p class="text-muted-foreground text-sm">
-                    {format!("Besitzer: {} · ", portfolio.owner.display_name)}
+                    {t!("Owner: {name} · ", name = portfolio.owner.display_name)}
                     {role_badge(portfolio.role)}
                 </p>
             </div>
         </div>
         {move || match data.get() {
-            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => view! {
                 <Kpis summary=d.summary.clone() holdings=d.holdings.clone() plans=d.plans.clone() savings />
@@ -144,8 +144,8 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
         let toggle = segmented(
             view_mode,
             vec![
-                (NetWorthView::Sum, "Vermögen"),
-                (NetWorthView::Return, "Rendite %"),
+                (NetWorthView::Sum, t!("Net worth")),
+                (NetWorthView::Return, t!("Return %")),
             ],
         );
         Some(match mode {
@@ -155,17 +155,15 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
                     .iter()
                     .map(|p| (p.day, p.value, p.invested.unwrap_or_default()))
                     .collect();
-                let unit = money(&Money::new(Decimal::ZERO, h.currency))
-                    .trim_start_matches("0,00 ")
-                    .to_owned();
+                let unit = symbol(h.currency);
                 view! {
                     <ValueCard
-                        title="Vermögensverlauf"
+                        title=t!("Net worth over time")
                         headline=headline.clone()
                         series=Signal::derive(move || points.clone())
                         unit
-                        note="Alle Konten und Depots zusammen. Grün liegt über, rot unter dem eingesetzten Geld (Cash plus Einstand der Positionen).".to_owned()
-                        change_label=" Gewinn im Zeitraum (ohne Einzahlungen)"
+                        note=t!("All accounts together. Green is above, red below the money put in (cash plus the cost basis of the positions).").to_owned()
+                        change_label=t!(" gain in this period (without deposits)")
                         gain_change=true
                         toggle
                         range
@@ -188,12 +186,12 @@ fn NetWorthCard(headline: String, history: LocalResource<Result<History, api::Er
                 let current = percent_headline(&base);
                 view! {
                     <ValueCard
-                        title="Rendite der Positionen"
+                        title=t!("Return of the positions")
                         headline=current
                         series=Signal::derive(move || points.clone())
                         unit="%"
-                        note="Kursgewinn aller Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
-                        change_label=" Prozentpunkte im Zeitraum"
+                        note=t!("Price gain of all positions relative to their cost basis on each day. Green above, red below 0%.").to_owned()
+                        change_label=t!(" percentage points in this period")
                         gain_change=true
                         toggle
                         range
@@ -229,7 +227,7 @@ fn Kpis(
                 <button
                     type="button"
                     class="focus-visible:ring-ring/50 rounded-xl text-left transition-shadow outline-none hover:shadow-md focus-visible:ring-[3px]"
-                    title=format!("{} öffnen", page.label())
+                    title=t!("Open {name}", name = page.label())
                     on:click=move |_| nav.go(page)
                 >
                     {card}
@@ -245,7 +243,7 @@ fn Kpis(
         gains
             .into_iter()
             .map(|(text, class)| {
-                view! { <div><span class=format!("font-medium {class}")>{text}</span>" seit Kauf"</div> }
+                view! { <div><span class=format!("font-medium {class}")>{text}</span>{t!(" since purchase")}</div> }
             })
             .collect_view()
             .into_any()
@@ -256,28 +254,28 @@ fn Kpis(
         .filter(|p| p.active)
         .filter_map(|p| p.next_execution)
         .min()
-        .map(|d| format!(", nächste am {}", d.format("%d.%m.")))
+        .map(|d| t!(", next on {day}", day = d.format(day_format())))
         .unwrap_or_default();
     let plans_hint = match active {
-        0 => "Kein aktiver Sparplan".to_owned(),
-        1 => format!("1 aktiver Sparplan{next}"),
-        n => format!("{n} aktive Sparpläne{next}"),
+        0 => t!("No active savings plan").to_owned(),
+        1 => t!("1 active savings plan{next}", next),
+        n => t!("{n} active savings plans{next}", n, next),
     };
     let cash_hint = move || {
         let mut free = savings.free_cash();
         free.retain(|m| !m.amount.is_zero());
         if free.is_empty() && savings.is_planned() {
-            "Vollständig für Sparziele verplant".to_owned()
+            t!("Fully planned for savings goals").to_owned()
         } else {
-            format!("{} frei", totals(&free))
+            t!("{amount} unassigned", amount = totals(&free))
         }
     };
     view! {
         <div class="grid grid-cols-2 gap-3 sm:gap-4 xl:grid-cols-4">
-            {tile("Gesamtvermögen", totals(&summary.net_worth), "Depots und Konten zusammen".into_any(), None)}
-            {tile("Depotwert", totals(&summary.investments), gain_hint, Some(Page::Holdings))}
-            {tile("Sparrate pro Monat", totals(&summary.savings_per_month), plans_hint.into_any(), Some(Page::Plans))}
-            {tile("Cash", totals(&summary.cash), cash_hint.into_any(), Some(Page::Accounts))}
+            {tile(t!("Total net worth"), totals(&summary.net_worth), t!("Cash and investments together").into_any(), None)}
+            {tile(t!("Investments value"), totals(&summary.investments), gain_hint, Some(Page::Holdings))}
+            {tile(t!("Savings per month"), totals(&summary.savings_per_month), plans_hint.into_any(), Some(Page::Plans))}
+            {tile(t!("Cash"), totals(&summary.cash), cash_hint.into_any(), Some(Page::Accounts))}
         </div>
     }
 }
@@ -300,17 +298,17 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
     });
     top.truncate(TOP_HOLDINGS);
     let link_label = match count {
-        0 => "Position hinzufügen".to_owned(),
-        1 => "Zur Position".to_owned(),
-        n => format!("Alle {n} Positionen"),
+        0 => t!("Add position").to_owned(),
+        1 => t!("To the position").to_owned(),
+        n => t!("All {n} positions", n),
     };
     view! {
         <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Größte Positionen"</CardTitle>
-                        <CardDescription>"Nach aktuellem Wert"</CardDescription>
+                        <CardTitle>{t!("Largest positions")}</CardTitle>
+                        <CardDescription>{t!("By current value")}</CardDescription>
                     </div>
                     <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| nav.go(Page::Holdings))>
                         {format!("{link_label} →")}
@@ -319,7 +317,7 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
             </CardHeader>
             <CardContent class="grid gap-1">
                 <Show when=move || count == 0>
-                    <p class="text-muted-foreground text-sm">"Noch keine Positionen."</p>
+                    <p class="text-muted-foreground text-sm">{t!("No positions yet.")}</p>
                 </Show>
                 {top.into_iter().map(|p| {
                     let first = &p.parts[0];
@@ -328,13 +326,13 @@ fn TopHoldings(pid: Uuid, positions: Vec<Position>) -> impl IntoView {
                     let class = asset_class_label(first.asset_class);
                     let several = p.parts.len() > 1;
                     let subtitle = if several {
-                        format!("{class} · {} Depots", p.depot_count())
+                        t!("{class} · {n} accounts", class, n = p.depot_count())
                     } else {
                         class.to_owned()
                     };
                     let value = p.market_value().as_ref().map(money).unwrap_or_else(|| "–".into());
                     let note = p.partly_priced().then(|| view! {
-                        <div class="text-muted-foreground text-xs" title="Ohne Kurs zählt der Einstand, falls er bekannt ist.">"teils ohne Kurs"</div>
+                        <div class="text-muted-foreground text-xs" title=t!("Without a price, the cost basis counts if it is known.")>{t!("partly without a price")}</div>
                     });
                     let gain = p.gain.map(|g| {
                         let (text, class) = signed(&g);
@@ -382,9 +380,9 @@ fn SavingsGoalsCard(savings: Savings) -> impl IntoView {
         <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-center justify-between gap-3">
-                    <CardTitle>"Sparziele"</CardTitle>
+                    <CardTitle>{t!("Savings goals")}</CardTitle>
                     <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| nav.go(Page::SavingsGoals))>
-                        "Details →"
+                        {t!("Details →")}
                     </Button>
                 </div>
             </CardHeader>
@@ -407,12 +405,12 @@ pub fn Accounts(
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>"Konten"</CardTitle>
-                <CardDescription>"Stände trägst du manuell ein oder holst sie über eine Bankverbindung."</CardDescription>
+                <CardTitle>{t!("Accounts")}</CardTitle>
+                <CardDescription>{t!("Enter balances by hand or fetch them through a bank connection.")}</CardDescription>
             </CardHeader>
             <CardContent class="grid gap-1">
                 <Show when=move || empty>
-                    <p class="text-muted-foreground text-sm">"Noch keine Konten."</p>
+                    <p class="text-muted-foreground text-sm">{t!("No accounts yet.")}</p>
                 </Show>
                 {accounts.into_iter().map(|a| view! {
                     <AccountRow pid account=a savings can_edit reload />
@@ -435,8 +433,8 @@ fn AccountRow(
     let as_of = account
         .balance
         .as_ref()
-        .map(|b| format!("Stand {}", b.as_of.format("%d.%m.%Y")))
-        .unwrap_or_else(|| "Noch kein Stand".into());
+        .map(|b| t!("Balance of {day}", day = b.as_of.format(date_format())))
+        .unwrap_or_else(|| t!("No balance yet").into());
     let subtitle = [
         Some(account_kind_label(account.kind).to_owned()),
         account.institution.clone(),
@@ -464,7 +462,7 @@ fn AccountRow(
                             {account.name.clone()}
                         </button>
                         <Show when=move || archived>
-                            <Badge variant=BadgeVariant::Outline>"archiviert"</Badge>
+                            <Badge variant=BadgeVariant::Outline>{t!("archived")}</Badge>
                         </Show>
                     </div>
                     <div class="text-muted-foreground truncate text-xs">{subtitle}</div>
@@ -472,7 +470,7 @@ fn AccountRow(
                 <span class="shrink-0 tabular-nums font-medium">{balance_text}</span>
                 <Show when=move || can_edit>
                     <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| open.update(|o| *o = !*o))>
-                        "Stand"
+                        {t!("Update")}
                     </Button>
                 </Show>
             </div>
@@ -511,7 +509,13 @@ pub fn BalanceForm(
             return;
         }
         let Some(value) = parse_amount(&amount.get_untracked()) else {
-            error.set(Some("Bitte einen Betrag eingeben, z. B. 1.234,56".into()));
+            error.set(Some(
+                t!(
+                    "Please enter an amount, e.g. {example}",
+                    example = example("1234.56")
+                )
+                .into(),
+            ));
             return;
         };
         let as_of = chrono_date(&date.get_untracked());
@@ -536,13 +540,13 @@ pub fn BalanceForm(
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" on:submit=submit>
-            <Field label=format!("Kontostand ({})", account.currency) r#for=format!("amount-{aid}")>
-                <Input id=format!("amount-{aid}") value=amount placeholder="1.234,56" required=true />
+            <Field label=t!("Balance ({currency})", currency = account.currency) r#for=format!("amount-{aid}")>
+                <Input id=format!("amount-{aid}") value=amount placeholder=example("1234.56") required=true />
             </Field>
-            <Field label="Datum (leer = heute)" r#for=format!("date-{aid}")>
+            <Field label=t!("Date (empty = today)") r#for=format!("date-{aid}")>
                 <Input id=format!("date-{aid}") kind="date" value=date />
             </Field>
-            <Button submit=true disabled=pending>"Speichern"</Button>
+            <Button submit=true disabled=pending>{t!("Save")}</Button>
             <div class="sm:col-span-3"><ErrorAlert message=error.into() /></div>
         </form>
     }
@@ -609,25 +613,25 @@ pub fn AddAccount(
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>{if depot { "Depot hinzufügen" } else { "Konto hinzufügen" }}</CardTitle>
+                <CardTitle>{if depot { t!("Add brokerage account") } else { t!("Add account") }}</CardTitle>
                 {depot.then(|| view! {
-                    <CardDescription>"Zum Beispiel eines je Anbieter. Dieselbe Aktie kann in mehreren Depots liegen."</CardDescription>
+                    <CardDescription>{t!("For example one per broker. The same stock can be held in several accounts.")}</CardDescription>
                 })}
             </CardHeader>
             <CardContent>
                 <form class="grid gap-4 sm:grid-cols-2" on:submit=submit>
-                    <Field label="Name" r#for="acc_name">
-                        <Input id="acc_name" value=name required=true placeholder=if depot { "z. B. Depot Hausbank" } else { "z. B. Girokonto DKB" } />
+                    <Field label=t!("Name") r#for="acc_name">
+                        <Input id="acc_name" value=name required=true placeholder=if depot { t!("e.g. Main broker") } else { t!("e.g. Main checking") } />
                     </Field>
                     {(!depot).then(|| view! {
-                        <Field label="Art" r#for="acc_kind"><Select id="acc_kind" value=kind options=options /></Field>
+                        <Field label=t!("Type") r#for="acc_kind"><Select id="acc_kind" value=kind options=options /></Field>
                     })}
-                    <Field label=if depot { "Anbieter (optional)" } else { "Bank (optional)" } r#for="acc_bank"><Input id="acc_bank" value=institution /></Field>
+                    <Field label=if depot { t!("Broker (optional)") } else { t!("Bank (optional)") } r#for="acc_bank"><Input id="acc_bank" value=institution /></Field>
                     {(!depot).then(|| view! {
-                        <Field label="IBAN (optional)" r#for="acc_iban"><Input id="acc_iban" value=iban /></Field>
+                        <Field label=t!("IBAN (optional)") r#for="acc_iban"><Input id="acc_iban" value=iban /></Field>
                     })}
                     <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
-                    <div class="sm:col-span-2"><Button submit=true disabled=pending>{if depot { "Depot anlegen" } else { "Konto anlegen" }}</Button></div>
+                    <div class="sm:col-span-2"><Button submit=true disabled=pending>{if depot { t!("Create brokerage account") } else { t!("Create account") }}</Button></div>
                 </form>
             </CardContent>
         </Card>

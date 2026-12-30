@@ -276,23 +276,23 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
     );
 
     let pid = s
-        .id("/api/v1/portfolios", json!({ "name": "Haushalt (Demo)" }))
+        .id("/api/v1/portfolios", json!({ "name": "Household (Demo)" }))
         .await?;
     let base = format!("/api/v1/portfolios/{pid}");
 
     let accounts = format!("{base}/accounts");
     let today = Utc::now().date_naive();
-    let giro = s
+    let checking = s
         .id(
             &accounts,
-            json!({ "name": "Girokonto", "kind": "checking", "institution": "Demo Bank",
+            json!({ "name": "Checking account", "kind": "checking", "institution": "Demo Bank",
                     "iban": "DE89 3704 0044 0532 0130 00" }),
         )
         .await?;
     balances(
         &s,
         &base,
-        &giro,
+        &checking,
         today,
         &[
             "2610.40", "2955.10", "3020.75", "2730.20", "3180.90", "2890.33", "3050.12", "2840.12",
@@ -300,25 +300,25 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    let tagesgeld = s
+    let savings = s
         .id(
             &accounts,
             json!({
-                "name": "Tagesgeld",
+                "name": "Savings account",
                 "kind": "savings",
-                "institution": "Demo Direktbank",
+                "institution": "Demo Direct Bank",
                 "interest": { "rate": "2.75", "interval": "monthly" }
             }),
         )
         .await?;
-    let tagesgeld_balances = [
+    let savings_balances = [
         "13100", "13550", "13980", "14420", "14900", "15350", "15780", "16200", "16750", "17280", "17820",
         "18240", "18615.42",
     ];
-    balances(&s, &base, &tagesgeld, today, &tagesgeld_balances).await?;
+    balances(&s, &base, &savings, today, &savings_balances).await?;
     // A month of interest at 2.75 % on each month's balance, credited at
     // the end of the month, with the flat-rate tax over the allowance.
-    for (i, balance) in tagesgeld_balances[..12].iter().enumerate() {
+    for (i, balance) in savings_balances[..12].iter().enumerate() {
         let months_back = (11 - i) as u32;
         let Some(day) = today
             .checked_sub_months(Months::new(months_back))
@@ -342,26 +342,26 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         if taxes > 0.0 {
             booking["taxes"] = json!(format!("{taxes:.2}"));
         }
-        s.post(&format!("{base}/accounts/{tagesgeld}/bookings"), booking)
+        s.post(&format!("{base}/accounts/{savings}/bookings"), booking)
             .await?;
     }
-    let festgeld = s
+    let fixed_term = s
         .id(
             &accounts,
-            json!({ "name": "Festgeld 12 Monate", "kind": "fixed_term", "institution": "Demo Direktbank" }),
+            json!({ "name": "Fixed-term deposit 12 months", "kind": "fixed_term", "institution": "Demo Direct Bank" }),
         )
         .await?;
-    balances(&s, &base, &festgeld, today, &["10000"; 13]).await?;
-    let karte = s
+    balances(&s, &base, &fixed_term, today, &["10000"; 13]).await?;
+    let card = s
         .id(
             &accounts,
-            json!({ "name": "Kreditkarte", "kind": "credit_card", "institution": "Demo Bank" }),
+            json!({ "name": "Credit card", "kind": "credit_card", "institution": "Demo Bank" }),
         )
         .await?;
     balances(
         &s,
         &base,
-        &karte,
+        &card,
         today,
         &[
             "-280.15", "-455.60", "-198.30", "-512.45", "-366.20", "-301.80", "-430.55", "-312.40",
@@ -369,29 +369,29 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
         ],
     )
     .await?;
-    let bargeld = s
-        .id(&accounts, json!({ "name": "Bargeld", "kind": "cash" }))
+    let cash = s
+        .id(&accounts, json!({ "name": "Cash in hand", "kind": "cash" }))
         .await?;
-    balances(&s, &base, &bargeld, today, &["150", "210", "180"]).await?;
+    balances(&s, &base, &cash, today, &["150", "210", "180"]).await?;
     let depot = s
         .id(
             &accounts,
-            json!({ "name": "Depot Broker", "kind": "brokerage", "institution": "Demo Broker" }),
+            json!({ "name": "Main broker", "kind": "brokerage", "institution": "Demo Broker" }),
         )
         .await?;
     let second_depot = s
         .id(
             &accounts,
-            json!({ "name": "Depot Hausbank", "kind": "brokerage", "institution": "Demo Bank" }),
+            json!({ "name": "Second broker", "kind": "brokerage", "institution": "Demo Bank" }),
         )
         .await?;
 
     let mut goals = Vec::new();
     for (name, priority, target, from) in [
-        ("Notgroschen", 1, "15000", vec![&tagesgeld]),
-        ("Urlaub", 2, "5000", vec![&tagesgeld, &giro]),
-        ("Neues Auto", 2, "20000", vec![&festgeld, &tagesgeld]),
-        ("Steuernachzahlung", 1, "1500", vec![&giro]),
+        ("Emergency fund", 1, "15000", vec![&savings]),
+        ("Vacation", 2, "5000", vec![&savings, &checking]),
+        ("New car", 2, "20000", vec![&fixed_term, &savings]),
+        ("Tax payment", 1, "1500", vec![&checking]),
     ] {
         let goal = json!({
             "name": name,
@@ -403,7 +403,7 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
     }
     s.send(
         Method::PUT,
-        &format!("{base}/accounts/{tagesgeld}/goal-weighting"),
+        &format!("{base}/accounts/{savings}/goal-weighting"),
         json!({ "mode": "custom", "weights": [
             { "goal_id": goals[1], "weight": 40 },
             { "goal_id": goals[2], "weight": 60 },
@@ -501,7 +501,7 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
             &world,
             12 - i,
             json!({ "kind": "buy", "amount": "400",
-            "quantity": format!("{:.4}", 400.0 / price), "note": "Sparplan" }),
+            "quantity": format!("{:.4}", 400.0 / price), "note": "Savings plan" }),
         )
         .await?;
         if i >= 3 {
@@ -510,7 +510,7 @@ async fn seed(state: &AppState) -> anyhow::Result<()> {
                 &em,
                 12 - i,
                 json!({ "kind": "buy", "amount": "100",
-                "quantity": format!("{:.4}", 100.0 / price), "note": "Sparplan" }),
+                "quantity": format!("{:.4}", 100.0 / price), "note": "Savings plan" }),
             )
             .await?;
         }
@@ -723,7 +723,7 @@ mod tests {
             .iter()
             .filter(|(k, _)| k.ends_with("/interest"))
             .find(|(_, v)| v["body"]["terms"].is_object())
-            .expect("the Tagesgeld pays interest");
+            .expect("the savings account pays interest");
         assert_eq!(interest.1["body"]["terms"]["rate"], "2.75");
         assert!(interest.1["body"]["effective_rate"].is_string(), "{}", interest.1);
         // And the charts: net worth, 7 account and 7 position histories.

@@ -682,7 +682,7 @@ pub async fn callback(
 ) -> ApiResult<Response> {
     // The accounts page shows the outcome.
     let mut fallback = crate::auth::oidc::return_url(&state, None)?;
-    fallback.set_fragment(Some("/konten"));
+    fallback.set_fragment(Some("/accounts"));
     let Some(token) = params.state.as_deref().filter(|s| !s.is_empty()) else {
         return Ok(redirect(&with_param(fallback, "bank_error", "expired")));
     };
@@ -1949,10 +1949,10 @@ mod tests {
 
     #[test]
     fn return_parameters_go_into_the_hash_route() {
-        let url = Url::parse("https://f.example/#/portfolio/1/konten").unwrap();
+        let url = Url::parse("https://f.example/#/portfolio/1/accounts").unwrap();
         assert_eq!(
             with_param(url, "bank", "connected").as_str(),
-            "https://f.example/#/portfolio/1/konten?bank=connected"
+            "https://f.example/#/portfolio/1/accounts?bank=connected"
         );
         let url = Url::parse("https://f.example/").unwrap();
         assert_eq!(
