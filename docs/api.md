@@ -20,6 +20,10 @@ show both rules before the user submits.
 | Single sign-on | `auth/oidc/start`, `auth/oidc/link`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}` (`DELETE` first ends the consents of all its connected banks and lists those the bank may still honour in `open_consents`; if Enable Banking cannot be reached, it answers `502` and the portfolio stays), `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
+| Positions | `…/accounts/{account_id}/holdings` (add), `…/holdings`, `…/holdings/{holding_id}`, `…/holdings/{holding_id}/transactions` |
+| Savings plans | `…/savings-plans`, `…/savings-plans/{plan_id}` |
+| History | `…/history`, `…/accounts/{account_id}/history`, `…/holdings/{holding_id}/history` |
+| Market data | `market-data` (providers and schedule), `instruments/search?q=…`, `…/quotes/refresh` |
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE` also disconnects its banks), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects; like removing the application, it lists consents the bank may still honour in `open_consents`), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
@@ -120,5 +124,22 @@ row of its own. `locale=de` (default) suits German Excel (`;`, decimal comma,
 `dd.mm.yyyy`, UTF-8 with BOM), `locale=en` writes `,`, decimal point and ISO
 dates. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
-Amounts are decimal strings and are summed per currency; there is no currency
-conversion yet.
+
+Amounts are decimal strings. The `summary` adds them up per currency. Two things
+are converted with stored ECB reference rates. Current figures use the latest
+rate, whatever the day of the quote. The histories and `performance` convert a
+quote with the last rate up to its own day, also where its price still counts on
+later days, and accounts with the last rate up to each day.
+
+- Quotes, into the currency of the account. Without a rate for one that needs it,
+  the quote is not used: the position has its manual price or none, and
+  `performance` and the histories of accounts and portfolios count one without a
+  price at its cost.
+- Accounts, into the base currency for `history` and `performance` of a whole
+  portfolio and for `value_base` and `cost_base` of a position. Without a rate,
+  `history` leaves out the days that need it, `performance` the days and
+  payments, and the two fields are null.
+
+The first download of rates covers 90 days. Days before the first stored rate
+use that one, so older converted figures are estimates.
+`FERROFOLIO_FX_RATES=off` only stops the download; stored rates stay in use.

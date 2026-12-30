@@ -17,7 +17,7 @@ use crate::format::{edit_amount, money, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, LongList, Select,
+    CardTitle, DeleteButton, ErrorAlert, Field, Input, LongList, Select,
 };
 
 /// The inline forms of the master data, interest and bookings cards, kept at
@@ -293,7 +293,7 @@ pub fn Bookings(
     };
     let booking_row = move |b: Booking| {
         let bid = b.id;
-        let delete = move |_| {
+        let delete = move |()| {
             spawn_local(async move {
                 match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/bookings/{bid}")).await {
                     Ok(()) => {
@@ -342,7 +342,7 @@ pub fn Bookings(
                 <div class="flex shrink-0 items-center gap-1">
                     <span class=format!("text-sm font-medium tabular-nums {class}")>{format!("{sign}{}", money(&b.amount))}</span>
                     <Show when=move || can_edit>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                        <DeleteButton on_delete=Callback::new(delete) />
                     </Show>
                 </div>
             </div>

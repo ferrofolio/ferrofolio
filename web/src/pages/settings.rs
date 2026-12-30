@@ -14,8 +14,8 @@ use super::new_password::{NewPassword, NewPasswordFields};
 use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
 use crate::problem::Problem;
 use crate::ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, PasswordInput, ProblemAlert, Select,
+    Badge, BadgeVariant, Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
+    DeleteButton, ErrorAlert, Field, Input, PasswordInput, ProblemAlert, Select,
 };
 use crate::{Session, api, passkey};
 
@@ -107,9 +107,7 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                                     </div>
                                     <div class="text-muted-foreground text-xs">{used}</div>
                                 </div>
-                                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| remove(id))>
-                                    "Entfernen"
-                                </Button>
+                                <DeleteButton label="Entfernen" question="Wirklich entfernen?" on_delete=Callback::new(move |()| remove(id)) />
                             </div>
                         }
                     }).collect_view().into_any(),
@@ -697,9 +695,11 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                             <div class="flex items-center gap-2">
                                 {role_badge(m.role)}
                                 <Show when=move || removable>
-                                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| remove(uid))>
-                                        {if Some(uid) == me { "Verlassen" } else { "Entfernen" }}
-                                    </Button>
+                                    <DeleteButton
+                                        label=if Some(uid) == me { "Verlassen" } else { "Entfernen" }
+                                        question=if Some(uid) == me { "Wirklich verlassen?" } else { "Wirklich entfernen?" }
+                                        on_delete=Callback::new(move |()| remove(uid))
+                                    />
                                 </Show>
                             </div>
                         </div>
