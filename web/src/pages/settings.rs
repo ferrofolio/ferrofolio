@@ -3,7 +3,7 @@
 use ferrofolio_types::PortfolioRole;
 use ferrofolio_types::auth::{
     ChangePasswordRequest, CreateInvitationRequest, Credential, CredentialKind, Invitation, PasskeyChallenge,
-    PasskeyResponse,
+    PasskeyRegisterRequest, PasskeyResponse,
 };
 use ferrofolio_types::portfolio::{Member, Portfolio, ShareRequest, ShareRole};
 use leptos::prelude::*;
@@ -14,8 +14,8 @@ use super::new_password::{NewPassword, NewPasswordFields};
 use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
 use crate::problem::Problem;
 use crate::ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, PasswordInput, ProblemAlert, Select,
+    Badge, BadgeVariant, Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
+    DeleteButton, ErrorAlert, Field, Input, PasswordInput, ProblemAlert, Select,
 };
 use crate::{Session, api, passkey};
 
@@ -55,31 +55,6 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
         api::get::<Vec<Credential>>("/api/v1/auth/credentials")
     });
     let error = RwSignal::new(None::<Problem>);
-    let add_passkey = move |_| {
-        error.set(None);
-        spawn_local(async move {
-            let res: Result<Credential, Problem> = async {
-                let challenge: PasskeyChallenge =
-                    api::post("/api/v1/auth/passkeys/register/start", &serde_json::json!({})).await?;
-                let credential = passkey::create(&challenge.options).await?;
-                api::post(
-                    "/api/v1/auth/passkeys/register/finish",
-                    &PasskeyResponse {
-                        challenge_id: challenge.challenge_id,
-                        credential,
-                        label: Some(device_label()),
-                    },
-                )
-                .await
-                .map_err(Problem::from)
-            }
-            .await;
-            match res {
-                Ok(_) => version.update(|v| *v += 1),
-                Err(e) => error.set(Some(e)),
-            }
-        });
-    };
     let remove = move |id: uuid::Uuid| {
         spawn_local(async move {
             match api::delete(&format!("/api/v1/auth/credentials/{id}")).await {
@@ -93,10 +68,18 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
         .get_untracked()
         .is_some_and(|(_, info)| info.demo.is_some());
     // A failed reload must not take away a form that is being filled in.
-    let has_password = Memo::new(move |last: Option<&bool>| match creds.get() {
-        Some(Ok(list)) => list.iter().any(|c| c.kind == CredentialKind::Password),
-        _ => last.copied().unwrap_or(false),
-    });
+    let kinds = Memo::new(
+        move |last: Option<&Option<Vec<CredentialKind>>>| match creds.get() {
+            Some(Ok(list)) => Some(list.iter().map(|c| c.kind).collect()),
+            _ => last.cloned().flatten(),
+        },
+    );
+    let has = move |kind| kinds.read().as_ref().is_some_and(|k| k.contains(&kind));
+    let has_password = Memo::new(move |_| has(CredentialKind::Password));
+    let has_sso = Memo::new(move |_| has(CredentialKind::Oidc));
+    let has_passkey = Memo::new(move |_| has(CredentialKind::Passkey));
+    let can_add = passkeys && !demo;
+    let on_added = Callback::new(move |()| version.update(|v| *v += 1));
     view! {
         <Card>
             <CardHeader>
@@ -124,23 +107,359 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
                                     </div>
                                     <div class="text-muted-foreground text-xs">{used}</div>
                                 </div>
-                                <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| remove(id))>
-                                    "Entfernen"
-                                </Button>
+                                <DeleteButton label="Entfernen" question="Wirklich entfernen?" on_delete=Callback::new(move |()| remove(id)) />
                             </div>
                         }
                     }).collect_view().into_any(),
                 })}
-                <Show when=move || passkeys>
-                    <div>
-                        <Button variant=ButtonVariant::Outline on_click=Callback::new(add_passkey)>"Passkey hinzufügen"</Button>
-                    </div>
+                <Show when=move || can_add && !has_sso.get() && has_password.get()>
+                    <AddPasskey on_added />
+                </Show>
+                <Show when=move || can_add && !has_sso.get() && !has_password.get() && has_passkey.get()>
+                    <AddAnotherPasskey on_added />
+                </Show>
+                <Show when=move || can_add && has_sso.get()>
+                    <p class="text-muted-foreground text-sm">
+                        "Konten mit Single Sign-on können keine Passkeys hinzufügen."
+                    </p>
                 </Show>
                 <Show when=move || !demo && has_password.get()>
                     <ChangePassword />
                 </Show>
             </CardContent>
         </Card>
+    }
+}
+
+/// Only once the field or the button is on the page again.
+fn focus_later(id: &'static str) {
+    request_animation_frame(move || focus(id));
+}
+
+#[derive(Clone, Copy)]
+struct CurrentPassword {
+    password: RwSignal<String>,
+    visible: RwSignal<bool>,
+    refused: RwSignal<Option<String>>,
+}
+
+impl CurrentPassword {
+    fn new() -> Self {
+        Self {
+            password: RwSignal::new(String::new()),
+            visible: RwSignal::new(false),
+            refused: RwSignal::new(None),
+        }
+    }
+
+    fn clear(self) {
+        self.password.set(String::new());
+        self.visible.set(false);
+        self.refused.set(None);
+    }
+}
+
+#[component]
+fn CurrentPasswordField(
+    id: &'static str,
+    error_id: &'static str,
+    form: CurrentPassword,
+    readonly: RwSignal<bool>,
+) -> impl IntoView {
+    let wrong = Memo::new(move |_| form.refused.get().is_some_and(|r| r == *form.password.read()));
+    view! {
+        <Field label="Aktuelles Passwort" r#for=id>
+            <PasswordInput
+                id=id
+                label="Aktuelles Passwort"
+                value=form.password
+                visible=form.visible
+                autocomplete="current-password"
+                invalid=wrong
+                described_by=Signal::derive(move || wrong.get().then_some(error_id))
+                readonly=readonly
+            />
+            <Show when=move || wrong.get()>
+                <p id=error_id role="alert" class="text-destructive text-xs">
+                    "Das aktuelle Passwort ist falsch."
+                </p>
+            </Show>
+        </Field>
+    }
+}
+
+const ADD_PASSKEY: &str = "add-passkey";
+const PASSKEY_PASSWORD: &str = "passkey-password";
+
+async fn register_passkey(req: &PasskeyRegisterRequest) -> Result<Credential, AddPasskeyError> {
+    let challenge: PasskeyChallenge = api::post("/api/v1/auth/passkeys/register/start", req)
+        .await
+        .map_err(|e| match e.code.as_str() {
+            "bad_credentials" => AddPasskeyError::WrongPassword,
+            _ => AddPasskeyError::Other(e.into()),
+        })?;
+    let credential = passkey::create(&challenge.options)
+        .await
+        .map_err(AddPasskeyError::Other)?;
+    finish_passkey(challenge.challenge_id, credential)
+        .await
+        .map_err(AddPasskeyError::Other)
+}
+
+async fn finish_passkey(
+    challenge_id: uuid::Uuid,
+    credential: serde_json::Value,
+) -> Result<Credential, Problem> {
+    let req = PasskeyResponse {
+        challenge_id,
+        credential,
+        label: Some(device_label()),
+    };
+    Ok(api::post("/api/v1/auth/passkeys/register/finish", &req).await?)
+}
+
+async fn confirm_with_passkey() -> Result<PasskeyChallenge, Problem> {
+    let ask: PasskeyChallenge =
+        api::post("/api/v1/auth/passkeys/register/confirm", &serde_json::json!({})).await?;
+    let req = PasskeyRegisterRequest {
+        confirmation: Some(PasskeyResponse {
+            challenge_id: ask.challenge_id,
+            credential: passkey::get(&ask.options).await?,
+            label: None,
+        }),
+        ..Default::default()
+    };
+    Ok(api::post("/api/v1/auth/passkeys/register/start", &req).await?)
+}
+
+enum AddPasskeyError {
+    WrongPassword,
+    Other(Problem),
+}
+
+#[component]
+fn AddPasskey(on_added: Callback<()>) -> impl IntoView {
+    let username = Session::get()
+        .user
+        .get_untracked()
+        .map(|u| u.username)
+        .unwrap_or_default();
+    let current = CurrentPassword::new();
+    let open = RwSignal::new(false);
+    let busy = RwSignal::new(false);
+    let added = RwSignal::new(false);
+    let error = RwSignal::new(None::<Problem>);
+    let show = move |_| {
+        added.set(false);
+        open.set(true);
+        focus_later(PASSKEY_PASSWORD);
+    };
+    let close = move || {
+        current.clear();
+        error.set(None);
+        open.set(false);
+        focus_later(ADD_PASSKEY);
+    };
+    let submit = move |ev: leptos::ev::SubmitEvent| {
+        ev.prevent_default();
+        if busy.get_untracked() {
+            return;
+        }
+        error.set(None);
+        current.refused.set(None);
+        current.visible.set(false);
+        busy.set(true);
+        let req = PasskeyRegisterRequest {
+            current_password: Some(current.password.get_untracked()),
+            confirmation: None,
+        };
+        spawn_local(async move {
+            let res = register_passkey(&req).await;
+            if busy.is_disposed() {
+                return;
+            }
+            busy.set(false);
+            match res {
+                Ok(_) => {
+                    close();
+                    added.set(true);
+                    on_added.run(());
+                }
+                Err(AddPasskeyError::WrongPassword) => {
+                    current.refused.set(req.current_password);
+                    focus(PASSKEY_PASSWORD);
+                }
+                Err(AddPasskeyError::Other(problem)) => {
+                    error.set(Some(problem));
+                    focus(PASSKEY_PASSWORD);
+                }
+            }
+        });
+    };
+    let username = StoredValue::new(username);
+    view! {
+        <div>
+            <Show
+                when=move || open.get()
+                fallback=move || view! {
+                    <div>
+                        <Button id=ADD_PASSKEY variant=ButtonVariant::Outline on_click=Callback::new(show)>
+                            "Passkey hinzufügen"
+                        </Button>
+                    </div>
+                }
+            >
+                <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
+                    <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
+                    <CurrentPasswordField id=PASSKEY_PASSWORD error_id="passkey-password-error" form=current readonly=busy />
+                    <ErrorAlert message=error.into() />
+                    <div class="flex flex-wrap gap-2">
+                        <Button submit=true disabled=busy>"Passkey hinzufügen"</Button>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                    </div>
+                </form>
+            </Show>
+            // Always on the page: screen readers miss a status that appears along
+            // with its text.
+            <div role="status" class="text-sm">
+                {move || added.get().then(|| view! { <p class="mt-3">"Passkey hinzugefügt."</p> })}
+            </div>
+        </div>
+    }
+}
+
+const CONFIRM_PASSKEY: &str = "confirm-passkey";
+const CREATE_PASSKEY: &str = "create-passkey";
+
+/// A little less than the server allows, so that no device keeps a passkey
+/// the server then refuses.
+const CONFIRMED_MS: f64 = 4.0 * 60.0 * 1000.0;
+
+/// For accounts without a password. Each of the two browser prompts gets its
+/// own click, since some browsers open one only right after a click.
+#[component]
+fn AddAnotherPasskey(on_added: Callback<()>) -> impl IntoView {
+    let open = RwSignal::new(false);
+    let confirmed = RwSignal::new(None::<(f64, PasskeyChallenge)>);
+    let busy = RwSignal::new(false);
+    let added = RwSignal::new(false);
+    let error = RwSignal::new(None::<Problem>);
+    let show = move |_| {
+        added.set(false);
+        open.set(true);
+        focus_later(CONFIRM_PASSKEY);
+    };
+    let close = move || {
+        confirmed.set(None);
+        error.set(None);
+        open.set(false);
+        focus_later(ADD_PASSKEY);
+    };
+    let confirm = move |_| {
+        error.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            let res = confirm_with_passkey().await;
+            if busy.is_disposed() {
+                return;
+            }
+            busy.set(false);
+            match res {
+                Ok(challenge) => {
+                    confirmed.set(Some((js_sys::Date::now(), challenge)));
+                    focus_later(CREATE_PASSKEY);
+                }
+                Err(problem) => {
+                    error.set(Some(problem));
+                    focus_later(CONFIRM_PASSKEY);
+                }
+            }
+        });
+    };
+    let create = move |_| {
+        let Some((at, challenge)) = confirmed.get_untracked() else {
+            return;
+        };
+        if js_sys::Date::now() - at > CONFIRMED_MS {
+            confirmed.set(None);
+            error.set(Some(
+                "Die Bestätigung ist abgelaufen. Bitte bestätige noch einmal.".into(),
+            ));
+            return focus_later(CONFIRM_PASSKEY);
+        }
+        error.set(None);
+        busy.set(true);
+        spawn_local(async move {
+            let created = passkey::create(&challenge.options).await;
+            let res = match created {
+                Ok(credential) => {
+                    let res = finish_passkey(challenge.challenge_id, credential).await;
+                    // The server accepts an answer to this challenge only once.
+                    let _ = confirmed.try_set(None);
+                    res
+                }
+                Err(problem) => Err(problem),
+            };
+            if busy.is_disposed() {
+                return;
+            }
+            busy.set(false);
+            match res {
+                Ok(_) => {
+                    close();
+                    added.set(true);
+                    on_added.run(());
+                }
+                Err(problem) => {
+                    error.set(Some(problem));
+                    focus_later(if confirmed.read_untracked().is_some() {
+                        CREATE_PASSKEY
+                    } else {
+                        CONFIRM_PASSKEY
+                    });
+                }
+            }
+        });
+    };
+    let is_confirmed = Memo::new(move |_| confirmed.read().is_some());
+    view! {
+        <div>
+            <Show
+                when=move || open.get()
+                fallback=move || view! {
+                    <div>
+                        <Button id=ADD_PASSKEY variant=ButtonVariant::Outline on_click=Callback::new(show)>
+                            "Passkey hinzufügen"
+                        </Button>
+                    </div>
+                }
+            >
+                <div class="grid gap-4 rounded-lg border p-4">
+                    <p role="status" class="text-sm">
+                        {move || if is_confirmed.get() {
+                            "Bestätigt. Lege jetzt den neuen Passkey an."
+                        } else {
+                            "Bestätige zuerst mit einem vorhandenen Passkey, dass du es bist."
+                        }}
+                    </p>
+                    <ErrorAlert message=error.into() />
+                    <div class="flex flex-wrap gap-2">
+                        <Show
+                            when=move || is_confirmed.get()
+                            fallback=move || view! {
+                                <Button id=CONFIRM_PASSKEY disabled=busy on_click=Callback::new(confirm)>"Mit Passkey bestätigen"</Button>
+                            }
+                        >
+                            <Button id=CREATE_PASSKEY disabled=busy on_click=Callback::new(create)>"Neuen Passkey anlegen"</Button>
+                        </Show>
+                        <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| close())>"Abbrechen"</Button>
+                    </div>
+                </div>
+            </Show>
+            <div role="status" class="text-sm">
+                {move || added.get().then(|| view! { <p class="mt-3">"Passkey hinzugefügt."</p> })}
+            </div>
+        </div>
     }
 }
 
@@ -155,16 +474,11 @@ fn ChangePassword() -> impl IntoView {
         .map(|u| (u.username, u.display_name))
         .unwrap_or_default();
     let new_password = NewPassword::new(Signal::stored([username.clone(), display_name]));
-    let current = RwSignal::new(String::new());
-    let current_visible = RwSignal::new(false);
-    let refused = RwSignal::new(None::<String>);
-    let wrong = Memo::new(move |_| refused.get().is_some_and(|r| r == *current.read()));
+    let current = CurrentPassword::new();
     let open = RwSignal::new(false);
     let busy = RwSignal::new(false);
     let changed = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
-    // Only once the field or the button is on the page again.
-    let focus_later = |id: &'static str| request_animation_frame(move || focus(id));
     let show = move |_| {
         changed.set(false);
         open.set(true);
@@ -172,9 +486,7 @@ fn ChangePassword() -> impl IntoView {
     };
     let close = move || {
         new_password.clear();
-        current.set(String::new());
-        current_visible.set(false);
-        refused.set(None);
+        current.clear();
         error.set(None);
         open.set(false);
         focus_later(CHANGE_PASSWORD);
@@ -185,16 +497,16 @@ fn ChangePassword() -> impl IntoView {
             return;
         }
         error.set(None);
-        refused.set(None);
+        current.refused.set(None);
         if let Some(field) = new_password.submit() {
             return focus(field);
         }
         busy.set(true);
-        current_visible.set(false);
+        current.visible.set(false);
         new_password.hide();
         let judged = new_password.judged();
         let req = ChangePasswordRequest {
-            current_password: current.get_untracked(),
+            current_password: current.password.get_untracked(),
             new_password: new_password.password.get_untracked(),
         };
         spawn_local(async move {
@@ -209,7 +521,7 @@ fn ChangePassword() -> impl IntoView {
                     changed.set(true);
                 }
                 Err(e) if e.code == "bad_credentials" => {
-                    refused.set(Some(req.current_password));
+                    current.refused.set(Some(req.current_password));
                     focus(CURRENT_PASSWORD);
                 }
                 Err(e) if e.code == "weak_password" => focus(new_password.refuse(judged)),
@@ -233,23 +545,7 @@ fn ChangePassword() -> impl IntoView {
                 <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
                     // Tells password managers which login to update.
                     <input type="text" name="username" autocomplete="username" value=username.get_value() readonly hidden />
-                    <Field label="Aktuelles Passwort" r#for=CURRENT_PASSWORD>
-                        <PasswordInput
-                            id=CURRENT_PASSWORD
-                            label="Aktuelles Passwort"
-                            value=current
-                            visible=current_visible
-                            autocomplete="current-password"
-                            invalid=wrong
-                            described_by=Signal::derive(move || wrong.get().then_some("current-password-error"))
-                            readonly=busy
-                        />
-                        <Show when=move || wrong.get()>
-                            <p id="current-password-error" role="alert" class="text-destructive text-xs">
-                                "Das aktuelle Passwort ist falsch."
-                            </p>
-                        </Show>
-                    </Field>
+                    <CurrentPasswordField id=CURRENT_PASSWORD error_id="current-password-error" form=current readonly=busy />
                     <NewPasswordFields form=new_password label="Neues Passwort" readonly=busy />
                     <ErrorAlert message=error.into() />
                     <div class="flex flex-wrap gap-2">
@@ -399,9 +695,11 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                             <div class="flex items-center gap-2">
                                 {role_badge(m.role)}
                                 <Show when=move || removable>
-                                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| remove(uid))>
-                                        {if Some(uid) == me { "Verlassen" } else { "Entfernen" }}
-                                    </Button>
+                                    <DeleteButton
+                                        label=if Some(uid) == me { "Verlassen" } else { "Entfernen" }
+                                        question=if Some(uid) == me { "Wirklich verlassen?" } else { "Wirklich entfernen?" }
+                                        on_delete=Callback::new(move |()| remove(uid))
+                                    />
                                 </Show>
                             </div>
                         </div>
