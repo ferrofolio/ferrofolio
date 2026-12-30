@@ -95,8 +95,9 @@ send `/api/` to the backend and everything else to the web UI.
 
 The first account created on an empty server becomes admin. In the example it
 has to be named `admin`; to use another name, change `FERROFOLIO_ADMIN_USERS`
-first. Without that setting, whoever signs up first becomes admin. After that, `FERROFOLIO_SIGNUP` decides who may sign up. With the default
-`invite`, an admin creates invitations in the API or on the command line:
+first. Without that setting, whoever signs up first becomes admin. After that,
+`FERROFOLIO_SIGNUP` decides who may sign up. With the default `invite`, an admin
+creates invitations in the API or on the command line:
 
 ```sh
 docker compose exec backend ferrofolio invite          # prints a token
