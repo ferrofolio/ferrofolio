@@ -808,7 +808,15 @@ async fn only_a_passkey_of_the_account_confirms_and_only_for_the_session_that_as
     let res = start_adding_passkey(&s, &token, json!({"confirmation": sign_in})).await;
     assert_eq!(res.status, 403, "{}", res.body);
 
-    // Someone else's attempt does not use up the confirmation.
+    let login = passkeys(&s, "login/start", "", json!({"username": "alice"}))
+        .await
+        .body;
+    let second = passkeys(&s, "login/finish", "", answer(&login, own.get(&login))).await;
+    assert_eq!(second.status, 200, "{}", second.body);
+    let second = second.body["token"].as_str().unwrap();
+    assert_eq!(start_adding_passkey(&s, second, body.clone()).await.status, 403);
+
+    // Another session's attempt does not use up the confirmation.
     assert_eq!(start_adding_passkey(&s, &token, body).await.status, 200);
 }
 
