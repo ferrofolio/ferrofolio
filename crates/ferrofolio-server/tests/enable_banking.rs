@@ -302,7 +302,7 @@ impl Drop for Server {
 
 impl Server {
     async fn new(eb_url: &str) -> Self {
-        let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
         let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
         let dir = std::env::temp_dir().join(format!("ferrofolio-eb-{}", uuid::Uuid::now_v7()));
         let config = Self::config(
