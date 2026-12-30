@@ -444,6 +444,10 @@ pub fn backend_message(message: &str) -> Problem {
             "Konten mit Single Sign-on können keine Passkeys hinzufügen.",
         ),
         (
+            "the confirmation is no longer valid; start again",
+            "Die Bestätigung gilt nicht mehr. Bitte versuche es noch einmal.",
+        ),
+        (
             "confirmation with an existing passkey is required",
             "Dieses Konto hat kein Passwort mehr. Lade die Seite neu und bestätige mit einem vorhandenen Passkey.",
         ),

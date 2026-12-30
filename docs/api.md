@@ -17,7 +17,7 @@ show both rules before the user submits.
 | --- | --- |
 | Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |
 | Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…` (see below), `auth/passkeys/login/…` (each `start` and `finish`) |
-| Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
+| Single sign-on | `auth/oidc/start`, `auth/oidc/link`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}` (`DELETE` first ends the consents of all its connected banks and lists those the bank may still honour in `open_consents`; if Enable Banking cannot be reached, it answers `502` and the portfolio stays), `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
 | Positions | `…/accounts/{account_id}/holdings` (add), `…/holdings`, `…/holdings/{holding_id}`, `…/holdings/{holding_id}/transactions` |
@@ -38,6 +38,13 @@ account without a password first calls `auth/passkeys/register/confirm`, passes
 the challenge to `navigator.credentials.get()` and sends the answer as
 `confirmation` (`challenge_id` and `credential`). Without the one that applies
 the answer is `422`. Accounts with a linked single sign-on identity get `403`.
+
+`POST auth/oidc/link` adds a single sign-on identity to the signed-in account
+and takes the same `current_password` or `confirmation`. It answers with the
+`url` to send the browser to and a cookie the browser needs on its way back, so
+call it from that browser. Afterwards the account can no longer add passkeys.
+An account without a password that already has such an identity cannot add
+another one.
 
 Portfolios that are not shared with a user answer 404, admins included.
 
