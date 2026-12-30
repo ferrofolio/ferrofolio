@@ -1,10 +1,11 @@
 //! A single-series line chart with a time range picker and a hover
 //! crosshair, for the detail pages.
 
+use crate::t;
 use chrono::{Months, NaiveDate};
 use leptos::prelude::*;
 
-use crate::format::amount;
+use crate::format::{amount, date_format, with_unit};
 use rust_decimal::Decimal;
 use rust_decimal::prelude::{FromPrimitive, ToPrimitive};
 
@@ -23,8 +24,8 @@ impl Range {
         match self {
             Range::Month => "1M",
             Range::HalfYear => "6M",
-            Range::Year => "1J",
-            Range::Max => "Max",
+            Range::Year => t!("1Y"),
+            Range::Max => t!("Max"),
         }
     }
 
@@ -59,7 +60,7 @@ pub fn in_range(points: &[Point], range: Range) -> Vec<Point> {
 #[component]
 pub fn RangePicker(range: RwSignal<Range>) -> impl IntoView {
     view! {
-        <div class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" role="group" aria-label="Zeitraum">
+        <div class="bg-muted text-muted-foreground inline-flex w-fit items-center rounded-lg p-[3px]" role="group" aria-label=t!("Period")>
             {Range::ALL.into_iter().map(|r| {
                 let active = move || range.get() == r;
                 view! {
@@ -217,7 +218,7 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
         hover.set(Some(next));
     };
     let unit = StoredValue::new(unit);
-    let fmt = move |v: Decimal| format!("{} {}", amount(v), unit.get_value());
+    let fmt = move |v: Decimal| with_unit(&amount(v), &unit.get_value());
     let fmt2 = fmt;
     let tooltip = move || {
         let i = hover.get()?;
@@ -243,7 +244,7 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
                 class="bg-popover text-popover-foreground pointer-events-none absolute top-0 z-10 rounded-md border px-2 py-1 text-xs whitespace-nowrap shadow-md"
                 style=format!("left: {left:.2}%; transform: translateX({}%)", if left > 70.0 { -105 } else { 5 })
             >
-                <div class="text-muted-foreground">{d.format("%d.%m.%Y").to_string()}</div>
+                <div class="text-muted-foreground">{d.format(date_format()).to_string()}</div>
                 <div class="font-medium tabular-nums">{fmt(v)}</div>
                 {gain}
             </div>
@@ -253,14 +254,14 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
     let announcement = move || {
         let i = hover.get()?;
         let (d, v, _) = points.with(|p| p.get(i).copied())?;
-        Some(format!("{}: {}", d.format("%d.%m.%Y"), fmt(v)))
+        Some(format!("{}: {}", d.format(date_format()), fmt(v)))
     };
     let empty = move || points.with(|p| p.len() < 2);
     let first_last = move || {
         points.with(|p| match (p.first(), p.last()) {
             (Some(a), Some(b)) => (
-                a.0.format("%d.%m.%Y").to_string(),
-                b.0.format("%d.%m.%Y").to_string(),
+                a.0.format(date_format()).to_string(),
+                b.0.format(date_format()).to_string(),
             ),
             _ => Default::default(),
         })
@@ -278,7 +279,7 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
             when=move || !empty()
             fallback=|| view! {
                 <div class="text-muted-foreground flex h-40 items-center justify-center rounded-md border border-dashed text-sm">
-                    "Noch zu wenig Daten für einen Verlauf."
+                    {t!("Not enough data for a chart yet.")}
                 </div>
             }
         >
@@ -288,8 +289,8 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
                     class="focus-visible:ring-ring/50 relative h-56 w-full touch-pan-y rounded-sm outline-none select-none focus-visible:ring-[3px]"
                     tabindex="0"
                     role="group"
-                    aria-roledescription="Diagramm"
-                    aria-label="Verlauf. Mit den Pfeiltasten durch die Tage gehen."
+                    aria-roledescription=t!("chart")
+                    aria-label=t!("Chart. Use the arrow keys to move through the days.")
                     on:pointermove=on_move
                     on:pointerdown=on_move
                     on:pointerleave=move |_| hover.set(None)
@@ -316,7 +317,7 @@ pub fn LineChart(#[prop(into)] points: Signal<Vec<Point>>, #[prop(into)] unit: S
                 </div>
                 <div class="text-muted-foreground flex justify-between text-xs tabular-nums">
                     <span>{move || first_last().0}</span>
-                    <span>{move || format!("Tief {}", extremes().1)}</span>
+                    <span>{move || t!("Low {value}", value = extremes().1)}</span>
                     <span>{move || first_last().1}</span>
                 </div>
             </div>

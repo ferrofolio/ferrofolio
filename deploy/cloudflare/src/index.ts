@@ -65,7 +65,7 @@ async function login(request: Request): Promise<Response> {
     // Treated like wrong credentials below.
   }
   if (!demo || body.username?.trim().toLowerCase() !== demo.username || body.password !== demo.password) {
-    return apiError(401, "bad_credentials", "Benutzername oder Passwort ist falsch.");
+    return apiError(401, "bad_credentials", "wrong username or password");
   }
   return json(data.login, 200, { "set-cookie": sessionCookie(DAY) });
 }
@@ -79,12 +79,12 @@ function api(request: Request, url: URL): Promise<Response> | Response {
     return new Response(null, { status: 204, headers: { "set-cookie": sessionCookie(0) } });
   }
   if (method !== "GET" && method !== "HEAD") {
-    return apiError(403, "demo_read_only", "Die Demo ist schreibgeschützt. Änderungen sind hier nicht möglich.");
+    return apiError(403, "demo_read_only", "the demo is read-only");
   }
 
   const publicPaths = ["/api/v1/system", "/api/v1/openapi.json"];
   if (!publicPaths.includes(pathname) && !signedIn(request)) {
-    return apiError(401, "unauthorized", "Bitte anmelden.");
+    return apiError(401, "unauthorized", "sign in required");
   }
   if (pathname === "/api/v1/instruments/search") return json([]);
 
@@ -93,7 +93,7 @@ function api(request: Request, url: URL): Promise<Response> | Response {
   const recorded =
     responses.get(`GET ${pathname}${normalised(url.search)}`) ??
     (url.searchParams.has("accounts") ? undefined : responses.get(`GET ${pathname}`));
-  if (!recorded) return apiError(404, "not_found", "Gibt es in der Demo nicht.");
+  if (!recorded) return apiError(404, "not_found", "not part of the demo");
   return json(recorded.body, recorded.status);
 }
 

@@ -2,6 +2,7 @@
 
 mod api;
 mod format;
+mod i18n;
 mod offline;
 mod pages;
 mod passkey;
@@ -14,6 +15,7 @@ use ferrofolio_types::auth::User;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
+use i18n::LanguageChoice;
 use problem::Problem;
 use ui::{
     Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
@@ -30,6 +32,7 @@ fn main() {
 pub struct Session {
     pub user: RwSignal<Option<User>>,
     pub system: RwSignal<Option<(String, SystemInfo)>>,
+    pub language: LanguageChoice,
 }
 
 impl Session {
@@ -67,8 +70,13 @@ fn App() -> impl IntoView {
     let session = Session {
         user: RwSignal::new(None),
         system: RwSignal::new(None),
+        language: LanguageChoice::load(),
     };
     provide_context(session);
+    let language_listener = window_event_listener(leptos::ev::languagechange, move |_| {
+        session.language.device_changed()
+    });
+    on_cleanup(move || language_listener.remove());
     let (state, set_state) = signal(Loading::Pending);
 
     spawn_local(async move {
@@ -99,7 +107,7 @@ fn App() -> impl IntoView {
         <div class="min-h-screen">
             <offline::OfflineNotice />
             {move || match state.get() {
-                Loading::Pending => view! { <Centered title="Verbinde mit dem Backend …" /> }.into_any(),
+                Loading::Pending => view! { <Centered title=t!("Connecting to the backend …") /> }.into_any(),
                 Loading::Failed(title, problem) => view! { <Centered title problem /> }.into_any(),
                 Loading::Done => view! {
                     <Show
@@ -143,7 +151,7 @@ fn Centered(#[prop(into)] title: String, #[prop(optional, into)] problem: Option
                                 let _ = window().location().reload();
                             })
                         >
-                            "Erneut versuchen"
+                            {t!("Try again")}
                         </Button>
                     </CardContent>
                 })}
@@ -222,9 +230,9 @@ impl ColorScheme {
 
     fn label(self) -> &'static str {
         match self {
-            Self::Auto => "Farbschema: automatisch",
-            Self::Light => "Farbschema: hell",
-            Self::Dark => "Farbschema: dunkel",
+            Self::Auto => t!("Color scheme: automatic"),
+            Self::Light => t!("Color scheme: light"),
+            Self::Dark => t!("Color scheme: dark"),
         }
     }
 
@@ -248,9 +256,9 @@ impl ColorScheme {
 
     fn hint(self) -> &'static str {
         match self {
-            Self::Auto => "Folgt der Einstellung des Geräts. Klicken für Hell.",
-            Self::Light => "Immer hell. Klicken für Dunkel.",
-            Self::Dark => "Immer dunkel. Klicken, um wieder dem Gerät zu folgen.",
+            Self::Auto => t!("Follows the device setting. Click for light."),
+            Self::Light => t!("Always light. Click for dark."),
+            Self::Dark => t!("Always dark. Click to follow the device again."),
         }
     }
 }

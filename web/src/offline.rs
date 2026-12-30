@@ -9,10 +9,11 @@ use leptos::task::spawn_local;
 use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
-use crate::api;
+use crate::format::date_text;
 use crate::ui::{
     Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, Switch,
 };
+use crate::{Session, api, t};
 
 // Runs one after the other, so an answer that arrives after signing out is not
 // written behind the deletion. The generation is in localStorage because the
@@ -52,7 +53,9 @@ export function offline_forget() {
   return enqueue(async () => { if ("caches" in window) await caches.delete(NAME); });
 }
 export function offline_local_time(iso) {
-  return new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const time = new Date(iso);
+  const two = (n) => String(n).padStart(2, "0");
+  return `${time.getFullYear()}-${two(time.getMonth() + 1)}-${two(time.getDate())} ${two(time.getHours())}:${two(time.getMinutes())}`;
 }
 "#)]
 extern "C" {
@@ -63,6 +66,7 @@ extern "C" {
     fn offline_drop(path: &str);
     async fn offline_find(path: &str) -> JsValue;
     async fn offline_forget();
+    /// `2026-12-31 14:05`
     fn offline_local_time(iso: &str) -> String;
 }
 
@@ -225,12 +229,21 @@ pub fn shown(kept: &Kept) {
     }
 }
 
+/// `2026-12-31 14:05` as `31 Dec 2026, 14:05` or `31.12.2026, 14:05`.
+fn time_text(local: &str) -> String {
+    match local.split_once(' ') {
+        Some((day, time)) => format!("{}, {time}", date_text(day)),
+        None => local.to_owned(),
+    }
+}
+
 #[component]
 pub fn OfflineNotice() -> impl IntoView {
     let State {
         shown_since,
         unreachable,
     } = state();
+    let language = Session::get().language;
     let check = {
         move || {
             if is_shown() && is_unreachable() && !document().hidden() {
@@ -246,17 +259,18 @@ pub fn OfflineNotice() -> impl IntoView {
         on_cleanup(move || interval.clear());
     }
     move || {
+        language.track();
         let unreachable = unreachable.clone();
         shown_since.get().map(|since| {
-            let since = offline_local_time(&since);
+            let time = time_text(&offline_local_time(&since));
             view! {
                 <div
                     role="status"
                     class="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 bg-amber-100 px-4 py-1.5 text-center text-sm text-amber-950 dark:bg-amber-950 dark:text-amber-100"
                 >
                     <span>
-                        {move || if unreachable.get() { "Keine Verbindung zum Server." } else { "Der Server ist wieder erreichbar." }}
-                        {format!(" Stand von {since}")}
+                        {move || if unreachable.get() { t!("No connection to the server.") } else { t!("The server can be reached again.") }}
+                        {t!(" Last updated {time}", time)}
                     </span>
                     <Button
                         variant=ButtonVariant::Outline
@@ -265,7 +279,7 @@ pub fn OfflineNotice() -> impl IntoView {
                             let _ = window().location().reload();
                         })
                     >
-                        "Aktualisieren"
+                        {t!("Refresh")}
                     </Button>
                 </div>
             }
@@ -285,14 +299,14 @@ pub fn OfflineCard() -> impl IntoView {
         view! {
             <Card>
                 <CardHeader>
-                    <CardTitle>"Ohne Verbindung"</CardTitle>
+                    <CardTitle>{t!("Without a connection")}</CardTitle>
                     <CardDescription>
-                        "Speichert die zuletzt geladenen Kontostände, Depots und Buchungen unverschlüsselt auf diesem Gerät. So siehst du sie auch, wenn der Server nicht erreichbar ist. Beim Abmelden werden sie gelöscht."
+                        {t!("Stores the balances, holdings and bookings loaded last on this device, unencrypted. You can then see them even when the server cannot be reached. Signing out deletes them.")}
                     </CardDescription>
                 </CardHeader>
                 <CardContent class="flex items-center justify-between gap-4 text-sm">
-                    <span>"Daten auf diesem Gerät speichern"</span>
-                    <Switch checked=enabled on_toggle=toggle label="Daten auf diesem Gerät speichern" />
+                    <span>{t!("Store data on this device")}</span>
+                    <Switch checked=enabled on_toggle=toggle label=t!("Store data on this device") />
                 </CardContent>
             </Card>
         }
@@ -325,6 +339,13 @@ mod tests {
             assert!(is_kept(&path), "{path}");
         }
         assert!(is_kept("/api/v1/auth/me") && is_kept("/api/v1/system"));
+    }
+
+    #[test]
+    fn the_time_follows_the_language() {
+        assert_eq!(time_text("2026-12-31 14:05"), "31 Dec 2026, 14:05");
+        crate::i18n::Language::German.make_current();
+        assert_eq!(time_text("2026-12-31 14:05"), "31.12.2026, 14:05");
     }
 
     #[test]

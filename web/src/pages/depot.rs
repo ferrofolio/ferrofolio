@@ -1,6 +1,7 @@
 //! Depot: positions and savings plans, each on its own tab, of all depots
 //! or the ones chosen.
 
+use crate::t;
 use ferrofolio_types::PortfolioRole;
 use ferrofolio_types::portfolio::Portfolio;
 use leptos::prelude::*;
@@ -37,10 +38,10 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
     view! {
         <SectionHeader
             section=Section::Depot
-            title="Depot"
+            title=t!("Investments")
             actions=move || can_edit.then(|| view! {
                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
-                    {move || if adding.get() { "Abbrechen" } else { "Depot hinzufügen" }}
+                    {move || if adding.get() { t!("Cancel") } else { t!("Add brokerage account") }}
                 </Button>
             })
         >
@@ -61,7 +62,7 @@ pub fn DepotPage(portfolio: Portfolio) -> impl IntoView {
             <AddAccount pid depot=true reload=instance_done(&owner, adding, opened, reload) />
         })}
         {move || match data.get() {
-            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => {
                 let all = depots(&d.summary.accounts, &d.holdings);

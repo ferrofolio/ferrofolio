@@ -11,6 +11,7 @@ use web_sys::RequestCache;
 use web_sys::wasm_bindgen::JsCast;
 
 use crate::ui::{Button, ButtonSize, ButtonVariant};
+use crate::{Session, t};
 
 const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
 /// A phone that wakes up often has no network yet.
@@ -64,6 +65,7 @@ fn check(replaced: RwSignal<bool>, retries: u8) {
 #[component]
 pub fn UpdateNotice() -> impl IntoView {
     let replaced = RwSignal::new(false);
+    let language = Session::get().language;
     let listener = window_event_listener(leptos::ev::visibilitychange, move |_| check(replaced, RETRIES));
     on_cleanup(move || listener.remove());
     // Opened without an answer in time, the app is the kept build.
@@ -73,26 +75,29 @@ pub fn UpdateNotice() -> impl IntoView {
     }
     view! {
         <div role="status">
-            <Show when=move || replaced.get()>
-                <div class="bg-background fixed inset-x-4 bottom-4 z-20 mx-auto flex max-w-md flex-wrap items-center justify-end gap-2 rounded-lg border p-3 shadow-lg">
-                    <p class="mr-auto text-sm">"Neue Version verfügbar"</p>
-                    <Button
-                        variant=ButtonVariant::Ghost
-                        size=ButtonSize::Sm
-                        on_click=Callback::new(move |_| replaced.set(false))
-                    >
-                        "Später"
-                    </Button>
-                    <Button
-                        size=ButtonSize::Sm
-                        on_click=Callback::new(|_| {
-                            let _ = window().location().reload();
-                        })
-                    >
-                        "Neu laden"
-                    </Button>
-                </div>
-            </Show>
+            {move || {
+                language.track();
+                replaced.get().then(|| view! {
+                    <div class="bg-background fixed inset-x-4 bottom-4 z-20 mx-auto flex max-w-md flex-wrap items-center justify-end gap-2 rounded-lg border p-3 shadow-lg">
+                        <p class="mr-auto text-sm">{t!("New version available")}</p>
+                        <Button
+                            variant=ButtonVariant::Ghost
+                            size=ButtonSize::Sm
+                            on_click=Callback::new(move |_| replaced.set(false))
+                        >
+                            {t!("Later")}
+                        </Button>
+                        <Button
+                            size=ButtonSize::Sm
+                            on_click=Callback::new(|_| {
+                                let _ = window().location().reload();
+                            })
+                        >
+                            {t!("Reload")}
+                        </Button>
+                    </div>
+                })
+            }}
         </div>
     }
 }

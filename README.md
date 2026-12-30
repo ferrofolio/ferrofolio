@@ -25,7 +25,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.webp">
-  <img src="docs/images/overview-light.webp" alt="Overview: net worth, depot value, savings rate, cash and net-worth history">
+  <img src="docs/images/overview-light.webp" alt="Overview: net worth, value of the investments, savings rate, cash and net-worth history">
 </picture>
 
 ## Features
@@ -33,10 +33,10 @@
 - **Headless first.** The backend runs on its own as a Docker container and is
   fully usable through its [API](docs/api.md). The web UI is an optional second
   container; native iOS and Android apps will use the same API.
-- **Depot with automatic prices.** Stocks, ETFs and crypto with prices from
+- **Investments with automatic prices.** Stocks, ETFs and crypto with prices from
   Börse Frankfurt/Xetra and Yahoo Finance, value history, gains and savings plans.
-- **Several depots.** One per bank or broker, added up or one by one, also with
-  the same share in more than one of them.
+- **Several brokerage accounts.** One per bank or broker, added up or one by one,
+  also with the same share in more than one of them.
 - **Accounts and savings goals.** Keep balances by hand and see what the money
   is for: goals with a target and a priority draw on one or more accounts, and
   goals that share an account split it by target or by your own weights.
@@ -51,6 +51,8 @@
   unless you turn it on.
 - **Multi-user.** Many users, many portfolios, each with one owner who can
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
+- **English and German.** The web UI follows the language of the device and falls
+  back to English; the settings can fix it to one language.
 - **Demo mode.** A public demo with sample data that resets itself.
 
 Planned: bank sync via [Enable Banking](https://enablebanking.com), plugins
@@ -65,7 +67,7 @@ keys bound to the members' logins.
 
 <table>
   <tr>
-    <td width="50%"><a href="docs/images/depot.webp"><img src="docs/images/depot.webp" alt="Depot page: two depots with a switch each, and their return"></a><br><sub>Depot: several depots, shown together or one by one</sub></td>
+    <td width="50%"><a href="docs/images/depot.webp"><img src="docs/images/depot.webp" alt="Investments page: two brokerage accounts with a switch each, and their return"></a><br><sub>Investments: several brokerage accounts, shown together or one by one</sub></td>
     <td width="50%"><a href="docs/images/position.webp"><img src="docs/images/position.webp" alt="Position detail with value chart"></a><br><sub>Position with value history</sub></td>
   </tr>
   <tr>
@@ -214,7 +216,7 @@ Registry: `ghcr.io/ferrofolio/ferrofolio-backend` and
   released or not, and `sha-<commit>` for every commit on main.
 
 Backend and web are released together under one version, and the floating tags
-move only when both images are published. Run both on the same tag; "Über
+move only when both images are published. Run both on the same tag; "About
 ferrofolio" in the settings warns when the two do not match.
 
 An update may change the database so that older versions cannot read it any more.
@@ -250,7 +252,7 @@ new feature, `fix: …` for a bug fix, `feat!: …` for a breaking change, and
 
 The web UI's footer shows which build is running: the version for releases,
 the commit for `edge` builds and the pull request for previews, each linked
-to GitHub. Settings, "Über ferrofolio", adds the channel and build date of the
+to GitHub. Settings, "About ferrofolio", adds the channel and build date of the
 web UI and the backend. Twice a day the backend asks GitHub's API for the
 latest release (`api.github.com`), and the footer points to it when it is
 newer. The request carries only the version, but GitHub sees the server's IP
@@ -287,6 +289,12 @@ FERROFOLIO_DATA_DIR=./data FERROFOLIO_CORS_ORIGINS=http://localhost:3000 cargo r
 # Web UI (needs Trunk: https://trunkrs.dev)
 cd web && trunk serve        # http://localhost:3000, talks to the backend from web/config.json
 ```
+
+The web UI's texts are written in English inside `t!("…")`; their translations
+are in `web/locales/<language>.json`, with the English text as the key. The
+tests of `ferrofolio-web` list missing and unused translations, and messages of
+the backend that the web UI does not translate. A new language takes such a file
+and an entry in `web/src/i18n.rs` and `web/src/format.rs`.
 
 The screenshots in this README come from the demo data:
 `node scripts/screenshots.mjs` retakes them (instructions in the script).

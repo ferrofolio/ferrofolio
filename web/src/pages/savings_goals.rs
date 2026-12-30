@@ -1,6 +1,7 @@
 //! Savings goals (Sparziele): how far each one is, its editor, and how the
 //! goals share one account.
 
+use crate::t;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::rc::Rc;
@@ -21,17 +22,15 @@ use wasm_bindgen::JsCast;
 
 use super::banking::sleep;
 use super::detail::segmented_with;
-use crate::format::{parse_amount, short_amount, short_money, short_totals};
+use crate::format::{
+    example, parse_amount, percent as percent_text, short_amount, short_money, short_totals, symbol,
+};
 use crate::problem::Problem;
 use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input, Label, Select,
     Separator,
 };
 use crate::{api, offline};
-
-const NAME_HINT: &str = "Bitte einen Namen eingeben.";
-const TARGET_HINT: &str = "Bitte einen Zielbetrag eingeben, z. B. 1.234,56";
-const GOALS_CHANGED: &str = "Die Sparziele haben sich inzwischen geändert. Bitte versuche es noch einmal.";
 
 /// Between two tries to reach the server.
 const RETRY_MS: i32 = 5000;
@@ -528,7 +527,11 @@ impl Savings {
                         self.count_answer();
                         self.show(&sync.borrow());
                         if matches!(done, Next::Dropped) {
-                            let _ = self.error.try_set(Some((self.pid, GOALS_CHANGED.into())));
+                            let _ = self.error.try_set(Some((
+                                self.pid,
+                                t!("The savings goals have changed in the meantime. Please try again.")
+                                    .into(),
+                            )));
                         }
                         again = false;
                         continue;
@@ -825,9 +828,9 @@ fn goal_bar(summary: &SavingsGoalSummary, accounts: &[Account]) -> impl IntoView
             }
         })
         .collect();
-    let mut label = format!(
-        "{:.0} Prozent erreicht",
-        percent(summary.saved.amount, target).floor()
+    let mut label = t!(
+        "{percent} percent reached",
+        percent = format!("{:.0}", percent(summary.saved.amount, target).floor())
     );
     for (name, amount) in parts.iter().filter_map(|p| p.about.as_ref()) {
         label += &format!(", {name} {amount}");
@@ -845,13 +848,13 @@ fn goal_bar(summary: &SavingsGoalSummary, accounts: &[Account]) -> impl IntoView
 /// What is left to do for a goal.
 pub fn goal_status(summary: &SavingsGoalSummary) -> String {
     if summary.goal.target.amount.is_zero() {
-        "Noch kein Zielbetrag".into()
+        t!("No target amount yet").into()
     } else if summary.goal.account_ids.is_empty() {
-        "Noch kein Konto ausgewählt".into()
+        t!("No account chosen yet").into()
     } else if summary.missing.amount.is_zero() {
-        "✓ Ziel erreicht".into()
+        t!("✓ Goal reached").into()
     } else {
-        format!("Noch {} bis zum Ziel", short_money(&summary.missing))
+        t!("{amount} to go", amount = short_money(&summary.missing))
     }
 }
 
@@ -864,8 +867,8 @@ fn GoalProgress(
 ) -> impl IntoView {
     let details = move || {
         let s = summary.get()?;
-        let target =
-            (!s.goal.target.amount.is_zero()).then(|| format!(" von {}", short_money(&s.goal.target)));
+        let target = (!s.goal.target.amount.is_zero())
+            .then(|| t!(" of {target}", target = short_money(&s.goal.target)));
         Some(view! {
             <div class="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
                 <span class="min-w-0 font-medium break-words">{s.goal.name.clone()}</span>
@@ -940,7 +943,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
         <Card>
             <CardContent class="grid gap-7">
                 <Show when=move || sorted.with(Vec::is_empty) && !adding.get()>
-                    <p class="text-muted-foreground text-sm">"Noch keine Sparziele."</p>
+                    <p class="text-muted-foreground text-sm">{t!("No savings goals yet.")}</p>
                 </Show>
                 <For each=move || sorted.get() key=|(_, id)| *id let((_, id))>
                     <div class="grid gap-4">
@@ -948,7 +951,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                         <GoalProgress savings summary=Signal::derive(move || savings.summary(id))>
                             {can_edit.then(|| {
                                 let open = move || editing.get() == Some(id);
-                                let text = move || if open() { "Fertig" } else { "Bearbeiten" };
+                                let text = move || if open() { t!("Done") } else { t!("Edit") };
                                 let name = move || savings.goal(id).map(|g| g.name).unwrap_or_default();
                                 view! {
                                     <button
@@ -982,11 +985,11 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
                             adding.set(true);
                             focus_later([field_id("name", Uuid::nil())]);
                         })>
-                            "Sparziel hinzufügen"
+                            {t!("Add savings goal")}
                         </Button>
                     </Show>
                     <span class="ml-auto whitespace-nowrap tabular-nums">
-                        <span class="text-muted-foreground">"Frei "</span>
+                        <span class="text-muted-foreground">{t!("Unassigned ")}</span>
                         <span class="text-lg font-semibold">{move || short_totals(&savings.free_cash())}</span>
                     </span>
                 </div>
@@ -997,7 +1000,7 @@ pub fn SavingsGoals(savings: Savings, base_currency: Currency, can_edit: bool) -
 
 fn priority_heading(priority: u8) -> impl IntoView {
     view! {
-        <h2 class="text-muted-foreground text-sm font-medium">{format!("Priorität {priority}")}</h2>
+        <h2 class="text-muted-foreground text-sm font-medium">{t!("Priority {priority}", priority)}</h2>
     }
 }
 
@@ -1032,7 +1035,7 @@ fn EditGoal(savings: Savings, goal: SavingsGoal, delete: Callback<()>) -> impl I
             // ignore Enter in a form with several fields.
             <button type="submit" hidden></button>
             <Button variant=ButtonVariant::Outline class="text-destructive" on_click=Callback::new(confirm)>
-                {move || if confirming.get() { "Wirklich löschen?" } else { "Löschen" }}
+                {move || if confirming.get() { t!("Really delete?") } else { t!("Delete") }}
             </Button>
         </GoalEditor>
     }
@@ -1083,8 +1086,8 @@ fn AddGoal(savings: Savings, currency: Currency, close: Callback<()>) -> impl In
         >
             // Pressing the button must not leave the field first: a message that
             // appears then moves the button away, and the click misses it.
-            <Button submit=true on:mousedown=|ev| ev.prevent_default()>"Hinzufügen"</Button>
-            <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| close.run(()))>"Abbrechen"</Button>
+            <Button submit=true on:mousedown=|ev| ev.prevent_default()>{t!("Add")}</Button>
+            <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| close.run(()))>{t!("Cancel")}</Button>
         </GoalEditor>
     }
 }
@@ -1110,8 +1113,8 @@ fn target_amount(text: &str) -> Option<Decimal> {
 /// What is wrong with the text fields of a goal's editor.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 struct FieldErrors {
-    name: Option<&'static str>,
-    target: Option<&'static str>,
+    name: bool,
+    target: bool,
 }
 
 /// The text fields of a goal's editor, next to the goal they belong to.
@@ -1186,14 +1189,14 @@ impl GoalForm {
         let mut errors = FieldErrors::default();
         let name = self.name.get_untracked().trim().to_owned();
         if name.is_empty() && (submitted || !goal.name.is_empty()) {
-            errors.name = Some(NAME_HINT);
+            errors.name = true;
         }
         goal.name = name;
         let target = self.target.get_untracked();
         if submitted || !target.trim().is_empty() || !goal.target.amount.is_zero() {
             match target_amount(&target) {
                 Some(amount) => goal.target.amount = amount,
-                None => errors.target = Some(TARGET_HINT),
+                None => errors.target = true,
             }
         }
         if let Ok(priority) = self.priority.get_untracked().parse() {
@@ -1232,11 +1235,11 @@ fn GoalEditor(
             form.error.set(None);
             // A mark from submitting stays until its own field is corrected.
             form.field_errors.update(|shown| {
-                shown.name = e.name.or(shown.name);
-                shown.target = e.target.or(shown.target);
+                shown.name |= e.name;
+                shown.target |= e.target;
             });
             if submitted {
-                let field = if e.name.is_some() { "name" } else { "target" };
+                let field = if e.name { "name" } else { "target" };
                 focus_later([field_id(field, id)]);
             }
             false
@@ -1253,7 +1256,7 @@ fn GoalEditor(
         move || !form.name.read().trim().is_empty(),
         move |valid, _, _| {
             if *valid {
-                form.field_errors.update(|e| e.name = None);
+                form.field_errors.update(|e| e.name = false);
             }
         },
         false,
@@ -1262,13 +1265,25 @@ fn GoalEditor(
         move || target_amount(&form.target.read()).is_some(),
         move |valid, _, _| {
             if *valid {
-                form.field_errors.update(|e| e.target = None);
+                form.field_errors.update(|e| e.target = false);
             }
         },
         false,
     );
-    let name_error = Memo::new(move |_| form.field_errors.get().name);
-    let target_error = Memo::new(move |_| form.field_errors.get().target);
+    let name_error = Memo::new(move |_| {
+        form.field_errors
+            .get()
+            .name
+            .then(|| t!("Please enter a name.").to_owned())
+    });
+    let target_error = Memo::new(move |_| {
+        form.field_errors.get().target.then(|| {
+            t!(
+                "Please enter a target amount, e.g. {example}",
+                example = example("1234.56")
+            )
+        })
+    });
     let priorities: Vec<(String, String)> = (1..=LOWEST_PRIORITY)
         .map(|p| (p.to_string(), p.to_string()))
         .collect();
@@ -1283,10 +1298,10 @@ fn GoalEditor(
     let choice = move || currencies.with(|l| !l.is_empty());
     let target_label = move || {
         if choice() {
-            return "Zielbetrag".to_owned();
+            return t!("Target amount").to_owned();
         }
-        let zero = short_money(&Money::zero(form.goal.with(|g| g.target.currency)));
-        format!("Zielbetrag in {}", zero.trim_start_matches("0 "))
+        let currency = symbol(form.goal.with(|g| g.target.currency));
+        t!("Target amount in {currency}", currency)
     };
     let class = move || {
         let columns = if choice() {
@@ -1313,11 +1328,11 @@ fn GoalEditor(
                 }
             }
         >
-            <Field label="Name" r#for=field_id("name", id)>
+            <Field label=t!("Name") r#for=field_id("name", id)>
                 <Input
                     id=field_id("name", id)
                     value=form.name
-                    placeholder="z. B. Urlaub"
+                    placeholder=t!("e.g. Vacation")
                     invalid=Signal::derive(move || name_error.get().is_some())
                     described_by=Signal::derive(move || name_error.get().map(|_| field_id("name-error", id)))
                 />
@@ -1328,7 +1343,7 @@ fn GoalEditor(
                 <Input
                     id=field_id("target", id)
                     value=form.target
-                    placeholder="1.000"
+                    placeholder=short_amount(Decimal::ONE_THOUSAND)
                     invalid=Signal::derive(move || target_error.get().is_some())
                     described_by=Signal::derive(move || target_error.get().map(|_| field_id("target-error", id)))
                 />
@@ -1347,13 +1362,13 @@ fn GoalEditor(
                 };
                 view! {
                     <div on:change=choose>
-                        <Field label="Währung" r#for=field_id("currency", id)>
+                        <Field label=t!("Currency") r#for=field_id("currency", id)>
                             <Select id=field_id("currency", id) value=form.currency options />
                         </Field>
                     </div>
                 }
             })}
-            <Field label="Priorität" r#for=field_id("priority", id)>
+            <Field label=t!("Priority") r#for=field_id("priority", id)>
                 <Select id=field_id("priority", id) value=form.priority options=priorities />
             </Field>
             <div class="sm:col-span-full">
@@ -1368,7 +1383,7 @@ fn GoalEditor(
 }
 
 #[component]
-fn FieldError(id: String, #[prop(into)] message: Signal<Option<&'static str>>) -> impl IntoView {
+fn FieldError(id: String, #[prop(into)] message: Signal<Option<String>>) -> impl IntoView {
     move || {
         let id = id.clone();
         message
@@ -1573,9 +1588,9 @@ fn GoalAccounts(
             let name = account.name.clone();
             move |down: bool| {
                 let (key, sign, label) = if down {
-                    ("down", "↓", format!("{name} nach unten"))
+                    ("down", "↓", t!("Move {name} down", name))
                 } else {
-                    ("up", "↑", format!("{name} nach oben"))
+                    ("up", "↑", t!("Move {name} up", name))
                 };
                 let at_end = move || {
                     let end = if down {
@@ -1636,7 +1651,7 @@ fn GoalAccounts(
                     <span class="flex min-w-0 flex-1 flex-col sm:flex-row sm:items-center sm:justify-between sm:gap-3">
                         <span class=move || if position.get().is_some() { "truncate" } else { "text-muted-foreground truncate" }>
                             {name}
-                            {archived.then_some(" (archiviert)")}
+                            {archived.then_some(t!(" (archived)"))}
                         </span>
                         <span class="shrink-0 text-sm tabular-nums">{amount}</span>
                     </span>
@@ -1650,15 +1665,15 @@ fn GoalAccounts(
     };
     view! {
         <div class="grid gap-2">
-            <div id=field_id("accounts", goal_id) class="text-sm leading-none font-medium">"Konten"</div>
+            <div id=field_id("accounts", goal_id) class="text-sm leading-none font-medium">{t!("Accounts")}</div>
             <Show when=move || used.with(|l| l.len() > 1)>
-                <p class="text-muted-foreground text-sm">"Das oberste Konto wird zuerst verwendet."</p>
+                <p class="text-muted-foreground text-sm">{t!("The account at the top is used first.")}</p>
             </Show>
             <ul aria-labelledby=field_id("accounts", goal_id)>
                 <For each=move || rows.get() key=|id| *id let:id>{row(id)}</For>
             </ul>
             <Show when=move || rows.with(Vec::is_empty)>
-                <p class="text-muted-foreground text-sm">"Noch kein passendes Konto."</p>
+                <p class="text-muted-foreground text-sm">{t!("No suitable account yet.")}</p>
             </Show>
         </div>
     }
@@ -1706,7 +1721,10 @@ pub fn AccountSplit(
             parts.push(Part {
                 share: percent(left, value.amount),
                 used: false,
-                about: Some(("Frei".into(), short_money(&Money::new(left, value.currency)))),
+                about: Some((
+                    t!("Unassigned").into(),
+                    short_money(&Money::new(left, value.currency)),
+                )),
             });
         }
         let label = parts
@@ -1756,7 +1774,7 @@ pub fn AccountGoals(savings: Savings, account_id: Uuid, can_edit: bool) -> impl 
         <Show when=move || levels.with(|l| !l.is_empty())>
             <Card>
                 <CardHeader>
-                    <CardTitle>"Sparziele"</CardTitle>
+                    <CardTitle>{t!("Savings goals")}</CardTitle>
                 </CardHeader>
                 <CardContent class="grid gap-7">
                     <AccountSplit savings account_id large=true />
@@ -1766,10 +1784,10 @@ pub fn AccountGoals(savings: Savings, account_id: Uuid, can_edit: bool) -> impl 
                                 mode.into(),
                                 select,
                                 vec![
-                                    (WeightingMode::ByTarget, "Nach Zielbetrag"),
-                                    (WeightingMode::Custom, "Eigene Gewichtung"),
+                                    (WeightingMode::ByTarget, t!("By target amount")),
+                                    (WeightingMode::Custom, t!("Custom weights")),
                                 ],
-                                "Aufteilung",
+                                t!("Allocation"),
                             )}
                         </div>
                     </Show>
@@ -1861,19 +1879,19 @@ fn AccountLevel(
         .map(|(position, id)| {
             let share = move || shares.with(|s| s.get(position).copied().unwrap_or(0));
             let own = move || several && mode.get() == WeightingMode::Custom;
-            let name = move || format!("Anteil {}", savings.goal(id).map(|g| g.name).unwrap_or_default());
+            let name = move || t!("Share {name}", name = savings.goal(id).map(|g| g.name).unwrap_or_default());
             view! {
                 <div class="grid gap-2.5">
                     <GoalProgress savings summary=Signal::derive(move || savings.summary(id))>
                         <Show when=move || several && !own()>
                             <span class="text-muted-foreground shrink-0 text-sm tabular-nums">
-                                {move || format!("Anteil {} %", share())}
+                                {move || t!("Share {name} %", name = share())}
                             </span>
                         </Show>
                     </GoalProgress>
                     <Show when=own>
                         <div class="bg-muted flex items-center gap-4 rounded-lg px-4 py-1 text-sm">
-                            <span>"Anteil"</span>
+                            <span>{t!("Share")}</span>
                             <input
                                 type="range"
                                 min="0"
@@ -1891,7 +1909,7 @@ fn AccountLevel(
                                 }
                                 on:change=move |_| settle()
                             />
-                            <output class="w-12 text-right font-medium tabular-nums">{move || format!("{} %", share())}</output>
+                            <output class="w-12 text-right font-medium tabular-nums">{move || percent_text(&share().to_string())}</output>
                         </div>
                     </Show>
                 </div>
@@ -1906,7 +1924,8 @@ pub fn GoalsGlance(savings: Savings) -> impl IntoView {
     move || {
         let mut goals = savings.progress.get();
         if goals.is_empty() {
-            return view! { <p class="text-muted-foreground text-sm">"Noch keine Sparziele."</p> }.into_any();
+            return view! { <p class="text-muted-foreground text-sm">{t!("No savings goals yet.")}</p> }
+                .into_any();
         }
         goals.sort_by_key(|s| s.goal.priority);
         goals
@@ -2450,10 +2469,10 @@ mod tests {
         };
         let errors = |name, target| Some(FieldErrors { name, target });
         assert_eq!(wrong("Urlaub", "100"), None);
-        assert_eq!(wrong(" ", "100"), errors(Some(NAME_HINT), None));
+        assert_eq!(wrong(" ", "100"), errors(true, false));
         for target in ["", "0", "-5", "viel"] {
-            assert_eq!(wrong("Urlaub", target), errors(None, Some(TARGET_HINT)));
-            assert_eq!(wrong("", target), errors(Some(NAME_HINT), Some(TARGET_HINT)));
+            assert_eq!(wrong("Urlaub", target), errors(false, true));
+            assert_eq!(wrong("", target), errors(true, true));
         }
     }
 
@@ -2468,8 +2487,8 @@ mod tests {
         form.target.set(String::new());
         assert!(form.read(false).is_ok());
         let both = FieldErrors {
-            name: Some(NAME_HINT),
-            target: Some(TARGET_HINT),
+            name: true,
+            target: true,
         };
         assert_eq!(form.read(true), Err(both));
     }

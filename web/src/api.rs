@@ -9,6 +9,7 @@
 //! an answer while the backend was starting would otherwise stay there. What
 //! can be read without a connection is kept by [`crate::offline`].
 
+use crate::t;
 use std::cell::{Cell, RefCell};
 
 use ferrofolio_types::SystemInfo;
@@ -86,7 +87,7 @@ impl Error {
         Self {
             status: 0,
             code: "browser".into(),
-            title: "Fehler im Browser",
+            title: t!("Something went wrong in the browser"),
             message: message.into(),
             details: Some(reason),
         }
@@ -96,9 +97,11 @@ impl Error {
         Self {
             status: 0,
             code: "network".into(),
-            title: "Keine Verbindung zum Server",
-            message: "Das wurde auf diesem Gerät noch nicht geladen und ist ohne Verbindung nicht verfügbar."
-                .into(),
+            title: t!("No connection to the server"),
+            message: t!(
+                "This has not been loaded on this device yet and is not available without a connection."
+            )
+            .into(),
             details: None,
         }
     }
@@ -210,7 +213,7 @@ fn decode<T: DeserializeOwned>((sent, answer): (Sent, Answer)) -> Result<T, Erro
 
 fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
     serde_json::to_string(body)
-        .map_err(|e| Error::browser("Die Eingaben ließen sich nicht übertragen.", e.to_string()))
+        .map_err(|e| Error::browser(t!("Your input could not be sent."), e.to_string()))
 }
 
 /// Falls back to the last answer kept on this device while the backend cannot
@@ -352,7 +355,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
         .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
     let fail = |e: wasm_bindgen::JsValue| {
         Error::browser(
-            "Der Browser konnte die Datei nicht speichern.",
+            t!("The browser could not save the file."),
             excerpt(&format!("{e:?}")),
         )
     };

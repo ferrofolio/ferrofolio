@@ -1,7 +1,9 @@
+use crate::t;
 use leptos::attr::custom::custom_attribute;
 use leptos::prelude::*;
 
 use super::cn;
+use crate::i18n::inside;
 
 const INPUT: &str = "file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 aria-invalid:border-destructive";
 
@@ -54,7 +56,7 @@ pub fn PasswordInput(
     visible: RwSignal<bool>,
     #[prop(into)] id: String,
     /// What the show button calls this field.
-    #[prop(default = "Passwort")]
+    #[prop(default = t!("Password"))]
     label: &'static str,
     #[prop(optional, into)] autocomplete: MaybeProp<&'static str>,
     #[prop(optional, into)] invalid: Signal<bool>,
@@ -63,9 +65,9 @@ pub fn PasswordInput(
 ) -> impl IntoView {
     let action = move || {
         if visible.get() {
-            format!("{label} verbergen")
+            t!("Hide {label}", label = inside(label))
         } else {
-            format!("{label} anzeigen")
+            t!("Show {label}", label = inside(label))
         }
     };
     view! {

@@ -36,15 +36,6 @@ impl BuildChannel {
             _ => Self::Dev,
         }
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Release => "Release",
-            Self::Edge => "Edge",
-            Self::Preview => "Vorschau",
-            Self::Dev => "Entwicklung",
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

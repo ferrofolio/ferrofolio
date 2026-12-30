@@ -2804,7 +2804,9 @@ async fn csv_import_of_broker_and_bank_exports() {
     assert_eq!(wrong.status, 422);
 
     // Export: the depot in German Excel format, without empty columns.
-    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    let csv = s
+        .get(&format!("{base}/accounts/{depot}/export?locale=de"), &t)
+        .await;
     assert_eq!(csv.status, 200);
     let text = csv.body.as_str().unwrap();
     assert!(text.starts_with('\u{feff}'), "BOM for Excel");
@@ -2821,7 +2823,7 @@ async fn csv_import_of_broker_and_bank_exports() {
 
     // The bank account, in English, imported again into a new account.
     let csv = s
-        .get(&format!("{base}/accounts/{giro}/export?locale=en"), &t)
+        .get(&format!("{base}/accounts/{giro}/export"), &t)
         .await
         .body
         .as_str()
@@ -2857,7 +2859,9 @@ async fn csv_import_of_broker_and_bank_exports() {
         "{all}"
     );
     assert!(all.contains("Giro,Checking,2026-03-15,Withdrawal"), "{all}");
-    let pos = s.get(&format!("{base}/export?view=positions"), &t).await;
+    let pos = s
+        .get(&format!("{base}/export?view=positions&locale=de"), &t)
+        .await;
     let pos = pos.body.as_str().unwrap();
     assert!(
         pos.contains("Depot;Depot;iShares Core MSCI World UCITS ETF;IE00B4L5Y983;"),
@@ -2881,7 +2885,7 @@ async fn csv_import_of_broker_and_bank_exports() {
         assert_eq!(res.status, 201, "{}", res.body);
     }
     let csv = s
-        .get(&format!("{base}/accounts/{savings}/export"), &t)
+        .get(&format!("{base}/accounts/{savings}/export?locale=de"), &t)
         .await
         .body
         .as_str()
@@ -3335,7 +3339,9 @@ async fn an_export_read_back_in_keeps_the_amounts_of_low_priced_units() {
         .unwrap();
     assert_eq!(rounded.rows_affected(), 1);
 
-    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    let csv = s
+        .get(&format!("{base}/accounts/{depot}/export?locale=de"), &t)
+        .await;
     let content = base64::engine::general_purpose::STANDARD.encode(csv.body.as_str().unwrap());
     let res = s
         .post(
@@ -3381,7 +3387,9 @@ async fn an_export_corrects_no_price_beyond_what_an_import_takes() {
         .await;
     assert_eq!(res.status, 201, "{}", res.body);
 
-    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    let csv = s
+        .get(&format!("{base}/accounts/{depot}/export?locale=de"), &t)
+        .await;
     let csv = csv.body.as_str().unwrap();
     assert!(csv.contains("100000000000000"), "{csv}");
     assert!(!csv.contains("100000000000001"), "{csv}");
