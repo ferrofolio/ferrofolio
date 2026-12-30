@@ -22,7 +22,7 @@ use crate::format::{edit_amount, money, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    CardTitle, DeleteButton, ErrorAlert, Field, Input, Select,
 };
 
 pub fn asset_class_label(class: AssetClass) -> &'static str {
@@ -112,7 +112,7 @@ pub fn signed(m: &Money) -> (String, &'static str) {
 
 pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
     let p = part
-        .checked_div(whole)?
+        .checked_div(whole.abs())?
         .checked_mul(Decimal::ONE_HUNDRED)?
         .round_dp(1);
     let sign = if p > Decimal::ZERO { "+" } else { "" };
@@ -584,7 +584,7 @@ fn HoldingRow(
     let hid = holding.id;
     let position = Position::of(None, vec![holding.clone()]);
     let row_error = RwSignal::new(None::<Problem>);
-    let delete = move |_| {
+    let delete = move |()| {
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
@@ -619,9 +619,7 @@ fn HoldingRow(
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| editing.update(|e| *e = !*e))>
                             "Kurs"
                         </Button>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>
-                            "Löschen"
-                        </Button>
+                        <DeleteButton on_delete=Callback::new(delete) />
                     </Show>
                 </div>
             </div>
@@ -1030,7 +1028,7 @@ fn PlanRow(
             }
         });
     };
-    let delete = move |_| {
+    let delete = move |()| {
         row_error.set(None);
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/savings-plans/{id}")).await {
@@ -1061,9 +1059,7 @@ fn PlanRow(
                     <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(toggle)>
                         {if active { "Pausieren" } else { "Fortsetzen" }}
                     </Button>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>
-                        "Löschen"
-                    </Button>
+                    <DeleteButton on_delete=Callback::new(delete) />
                 </div>
             </Show>
             <ErrorAlert message=row_error.into() />
@@ -1187,6 +1183,9 @@ mod tests {
         let pct = |part, whole| percent(Decimal::new(part, 2), Decimal::new(whole, 2));
         assert_eq!(pct(500, 10_000).as_deref(), Some("+5,0 %"));
         assert_eq!(pct(-1_234, 10_000).as_deref(), Some("-12,3 %"));
+        // A credit card from −100 € to −50 € went up.
+        assert_eq!(pct(5_000, -10_000).as_deref(), Some("+50,0 %"));
+        assert_eq!(pct(-5_000, -10_000).as_deref(), Some("-50,0 %"));
         assert_eq!(pct(500, 0), None);
         assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::ONE), None);
         assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::new(1, 2)), None);

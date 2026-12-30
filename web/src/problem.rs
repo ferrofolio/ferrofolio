@@ -440,6 +440,22 @@ pub fn backend_message(message: &str) -> Problem {
             "Der Passkey konnte nicht geprüft werden.",
         ),
         (
+            "accounts with single sign-on cannot add passkeys",
+            "Konten mit Single Sign-on können keine Passkeys hinzufügen.",
+        ),
+        (
+            "the confirmation is no longer valid; start again",
+            "Die Bestätigung gilt nicht mehr. Bitte versuche es noch einmal.",
+        ),
+        (
+            "confirmation with an existing passkey is required",
+            "Dieses Konto hat kein Passwort mehr. Lade die Seite neu und bestätige mit einem vorhandenen Passkey.",
+        ),
+        (
+            "the passkey request expired; start again",
+            "Die Passkey-Abfrage ist abgelaufen. Bitte versuche es noch einmal.",
+        ),
+        (
             "too many failed attempts; try again in 15 minutes",
             "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
         ),

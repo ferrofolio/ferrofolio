@@ -2488,6 +2488,40 @@ async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
 }
 
 #[tokio::test]
+async fn csv_preview_refuses_positions_that_cannot_be_added() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let accounts = format!(
+        "/api/v1/portfolios/{}/accounts",
+        portfolio.body["id"].as_str().unwrap()
+    );
+    let depot = s
+        .post(&accounts, Some(&t), json!({"name": "Depot", "kind": "brokerage"}))
+        .await;
+    let uri = format!("{accounts}/{}/import", depot.body["id"].as_str().unwrap());
+    let long = "x".repeat(121);
+    let content = base64::engine::general_purpose::STANDARD.encode(format!(
+        "Datum,Typ,Name,ISIN,Stück,Kurs\n\
+         2026-05-01,Buy,Wrong check digit,US0378331006,1,5\n\
+         2026-05-02,Sell,Wrong check digit,US0378331006,1,5\n\
+         2026-05-03,Buy,{long},,1,5\n\
+         2026-05-04,Buy,Apple,US0378331005,1,5\n\
+         2026-05-05,Buy,{long},US0378331005,1,5\n"
+    ));
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    assert_eq!(done["errors"], 3, "{done}");
+    assert_eq!(done["new_positions"], json!(["Apple"]));
+    assert_eq!(preview["rows"], done["rows"]);
+    assert_eq!(preview["new_positions"], done["new_positions"]);
+}
+
+#[tokio::test]
 async fn csv_preview_and_import_refuse_the_same_rows() {
     use base64::Engine;
     let s = TestServer::new(&[]).await;
@@ -2546,6 +2580,57 @@ async fn csv_preview_and_import_refuse_the_same_rows() {
     assert_eq!(done["errors"], 3, "{done}");
     let message = "the position's quantity and cost are too far apart";
     assert_eq!(done["rows"][0]["message"], message, "{done}");
+    assert_eq!(preview["rows"], done["rows"]);
+}
+
+#[tokio::test]
+async fn csv_preview_checks_sales_against_what_was_held_that_day() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", portfolio.body["id"].as_str().unwrap());
+    let depot = json!({"name": "Depot", "kind": "brokerage"});
+    let depot = s.post(&format!("{base}/accounts"), Some(&t), depot).await;
+    let depot = format!("{base}/accounts/{}", depot.body["id"].as_str().unwrap());
+    let fund = json!({"name": "Fund", "asset_class": "other", "quantity": "0"});
+    let fund = s.post(&format!("{depot}/holdings"), Some(&t), fund).await;
+    let ledger = format!(
+        "{base}/holdings/{}/transactions",
+        fund.body["id"].as_str().unwrap()
+    );
+    for (kind, day, quantity) in [("buy", "2026-02-01", "10"), ("sell", "2026-03-01", "8")] {
+        let body = json!({"kind": kind, "day": day, "quantity": quantity, "price": "5"});
+        assert_eq!(s.post(&ledger, Some(&t), body).await.status, 201);
+    }
+
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs\n\
+         2026-01-15,Sell,Fund,1,5\n\
+         2026-02-10,Sell,Fund,5,5\n\
+         2026-02-20,Sell,Fund,2,5\n\
+         2026-02-25,Buy,Fund,1,5\n\
+         2026-03-01,Sell,Fund,2,5\n\
+         2026-03-02,Sell,Fund,1,5\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let uri = format!("{depot}/import");
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    let messages: Vec<_> = (0..6).map(|i| done["rows"][i]["message"].as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            Some("on 15.01.2026 only 0 units were held, not 1"),
+            Some("on 01.03.2026 only 5 units were held, not 8"),
+            None,
+            None,
+            Some("on 01.03.2026 only 1 units were held, not 2"),
+            None,
+        ]
+    );
     assert_eq!(preview["rows"], done["rows"]);
 }
 
@@ -3063,7 +3148,11 @@ async fn demo_login_cannot_be_locked_by_visitors() {
         .await;
     assert_eq!(res.status, 403, "{}", res.body);
     let res = s
-        .post("/api/v1/auth/passkeys/register/start", Some(&t), json!({}))
+        .post(
+            "/api/v1/auth/passkeys/register/start",
+            Some(&t),
+            json!({ "current_password": ferrofolio_server::demo::PASSWORD }),
+        )
         .await;
     assert_eq!(res.status, 403, "{}", res.body);
     let res = s

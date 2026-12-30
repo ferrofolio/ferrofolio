@@ -15,7 +15,7 @@ mod logo;
 
 pub use alert::{ErrorAlert, ProblemAlert, TechnicalDetails};
 pub use badge::{Badge, BadgeVariant};
-pub use button::{Button, ButtonSize, ButtonVariant};
+pub use button::{Button, ButtonSize, ButtonVariant, DeleteButton};
 #[allow(unused_imports)]
 pub use card::{Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle};
 #[allow(unused_imports)]
