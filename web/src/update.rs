@@ -66,6 +66,8 @@ pub fn UpdateNotice() -> impl IntoView {
     let replaced = RwSignal::new(false);
     let listener = window_event_listener(leptos::ev::visibilitychange, move |_| check(replaced, RETRIES));
     on_cleanup(move || listener.remove());
+    // Opened without an answer in time, the app is the kept build.
+    check(replaced, RETRIES);
     if let Ok(interval) = set_interval_with_handle(move || check(replaced, RETRIES), CHECK_EVERY) {
         on_cleanup(move || interval.clear());
     }

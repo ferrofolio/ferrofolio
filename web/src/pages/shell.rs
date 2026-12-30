@@ -11,7 +11,7 @@ use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Logo, ProblemAlert,
 };
-use crate::{Session, ThemeToggle, api};
+use crate::{Session, ThemeToggle, api, offline};
 
 /// The pages of the signed-in area. Each has its own URL fragment, so the
 /// browser's back button and bookmarks work.
@@ -323,8 +323,17 @@ pub fn Shell() -> impl IntoView {
             // Only show the login page once the server has ended the session
             // (or it had already expired); otherwise the cookie still works.
             match api::post_empty("/api/v1/auth/logout").await {
-                Ok(()) => session.signed_out(),
+                Ok(()) => {
+                    offline::forget().await;
+                    session.signed_out();
+                }
                 Err(e) if e.is_unauthorized() => session.signed_out(),
+                Err(e) if e.is_down() => {
+                    offline::forget().await;
+                    logout_error.set(Some(Problem::from(e).prefixed(
+                        "Die auf diesem Gerät gespeicherten Daten sind gelöscht, abgemeldet bist du aber erst, wenn der Server erreichbar ist",
+                    )));
+                }
                 Err(e) => logout_error.set(Some(Problem::from(e).prefixed("Abmelden fehlgeschlagen"))),
             }
         });

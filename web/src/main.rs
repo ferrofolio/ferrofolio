@@ -2,6 +2,7 @@
 
 mod api;
 mod format;
+mod offline;
 mod pages;
 mod passkey;
 mod problem;
@@ -93,6 +94,7 @@ fn App() -> impl IntoView {
 
     view! {
         <div class="min-h-screen">
+            <offline::OfflineNotice />
             {move || match state.get() {
                 Loading::Pending => view! { <Centered title="Verbinde mit dem Backend …" /> }.into_any(),
                 Loading::Failed(title, problem) => view! { <Centered title problem /> }.into_any(),

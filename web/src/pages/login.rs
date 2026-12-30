@@ -72,6 +72,7 @@ pub fn LoginPage() -> impl IntoView {
                 .history()
                 .and_then(|h| h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/")));
             session.user.set(Some(s.user));
+            spawn_local(api::keep_session());
         }
         Err(e) => {
             error.set(Some(e));

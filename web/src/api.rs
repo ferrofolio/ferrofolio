@@ -6,17 +6,28 @@
 //! for writes.
 //!
 //! No request uses the browser's cache: a page that a proxy sent in place of
-//! an answer while the backend was starting would otherwise stay there.
+//! an answer while the backend was starting would otherwise stay there. What
+//! can be read without a connection is kept by [`crate::offline`].
 
 use std::cell::{Cell, RefCell};
 
+use ferrofolio_types::SystemInfo;
+use ferrofolio_types::auth::User;
 use ferrofolio_types::version::BuildInfo;
 use gloo_net::http::{Method, Request, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use web_sys::{RequestCache, RequestCredentials};
+use web_sys::{AbortSignal, RequestCache, RequestCredentials};
 
+use crate::offline;
 use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
+
+const SYSTEM: &str = "/api/v1/system";
+const ME: &str = "/api/v1/auth/me";
+/// Without a VPN, requests to a server at home often get no answer at all.
+/// Only used where a kept answer can take over.
+const START_TIMEOUT_MS: u32 = 4_000;
+const TIMEOUT_MS: u32 = 10_000;
 
 /// `code` of answers that did not come from the backend.
 pub const FOREIGN: &str = "foreign";
@@ -91,6 +102,16 @@ impl Error {
         self.status == 0 || self.code == FOREIGN
     }
 
+    /// Neither the backend nor anything that speaks for it was reached. A
+    /// proxy that refuses access is something else.
+    pub fn is_down(&self) -> bool {
+        match self.code.as_str() {
+            "network" => true,
+            FOREIGN => matches!(self.status, 404 | 502..=504 | 520..=524 | 530),
+            _ => false,
+        }
+    }
+
     /// The backend says that this login cannot see what was asked for.
     pub fn is_out_of_reach(&self) -> bool {
         matches!(self.status, 401 | 403 | 404) && self.code != FOREIGN
@@ -125,10 +146,21 @@ async fn answer(sent: &Sent, res: Response) -> Result<Answer, Error> {
 }
 
 async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent, Answer), Error> {
+    send_within(method, path, body, None).await
+}
+
+async fn send_within(
+    method: Method,
+    path: &str,
+    body: Option<String>,
+    timeout_ms: Option<u32>,
+) -> Result<(Sent, Answer), Error> {
     let url = format!("{}{path}", base().await?);
     let sent = sent(method.as_ref(), &url);
+    let timeout = timeout_ms.map(AbortSignal::timeout_with_u32);
     let builder = RequestBuilder::new(&url)
         .method(method)
+        .abort_signal(timeout.as_ref())
         .cache(RequestCache::NoStore)
         .credentials(RequestCredentials::Include)
         .header("X-Ferrofolio-Csrf", "1");
@@ -145,9 +177,14 @@ async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent,
     let answer = answer(&sent, res).await?;
     if ok && !answer.is_page() {
         REACHED.with(|r| r.set(true));
+        offline::set_unreachable(false);
         Ok((sent, answer))
     } else {
-        Err(sent.failure(&answer))
+        let error = sent.failure(&answer);
+        if error.is_unauthorized() && error.code == "unauthorized" {
+            offline::forget().await;
+        }
+        Err(error)
     }
 }
 
@@ -160,8 +197,70 @@ fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
         .map_err(|e| Error::browser("Die Eingaben ließen sich nicht übertragen.", e.to_string()))
 }
 
+/// Falls back to the last answer kept on this device while the backend cannot
+/// be reached.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
+    if !offline::is_kept(path) {
+        return get_live(path).await;
+    }
+    let kept = offline::find(path).await;
+    let usable = || {
+        let kept = kept.as_ref()?;
+        let value = serde_json::from_str(&kept.text).ok()?;
+        offline::shown(kept);
+        Some(value)
+    };
+    if offline::is_unreachable()
+        && let Some(value) = usable()
+    {
+        return Ok(value);
+    }
+    let asked = offline::generation();
+    let timeout = if path == SYSTEM {
+        START_TIMEOUT_MS
+    } else {
+        TIMEOUT_MS
+    };
+    match send_within(Method::GET, path, None, kept.as_ref().map(|_| timeout)).await {
+        Ok((sent, answer)) => {
+            let value = decode((sent, answer.clone()))?;
+            // Someone else signed in, for example in another tab.
+            let asked = if path == ME && kept.as_ref().is_some_and(|k| k.text != answer.body) {
+                offline::forget().await;
+                offline::generation()
+            } else {
+                asked
+            };
+            offline::keep(path, &answer.body, asked);
+            Ok(value)
+        }
+        Err(e) if e.is_down() => match usable() {
+            Some(value) => {
+                offline::set_unreachable(true);
+                Ok(value)
+            }
+            None => Err(e),
+        },
+        Err(e) => Err(e),
+    }
+}
+
+/// Never answers with what was kept, for decisions that need the present state.
+pub async fn get_live<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
     decode(send(Method::GET, path, None).await?)
+}
+
+/// Keeps what the app needs to open without a connection. The page loads both
+/// before a login, when nothing is kept yet.
+pub async fn keep_session() {
+    let _ = get::<SystemInfo>(SYSTEM).await;
+    let _ = get::<User>(ME).await;
+}
+
+pub async fn is_reachable() -> bool {
+    send_within(Method::GET, SYSTEM, None, Some(START_TIMEOUT_MS))
+        .await
+        .is_ok()
 }
 
 pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {

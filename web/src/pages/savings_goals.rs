@@ -594,7 +594,7 @@ impl Savings {
     /// Reads what the server has, once.
     async fn refresh(self) -> Result<(), api::Error> {
         let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
-        self.replace(self.latest(async || api::get(&uri).await).await?);
+        self.replace(self.latest(async || api::get_live(&uri).await).await?);
         Ok(())
     }
 
