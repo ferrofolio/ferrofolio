@@ -283,8 +283,9 @@ FERROFOLIO_DATA_DIR=./data FERROFOLIO_CORS_ORIGINS=http://localhost:3000 cargo r
 cd web && trunk serve        # http://localhost:3000, talks to the backend from web/config.json
 ```
 
-The screenshots in this README come from the demo data:
-`node scripts/screenshots.mjs` retakes them (instructions in the script).
+The screenshots in this README show a normal install with a made-up household:
+`node scripts/screenshots.mjs` fills a new, empty one and takes them
+(instructions in the script).
 
 ### Repository layout
 
