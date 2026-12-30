@@ -3,12 +3,12 @@
 //! data into the new.
 
 use std::sync::Arc;
-use std::time::Duration;
 
 use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::time::Instant;
 
 use crate::app::AppState;
 use crate::error::{ApiResult, AppError};
@@ -29,13 +29,15 @@ impl Gate {
     }
 
     /// Lets nobody else in, and waits until everyone is out.
-    pub async fn close(&self, patience: Duration) -> ApiResult<OwnedRwLockWriteGuard<()>> {
-        tokio::time::timeout(patience, self.0.clone().write_owned())
+    pub async fn close(&self, deadline: Instant) -> ApiResult<OwnedRwLockWriteGuard<()>> {
+        tokio::time::timeout_at(deadline, self.0.clone().write_owned())
             .await
-            .map_err(|_| {
-                AppError::Conflict("the server is busy, for example with a bank sync; try again later".into())
-            })
+            .map_err(|_| busy())
     }
+}
+
+pub fn busy() -> AppError {
+    AppError::Conflict("the server is busy, for example with a bank sync; try again later".into())
 }
 
 /// Refuses requests during a restore instead of letting them wait.

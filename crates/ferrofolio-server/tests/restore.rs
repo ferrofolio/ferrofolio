@@ -41,13 +41,18 @@ impl std::ops::Deref for Server {
 }
 
 async fn server() -> Server {
+    server_with(&[]).await
+}
+
+async fn server_with(settings: &[(&'static str, &str)]) -> Server {
     let dir = std::env::temp_dir().join(format!("ferrofolio-restore-{}", uuid::Uuid::now_v7()));
-    let map: HashMap<&str, String> = [
+    let mut map: HashMap<&str, String> = [
         ("FERROFOLIO_DATA_DIR", dir.to_string_lossy().into_owned()),
         ("FERROFOLIO_QUOTES_PROVIDERS", "off".into()),
         ("FERROFOLIO_FX_RATES", "off".into()),
     ]
     .into();
+    map.extend(settings.iter().map(|(k, v)| (*k, (*v).to_owned())));
     let config = Config::from_lookup(|k| map.get(k).cloned()).unwrap();
     let pool = db::connect(&config).await.unwrap();
     let state = app::state(config, pool).unwrap();
@@ -302,9 +307,79 @@ async fn a_busy_server_gives_up_on_the_restore_and_goes_on() {
     let s = server().await;
     let (admin, _) = changed_since_backup(&s).await;
     let job = s.state.gate.enter().await;
-    let closed = s.state.gate.close(Duration::from_millis(50)).await;
+    let soon = || tokio::time::Instant::now() + Duration::from_millis(50);
+    let closed = s.state.gate.close(soon()).await;
     assert!(closed.is_err());
     assert_untouched(&s, &admin).await;
     drop(job);
-    assert!(s.state.gate.close(Duration::from_millis(50)).await.is_ok());
+    assert!(s.state.gate.close(soon()).await.is_ok());
+}
+
+#[tokio::test]
+async fn the_server_stays_open_while_another_process_backs_up() {
+    let s = server().await;
+    let (admin, name) = changed_since_backup(&s).await;
+    let other = std::fs::File::open(s.dir.join("backups/.lock")).unwrap();
+    other.lock().unwrap();
+    let restore = tokio::spawn({
+        let (client, admin) = (s.client.clone(), admin.clone());
+        async move { client.restore(&admin, &name).await }
+    });
+    for _ in 0..25 {
+        assert!(s.portfolios(&admin).await.contains(&"Later".to_owned()));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!restore.is_finished());
+    assert_eq!(s.post(BACKUPS, &admin, json!({})).await.0, 409);
+
+    drop(other);
+    let (status, body) = restore.await.unwrap();
+    assert_eq!(status, 204, "{body}");
+}
+
+#[tokio::test]
+async fn trying_several_backups_keeps_the_data_from_before() {
+    let s = server_with(&[("FERROFOLIO_BACKUP_KEEP", "1")]).await;
+    let (mut admin, name) = changed_since_backup(&s).await;
+    for _ in 0..3 {
+        assert_eq!(s.restore(&admin, &name).await.0, 204);
+        admin = s.login("alice").await.1;
+    }
+    let (_, list) = s.get(BACKUPS, &admin).await;
+    let undo = list["backups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .rfind(|b| b["kind"] == "restore")
+        .unwrap();
+    assert_eq!(s.restore(&admin, undo["name"].as_str().unwrap()).await.0, 204);
+    let (_, admin) = s.login("alice").await;
+    assert!(s.portfolios(&admin).await.contains(&"Later".to_owned()));
+}
+
+#[tokio::test]
+async fn whoever_stops_being_an_admin_meanwhile_restores_nothing() {
+    for change in ["is_admin = 0", "status = 'disabled'"] {
+        let s = server().await;
+        let (admin, name) = changed_since_backup(&s).await;
+        let job = s.state.gate.enter().await;
+        let restore = tokio::spawn({
+            let (client, admin) = (s.client.clone(), admin.clone());
+            async move { client.restore(&admin, &name).await }
+        });
+        wait_until_closed(&s).await;
+        let update = format!("UPDATE users SET {change}");
+        sqlx::query(sqlx::AssertSqlSafe(update))
+            .execute(&s.state.db)
+            .await
+            .unwrap();
+        drop(job);
+        let (status, body) = restore.await.unwrap();
+        assert_eq!(status, 403, "{change}: {body}");
+        let later: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM portfolios WHERE name = 'Later')")
+            .fetch_one(&s.state.db)
+            .await
+            .unwrap();
+        assert!(later, "{change}");
+    }
 }

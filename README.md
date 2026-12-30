@@ -248,10 +248,16 @@ docker compose exec backend ferrofolio backup verify <name>
 ```
 
 In the web UI, a restore needs the password or a passkey and runs while the
-backend keeps running: it checks a copy first, waits for running requests and
-bank syncs, backs up the current data, replaces it and signs everyone out. Open
-invitations end as well. Accounts that only have single sign-on cannot confirm
-it there.
+backend keeps running: it checks a copy first, waits up to a minute for running
+requests and bank syncs, backs up the current data, replaces it and signs
+everyone out. Until it is done, others get an error and can try again shortly
+after. Open invitations end as well. Bank connections added since the backup are
+gone from ferrofolio, but may stay valid at the bank until they expire. Accounts
+that only have single sign-on cannot confirm a restore there. A reverse proxy
+should allow at least two minutes for an answer.
+
+The backups made before a restore are kept for at least 30 days, whatever
+`FERROFOLIO_BACKUP_KEEP` says, so you can try several backups and still go back.
 
 On the command line, stop the backend first. This also works if the database is
 damaged or the backend does not start:
@@ -265,7 +271,8 @@ docker compose start backend
 The replaced database stays next to the new one as
 `ferrofolio.db.replaced-<time>`; delete it when you no longer need it. A restore
 also brings back the passwords and passkeys of that time, including any that
-were removed since, and on the command line the sessions as well. A backup from a newer version needs that version.
+were removed since, and on the command line the sessions as well. A backup from
+a newer version needs that version.
 
 The backups are on the same disk as the database, so copy them somewhere else
 regularly, for example with `docker compose cp backend:/data/backups ./backups`.

@@ -464,10 +464,6 @@ pub fn backend_message(message: &str) -> Problem {
             "Gerade wird ein Backup eingespielt. Bitte versuche es gleich noch einmal.",
         ),
         (
-            "a backup is already being restored",
-            "Es wird gerade schon ein Backup eingespielt.",
-        ),
-        (
             "the server is busy, for example with a bank sync",
             "Der Server ist gerade beschäftigt, zum Beispiel mit einem Bankabruf. Es wurde nichts geändert. Bitte versuche es später noch einmal.",
         ),
@@ -480,12 +476,16 @@ pub fn backend_message(message: &str) -> Problem {
             "Dieses Backup enthält keine Konten zum Anmelden und lässt sich deshalb nicht einspielen. Es wurde nichts geändert.",
         ),
         (
-            "a backup is already being made",
-            "Es wird gerade schon ein Backup angelegt.",
+            "a backup is already being made or restored",
+            "Es wird gerade schon ein Backup angelegt oder eingespielt.",
         ),
         (
             "an in-memory database cannot be backed up",
             "Diese Datenbank liegt nur im Arbeitsspeicher und lässt sich nicht sichern.",
+        ),
+        (
+            "an in-memory database cannot be restored",
+            "Diese Datenbank liegt nur im Arbeitsspeicher und lässt sich nicht ersetzen.",
         ),
         ("sign in required", "Bitte melde dich an."),
         ("this account has no password", "Dieses Konto hat kein Passwort."),

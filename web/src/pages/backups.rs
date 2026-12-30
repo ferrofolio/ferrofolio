@@ -66,6 +66,7 @@ pub fn BackupsCard() -> impl IntoView {
     let done = RwSignal::new(false);
     let shown = RwSignal::new(FIRST_ROWS);
     let chosen = RwSignal::new(None::<Backup>);
+    let restoring = RwSignal::new(false);
     let restored = RwSignal::new(false);
     let load = move || async move {
         match api::get::<Backups>(PATH).await {
@@ -112,7 +113,7 @@ pub fn BackupsCard() -> impl IntoView {
                 <span class="flex items-center gap-2">
                     <span class="text-muted-foreground tabular-nums">{size(backup.size_bytes)}</span>
                     <Badge variant=BadgeVariant::Secondary>{kind_label(backup.kind)}</Badge>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(choose)>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=restoring on_click=Callback::new(choose)>
                         <span aria-hidden="true">"Einspielen"</span>
                         <span class="sr-only">{label}</span>
                     </Button>
@@ -129,7 +130,7 @@ pub fn BackupsCard() -> impl IntoView {
                 </CardDescription>
             </CardHeader>
             <CardContent class="grid gap-3">
-                <div role="status">
+                <div role="status" id=RESTORED tabindex="-1" class="outline-none">
                     {move || restored.get().then(|| view! {
                         <div class="grid justify-items-start gap-3 text-sm">
                             <p>"Das Backup ist eingespielt. Alle wurden abgemeldet. Melde dich mit den Zugangsdaten von damals wieder an."</p>
@@ -148,12 +149,16 @@ pub fn BackupsCard() -> impl IntoView {
                 {move || state.get().map(|s| if s.backups.is_empty() {
                     view! { <p class="text-muted-foreground text-sm">"Noch kein Backup vorhanden."</p> }.into_any()
                 } else {
-                    view! { <LongList items=s.backups shown row /> }.into_any()
+                    view! {
+                        <div id=LIST tabindex="-1" class="grid gap-3 outline-none">
+                            <LongList items=s.backups shown row />
+                        </div>
+                    }.into_any()
                 })}
-                {move || chosen.get().map(|backup| view! { <RestoreForm backup chosen restored /> })}
+                {move || chosen.get().map(|backup| view! { <RestoreForm backup chosen busy=restoring restored /> })}
                 <ErrorAlert message=error.into() />
                 <div class="flex flex-wrap items-center gap-3">
-                    <Button disabled=busy on_click=Callback::new(create)>
+                    <Button disabled=Signal::derive(move || busy.get() || restoring.get()) on_click=Callback::new(create)>
                         {move || if busy.get() { "Wird gesichert…" } else { "Jetzt sichern" }}
                     </Button>
                     // Always on the page: screen readers miss a status that appears
@@ -172,6 +177,8 @@ pub fn BackupsCard() -> impl IntoView {
 }
 
 const RESTORE_FORM: &str = "restore-backup";
+const LIST: &str = "backup-list";
+const RESTORED: &str = "backup-restored";
 const RESTORE_PASSWORD: &str = "restore-password";
 
 /// How this account can confirm a restore.
@@ -194,7 +201,12 @@ fn proof(methods: &[CredentialKind]) -> Proof {
 }
 
 #[component]
-fn RestoreForm(backup: Backup, chosen: RwSignal<Option<Backup>>, restored: RwSignal<bool>) -> impl IntoView {
+fn RestoreForm(
+    backup: Backup,
+    chosen: RwSignal<Option<Backup>>,
+    busy: RwSignal<bool>,
+    restored: RwSignal<bool>,
+) -> impl IntoView {
     let username = Session::get()
         .user
         .get_untracked()
@@ -202,7 +214,6 @@ fn RestoreForm(backup: Backup, chosen: RwSignal<Option<Backup>>, restored: RwSig
         .unwrap_or_default();
     let current = CurrentPassword::new();
     let method = RwSignal::new(None::<Proof>);
-    let busy = RwSignal::new(false);
     let error = RwSignal::new(None::<Problem>);
     spawn_local(async move {
         match api::get::<Vec<Credential>>("/api/v1/auth/credentials").await {
@@ -250,7 +261,14 @@ fn RestoreForm(backup: Backup, chosen: RwSignal<Option<Backup>>, restored: RwSig
             }
             busy.set(false);
             match res {
-                Ok(()) => restored.set(true),
+                Ok(()) => {
+                    restored.set(true);
+                    focus_later(RESTORED);
+                }
+                Err(e) if e.is_unanswered() => error.set(Some(Problem {
+                    message: "Der Server hat nicht geantwortet. Vielleicht spielt er das Backup trotzdem ein. Lade die Seite in einer Minute neu: Wenn du dann abgemeldet bist, ist es eingespielt.".into(),
+                    details: e.details,
+                })),
                 Err(e) if e.code == "bad_credentials" => {
                     current.refused.set(req.current_password);
                     focus(RESTORE_PASSWORD);
@@ -294,7 +312,10 @@ fn RestoreForm(backup: Backup, chosen: RwSignal<Option<Backup>>, restored: RwSig
                         {move || if busy.get() { "Wird eingespielt…" } else { "Alles ersetzen" }}
                     </Button>
                 </Show>
-                <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| chosen.set(None))>"Abbrechen"</Button>
+                <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| {
+                    chosen.set(None);
+                    focus(LIST);
+                })>"Abbrechen"</Button>
             </div>
         </form>
     }

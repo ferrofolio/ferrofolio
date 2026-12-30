@@ -16,6 +16,7 @@ pub use ferrofolio_types::backup::BackupKind as Kind;
 use ferrofolio_types::backup::{BackupFailure, Backups, RestoreRequest};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, SqlitePool};
+use tokio::time::Instant;
 use tracing::{error, info, warn};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
@@ -116,16 +117,18 @@ pub fn list(config: &Config) -> anyhow::Result<Vec<Backup>> {
 /// Writes and verifies a backup. It holds every change committed before the
 /// call; others can keep writing meanwhile.
 pub async fn create(pool: &SqlitePool, config: &Config, kind: Kind) -> anyhow::Result<Backup> {
-    let dir = dir(config);
-    create_private_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let _lock = lock_directory(&dir).await?;
+    let _lock = lock_directory(config).await?;
+    create_locked(pool, config, kind).await
+}
 
+/// Like [`create`], for a caller that holds [`lock_directory`].
+async fn create_locked(pool: &SqlitePool, config: &Config, kind: Kind) -> anyhow::Result<Backup> {
     let created = Utc::now();
-    let path = dir.join(file_name(created, kind));
+    let path = dir(config).join(file_name(created, kind));
     let partial = with_suffix(&path, PARTIAL);
     let written = write(pool, &partial, &path).await;
     if written.is_err() {
-        let _ = fs::remove_file(&partial);
+        remove_copy(&partial);
     }
     let size = written.with_context(|| format!("cannot write the backup {}", path.display()))?;
     // Read the time back as the name keeps it, in milliseconds.
@@ -200,6 +203,10 @@ async fn check(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
         .context("this is not a ferrofolio database")
 }
 
+/// Whoever looks for the right backup restores several in a row, and only the
+/// first restore backed up the data from before.
+const UNDO_FOR: chrono::Duration = chrono::Duration::days(30);
+
 /// Deletes the oldest backups of a kind beyond the configured number, but
 /// never `latest`.
 fn prune(config: &Config, latest: &Backup) -> anyhow::Result<()> {
@@ -212,6 +219,7 @@ fn prune(config: &Config, latest: &Backup) -> anyhow::Result<()> {
     let mut others: Vec<Backup> = list(config)?
         .into_iter()
         .filter(|b| b.kind == latest.kind && b.path != latest.path)
+        .filter(|b| b.kind != Kind::Restore || latest.created - b.created > UNDO_FOR)
         .collect();
     // Made while the clock was wrong: nobody knows how old these are, and
     // they must not push out the others.
@@ -324,9 +332,9 @@ pub fn spawn_scheduler(state: AppState) {
 /// What the running server remembers about its backups.
 #[derive(Default)]
 pub struct Status {
-    /// Held while an admin's request makes a backup.
+    /// Held while an admin's request makes or restores a backup. One that waits
+    /// for the other's file lock would keep the gate from closing.
     running: tokio::sync::Mutex<()>,
-    restoring: tokio::sync::Mutex<()>,
     last_failure: RwLock<Option<BackupFailure>>,
 }
 
@@ -391,7 +399,7 @@ pub async fn list_backups(State(state): State<AppState>, user: CurrentUser) -> A
     responses(
         (status = 201, description = "Backup made and checked", body = ferrofolio_types::backup::Backup),
         (status = 403, description = "Not an admin, or a demo server", body = ferrofolio_types::ApiError),
-        (status = 409, description = "Another backup is being made, or the database is in memory", body = ferrofolio_types::ApiError)
+        (status = 409, description = "A backup is being made or restored, or the database is in memory", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]
@@ -418,12 +426,15 @@ pub async fn create_backup(
     let created = task
         .await
         .map_err(anyhow::Error::from)?
-        .ok_or_else(|| AppError::Conflict("a backup is already being made".into()))??;
+        .ok_or_else(|| AppError::Conflict(RUNNING.into()))??;
     Ok((StatusCode::CREATED, Json(created.to_api())))
 }
 
+const RUNNING: &str = "a backup is already being made or restored";
+
 pub const RESTORE_PATH: &str = "/api/v1/admin/backups/{name}/restore";
-/// How long a restore waits for requests and jobs that are still running.
+/// How long a restore waits for other backups, requests and jobs that are still
+/// running.
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Replace all data with a backup while the server runs (admins only). The
@@ -441,7 +452,7 @@ const PATIENCE: Duration = Duration::from_secs(60);
         (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
         (status = 403, description = "Not an admin, a demo server, or the confirmation failed", body = ferrofolio_types::ApiError),
         (status = 404, description = "No such backup", body = ferrofolio_types::ApiError),
-        (status = 409, description = "The server is busy or already restores a backup", body = ferrofolio_types::ApiError),
+        (status = 409, description = "The server is busy, or a backup is being made or restored", body = ferrofolio_types::ApiError),
         (status = 422, description = "The backup cannot be used, or the confirmation that applies to this account is missing", body = ferrofolio_types::ApiError),
         (status = 429, description = "Too many attempts", body = ferrofolio_types::ApiError)
     ),
@@ -470,11 +481,11 @@ pub async fn restore_backup(
 async fn restore_running(state: AppState, user: CurrentUser, proof: Proof, backup: Backup) -> ApiResult<()> {
     let database = db::file(&state.config)?
         .ok_or_else(|| AppError::Conflict("an in-memory database cannot be restored".into()))?;
-    let _restoring = state
+    let _running = state
         .backups
-        .restoring
+        .running
         .try_lock()
-        .map_err(|_| AppError::Conflict("a backup is already being restored".into()))?;
+        .map_err(|_| AppError::Conflict(RUNNING.into()))?;
     let copy = with_suffix(&database, RESTORING_LIVE);
     let restored = async {
         prepare(&backup.path, &copy).await.map_err(|e| {
@@ -485,9 +496,15 @@ async fn restore_running(state: AppState, user: CurrentUser, proof: Proof, backu
             );
             AppError::invalid(format!("this backup cannot be restored: {e:#}"))
         })?;
-        let _closed = state.gate.close(PATIENCE).await?;
+        let deadline = Instant::now() + PATIENCE;
+        // Before the gate closes: another process may hold it for long.
+        let _lock = tokio::time::timeout_at(deadline, lock_directory(&state.config))
+            .await
+            .map_err(|_| crate::maintenance::busy())??;
+        let _closed = state.gate.close(deadline).await?;
         ensure_still_proven(&mut *state.db.acquire().await?, user.session(), &proof).await?;
-        let current = create(&state.db, &state.config, Kind::Restore).await?;
+        ensure_still_admin(&state, &user).await?;
+        let current = create_locked(&state.db, &state.config, Kind::Restore).await?;
         db::replace_data(&state.config, &copy).await?;
         info!(
             backup = backup.name(),
@@ -504,6 +521,18 @@ async fn restore_running(state: AppState, user: CurrentUser, proof: Proof, backu
     .await;
     remove_copy(&copy);
     restored
+}
+
+async fn ensure_still_admin(state: &AppState, user: &CurrentUser) -> ApiResult<()> {
+    let is_admin: Option<bool> =
+        sqlx::query_scalar("SELECT is_admin FROM users WHERE id = ? AND status = 'active'")
+            .bind(user.id.to_string())
+            .fetch_optional(&state.db)
+            .await?;
+    match is_admin {
+        Some(is_admin) if is_admin || state.config.is_admin_user(&user.username) => Ok(()),
+        _ => Err(AppError::forbidden("admins only")),
+    }
 }
 
 /// Checks a copy of the backup and brings it up to date, so that whatever is
@@ -618,12 +647,14 @@ pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Lets one backup run at a time, so that every unfinished file found is one
 /// that a killed process left behind.
-async fn lock_directory(dir: &Path) -> anyhow::Result<Option<File>> {
+async fn lock_directory(config: &Config) -> anyhow::Result<Option<File>> {
+    let dir = dir(config);
+    create_private_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let lock = db::open_lock(&dir.join(".lock"))?;
     let lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await?;
     match lock {
         Ok(lock) => {
-            remove_partials(dir);
+            remove_partials(&dir);
             Ok(Some(lock))
         }
         Err(e) => {

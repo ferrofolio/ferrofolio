@@ -692,8 +692,8 @@ async fn transactions(
     if !instruments.is_empty() {
         let (db, market, gate) = (state.db.clone(), state.market.clone(), state.gate.clone());
         tokio::spawn(async move {
-            let _inside = gate.enter().await;
             for i in instruments {
+                let _inside = gate.enter().await;
                 crate::market::refresh_instrument(&db, &market, i).await;
             }
         });
