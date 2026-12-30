@@ -111,12 +111,14 @@ pub fn list(config: &Config) -> anyhow::Result<Vec<Backup>> {
 /// Writes and verifies a backup. It holds every change committed before the
 /// call; others can keep writing meanwhile.
 pub async fn create(pool: &SqlitePool, config: &Config, kind: Kind) -> anyhow::Result<Backup> {
-    let dir = dir(config);
-    create_private_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
-    let _lock = lock_directory(&dir).await?;
+    let _lock = lock_directory(config).await?;
+    create_locked(pool, config, kind).await
+}
 
+/// Like [`create`], for a caller that holds [`lock_directory`].
+async fn create_locked(pool: &SqlitePool, config: &Config, kind: Kind) -> anyhow::Result<Backup> {
     let created = Utc::now();
-    let path = dir.join(file_name(created, kind));
+    let path = dir(config).join(file_name(created, kind));
     let partial = with_suffix(&path, PARTIAL);
     let written = write(pool, &partial, &path).await;
     if written.is_err() {
@@ -278,11 +280,16 @@ fn until_due(backups: &[Backup], now: DateTime<Utc>, every: Duration) -> Duratio
 
 /// Makes the scheduled backup if it is due and returns how long to wait.
 pub async fn run_due(pool: &SqlitePool, config: &Config, every: Duration) -> anyhow::Result<Duration> {
-    let wait = until_due(&list(config)?, Utc::now(), every);
-    if !wait.is_zero() {
-        return Ok(wait);
+    let wait = || anyhow::Ok(until_due(&list(config)?, Utc::now(), every));
+    if !wait()?.is_zero() {
+        return wait();
     }
-    let backup = create(pool, config, Kind::Scheduled).await?;
+    let _lock = lock_directory(config).await?;
+    // Another server on the same data may have been faster.
+    if !wait()?.is_zero() {
+        return wait();
+    }
+    let backup = create_locked(pool, config, Kind::Scheduled).await?;
     info!(backup = backup.name(), bytes = backup.size, "database backed up");
     prune_or_warn(config, &backup);
     Ok(every)
@@ -492,12 +499,14 @@ pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 
 /// Lets one backup run at a time, so that every unfinished file found is one
 /// that a killed process left behind.
-async fn lock_directory(dir: &Path) -> anyhow::Result<Option<File>> {
+async fn lock_directory(config: &Config) -> anyhow::Result<Option<File>> {
+    let dir = dir(config);
+    create_private_dir(&dir).with_context(|| format!("cannot create {}", dir.display()))?;
     let lock = db::open_lock(&dir.join(".lock"))?;
     let lock = tokio::task::spawn_blocking(move || lock.lock().map(|()| lock)).await?;
     match lock {
         Ok(lock) => {
-            remove_partials(dir);
+            remove_partials(&dir);
             Ok(Some(lock))
         }
         Err(e) => {
@@ -551,6 +560,19 @@ pub(crate) fn parent(path: &Path) -> &Path {
 }
 
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Ok(link) = fs::symlink_metadata(path)
+        && link.is_symlink()
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Its target's owner gets the files that a command run as root writes.
+        let trusted = link.uid() == 0 || owner(parent(path)).is_some_and(|(uid, _)| uid == link.uid());
+        if !trusted {
+            return Err(std::io::Error::other(
+                "it is a symbolic link of someone who does not own the data directory",
+            ));
+        }
+    }
     if path.is_dir() {
         return Ok(());
     }
