@@ -76,24 +76,7 @@ jobs:
       - if: needs.changes.outputs.web == 'true'
         run: cargo test -p ferrofolio-web --locked
 
-  web:
-    name: Build web UI
-    needs: changes
-    if: needs.changes.outputs.web == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - name: Install Trunk
-        run: curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.22.2/trunk-x86_64-unknown-linux-gnu.tar.gz | tar xz -C /usr/local/bin
-      - run: trunk build --release --locked
-        working-directory: web
-
+  # Also builds the web UI, with the same command as the web image.
   demo:
     name: Cloudflare demo
     needs: changes
@@ -117,7 +100,7 @@ jobs:
   # check branch protection can require.
   passed:
     name: CI passed
-    needs: [changes, rust, web, demo, docker]
+    needs: [changes, rust, demo, docker]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
@@ -132,7 +115,6 @@ jobs:
             {
               changes: "success",
               rust: expected("backend", "web"),
-              web: expected("web"),
               demo: expected("demo"),
               docker: expected("docker")
             } as $expected
