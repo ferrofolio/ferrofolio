@@ -270,7 +270,7 @@ pub fn OfflineNotice() -> impl IntoView {
                 >
                     <span>
                         {move || if unreachable.get() { t!("No connection to the server.") } else { t!("The server can be reached again.") }}
-                        {t!(" Last updated {time}", time)}
+                        {t!(" Data as of {time}", time)}
                     </span>
                     <Button
                         variant=ButtonVariant::Outline
@@ -301,7 +301,7 @@ pub fn OfflineCard() -> impl IntoView {
                 <CardHeader>
                     <CardTitle>{t!("Without a connection")}</CardTitle>
                     <CardDescription>
-                        {t!("Stores the balances, holdings and bookings loaded last on this device, unencrypted. You can then see them even when the server cannot be reached. Signing out deletes them.")}
+                        {t!("Keeps the most recently loaded balances, holdings and bookings on this device, unencrypted. You can then see them even when the server cannot be reached. Signing out deletes them.")}
                     </CardDescription>
                 </CardHeader>
                 <CardContent class="flex items-center justify-between gap-4 text-sm">

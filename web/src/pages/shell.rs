@@ -350,7 +350,7 @@ pub fn Shell() -> impl IntoView {
                 }
                 Err(e) if e.is_unauthorized() => session.signed_out(),
                 Err(e) => logout_error.set(Some(Problem::from(e).prefixed(t!(
-                    "Signing out failed; only the data stored on this device is deleted"
+                    "Signing out failed; only the data stored on this device was deleted"
                 )))),
             }
         });
