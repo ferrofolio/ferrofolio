@@ -40,6 +40,8 @@
 - **Accounts and savings goals.** Keep balances by hand and see what the money
   is for: goals with a target and a priority draw on one or more accounts, and
   goals that share an account split it by target or by your own weights.
+- **Bank sync.** Balances and bookings through
+  [Enable Banking](https://enablebanking.com), with each user's own application.
 - **CSV import and export.** Broker exports (buys, sells, dividends) and bank
   statements, with a preview, column detection in German and English, and no
   duplicates when a file is imported twice. Every account, and the whole
@@ -48,13 +50,13 @@
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
 - **Demo mode.** A public demo with sample data that resets itself.
 
-Planned: bank sync via [Enable Banking](https://enablebanking.com), plugins
-for extra data sources (e.g. Scalable Capital) as sandboxed WebAssembly
-components or sidecar processes, and optional per-portfolio encryption with
-keys bound to the members' logins.
+Planned, in this order: an admin area in the web UI, plugins for extra data
+sources (e.g. Scalable Capital) as sandboxed WebAssembly components or sidecar
+processes, more analysis (income, spending, taxes), optional per-portfolio
+encryption with keys bound to the members' logins, and finally the mobile apps.
+See the [milestones](https://github.com/ferrofolio/ferrofolio/milestones).
 
-> Status: early development. Milestones M1 and M2 (logins, sharing, accounts,
-> savings goals, investments, automatic prices) are done; expect breaking changes.
+> Status: early development; expect breaking changes.
 
 ## Screenshots
 
