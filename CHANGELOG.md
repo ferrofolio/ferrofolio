@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.4.0](https://github.com/ferrofolio/ferrofolio/compare/v0.3.0...v0.4.0) (2026-12-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* **auth:** ask for confirmation before linking single sign-on ([#84](https://github.com/ferrofolio/ferrofolio/issues/84))
+* **auth:** ask for confirmation before adding a passkey ([#83](https://github.com/ferrofolio/ferrofolio/issues/83))
+* end bank consents before a portfolio is deleted ([#70](https://github.com/ferrofolio/ferrofolio/issues/70))
+
+### Features
+
+* **auth:** ask for confirmation before adding a passkey ([#83](https://github.com/ferrofolio/ferrofolio/issues/83)) ([b14b149](https://github.com/ferrofolio/ferrofolio/commit/b14b149eeda9bff937aa01530ba7349835dda612f1afc78749f353e32eddaf4e))
+* end bank consents before a portfolio is deleted ([#70](https://github.com/ferrofolio/ferrofolio/issues/70)) ([41ee6d5](https://github.com/ferrofolio/ferrofolio/commit/41ee6d53a48bf16042e9b52d3480c4e9fe2eba82035c06746165ca682c3bfe36))
+* **web:** change the password in the settings ([#71](https://github.com/ferrofolio/ferrofolio/issues/71)) ([6d2a930](https://github.com/ferrofolio/ferrofolio/commit/6d2a93068dfd3069445ab64c6b929e8deef33d0d478f503493075403db41136b))
+
+
+### Bug fixes
+
+* **auth:** ask for confirmation before linking single sign-on ([#84](https://github.com/ferrofolio/ferrofolio/issues/84)) ([7926f4d](https://github.com/ferrofolio/ferrofolio/commit/7926f4d1b54625f67a32d9673e8582f694bca10261ceb69f255ebe129d4ab0f7))
+* **auth:** limit parallel password checks and guesses ([#73](https://github.com/ferrofolio/ferrofolio/issues/73)) ([b9e2ecf](https://github.com/ferrofolio/ferrofolio/commit/b9e2ecfc3aa721a6e557cd4e739a7837b6b5f70c92ca488cc3066934b68bbfd1))
+* keep prices and exchange rates coming after an outage ([#74](https://github.com/ferrofolio/ferrofolio/issues/74)) ([08489e6](https://github.com/ferrofolio/ferrofolio/commit/08489e61ec310304dd42015c7a41eab09e89570bc3b30e10792f982778af06b5))
+* keep the amounts of low-priced units exact ([#76](https://github.com/ferrofolio/ferrofolio/issues/76)) ([e141917](https://github.com/ferrofolio/ferrofolio/commit/e1419173d3a270882af7ab1c06e0e29adb0116c48748930bdcf49e01be0facfc))
+* let columns be chosen when the import does not know them ([#77](https://github.com/ferrofolio/ferrofolio/issues/77)) ([d20505e](https://github.com/ferrofolio/ferrofolio/commit/d20505e2d7f6ee1a2196d9c3b1fa573f7e7f275a8d1cd5a513273b25e01f60c9))
+* refuse dates and amounts beyond anything real ([#75](https://github.com/ferrofolio/ferrofolio/issues/75)) ([eab9257](https://github.com/ferrofolio/ferrofolio/commit/eab9257aecdb5b9d2119db9bdf9a7bcaf51e1505894df1da988281acba683681))
+* refuse positions in the import preview that cannot be added ([#85](https://github.com/ferrofolio/ferrofolio/issues/85)) ([f6d80ac](https://github.com/ferrofolio/ferrofolio/commit/f6d80ac2c084234933d660dc7368fd4307ffdc09f1364ea3d519eaf6cdb362a3))
+* **server:** check sales in the import preview by day ([#82](https://github.com/ferrofolio/ferrofolio/issues/82)) ([8756422](https://github.com/ferrofolio/ferrofolio/commit/87564223e79faec1838396f6dd2d23f6da6311a9e12f32cdb742bb375a94e2d7))
+* **web:** ask before something is deleted ([#78](https://github.com/ferrofolio/ferrofolio/issues/78)) ([04bd326](https://github.com/ferrofolio/ferrofolio/commit/04bd326014b53b1b041dfeee86747d0bf75648d5feca6495fde67873dbaf3059))
+* **web:** mark the invalid field in the savings goal form ([#72](https://github.com/ferrofolio/ferrofolio/issues/72)) ([c17a8ba](https://github.com/ferrofolio/ferrofolio/commit/c17a8ba8ae21a50c5f423937cfd1160bfc26f4b7263d96a1fcff25645073e785))
+* **web:** say when the purchase cost is missing for the depot gain ([#69](https://github.com/ferrofolio/ferrofolio/issues/69)) ([9626745](https://github.com/ferrofolio/ferrofolio/commit/9626745cc15fa55c7cc62b3521949650246aa5edba2943dda736fd610ec46f26))
+* **web:** show the right sign for a change from a negative balance ([#79](https://github.com/ferrofolio/ferrofolio/issues/79)) ([2586018](https://github.com/ferrofolio/ferrofolio/commit/2586018ed76b8c4b8d487bcbd7977a6ae2895762a2827bfbb7e5300c231dcc6f))
+* **web:** work out the depot gain in percent per currency ([#68](https://github.com/ferrofolio/ferrofolio/issues/68)) ([e123f2e](https://github.com/ferrofolio/ferrofolio/commit/e123f2e243281b32207f7beeb20c097817b373d97cf0c1a1f7adbd7d92e13820))
+
 ## [0.3.0](https://github.com/ferrofolio/ferrofolio/compare/v0.2.0...v0.3.0) (2026-12-25)
 
 
