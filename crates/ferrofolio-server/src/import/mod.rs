@@ -517,43 +517,46 @@ async fn transactions(
                     out.push(error(r, format!("{name} is not in this account")));
                     continue;
                 }
-                let created = if dry_run {
+                let new = CreateHolding {
+                    name: name.clone(),
+                    isin: t.isin.clone(),
+                    symbol: None,
+                    asset_class: guess_class(&name),
+                    quantity: Decimal::ZERO,
+                    cost_basis: None,
+                    // Until quotes arrive, the trade's price.
+                    price: t.price,
+                    price_as_of: t.price.map(|_| t.day),
+                    price_mode: Some(PriceMode::Auto),
+                };
+                let added = if dry_run {
                     // A stand-in id, so rows naming the position by ISIN or
                     // by name count its units together.
-                    Some(Uuid::now_v7())
+                    crate::investments::check_holding(new).map(|_| Uuid::now_v7())
                 } else {
-                    let req = CreateHolding {
-                        name: name.clone(),
-                        isin: t.isin.clone(),
-                        symbol: None,
-                        asset_class: guess_class(&name),
-                        quantity: Decimal::ZERO,
-                        cost_basis: None,
-                        // Until quotes arrive, the trade's price.
-                        price: t.price,
-                        price_as_of: t.price.map(|_| t.day),
-                        price_mode: Some(PriceMode::Auto),
-                    };
-                    match crate::investments::insert_holding(state, account, req).await {
-                        Ok((h, instrument)) => {
+                    crate::investments::insert_holding(state, account, new)
+                        .await
+                        .map(|(h, instrument)| {
                             created.push((h, name.clone()));
                             instruments.extend(instrument);
-                            Some(h)
-                        }
-                        Err(e) => {
-                            out.push(error(r, format!("cannot add the position: {e}")));
-                            continue;
-                        }
+                            h
+                        })
+                };
+                let holding = match added {
+                    Ok(h) => Some(h),
+                    Err(e) => {
+                        out.push(error(r, format!("cannot add the position: {e}")));
+                        continue;
                     }
                 };
                 new_positions.push(name.clone());
                 if let Some(i) = &t.isin {
-                    by_isin.insert(i.clone(), created);
+                    by_isin.insert(i.clone(), holding);
                 }
                 if let Some(n) = &t.name {
-                    by_name.insert(n.to_lowercase(), (created, t.isin.clone()));
+                    by_name.insert(n.to_lowercase(), (holding, t.isin.clone()));
                 }
-                created
+                holding
             }
         };
         if let Some((name, _)) = holding.and_then(|h| by_hand.get(&h))

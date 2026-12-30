@@ -138,6 +138,13 @@ fn message_text(m: &str) -> String {
         format!("am {day} waren nur {held} Stück im Bestand, nicht {rest}")
     } else if let Some(name) = m.strip_suffix(" is not in this account") {
         format!("{name} ist nicht in diesem Depot")
+    } else if m == "cannot add the position: name is longer than 120 characters" {
+        "Name ist länger als 120 Zeichen".into()
+    } else if let Some(isin) = m
+        .strip_prefix("cannot add the position: ")
+        .and_then(|m| m.strip_suffix(" is not a valid ISIN"))
+    {
+        format!("{isin} ist keine gültige ISIN")
     } else if m == "the position's quantity and cost are too far apart" {
         "Stückzahl und Einstand der Position passen nicht zusammen".into()
     } else if m == "set the purchase cost of the position before recording transactions" {
@@ -553,7 +560,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_say_which_figure_is_too_large() {
+    fn rows_say_in_german_why_they_are_refused() {
         for (message, text) in [
             (
                 "\"1000000000000000\" is too large",
@@ -561,6 +568,14 @@ mod tests {
             ),
             ("amount is too large", "Betrag ist zu groß"),
             ("price is too large", "Kurs ist zu groß"),
+            (
+                "cannot add the position: US0378331006 is not a valid ISIN",
+                "US0378331006 ist keine gültige ISIN",
+            ),
+            (
+                "cannot add the position: name is longer than 120 characters",
+                "Name ist länger als 120 Zeichen",
+            ),
         ] {
             assert_eq!(message_text(message), text);
         }

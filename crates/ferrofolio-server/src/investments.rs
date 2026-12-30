@@ -301,6 +301,24 @@ pub async fn create_holding(
     Ok((StatusCode::CREATED, Json(holding)))
 }
 
+/// Cleans the fields of a new position, or says why it cannot be added.
+pub(crate) fn check_holding(req: CreateHolding) -> ApiResult<CreateHolding> {
+    let name = clean_name("name", &req.name, 120)?;
+    let quantity = non_negative("quantity", Some(req.quantity))?.unwrap_or_default();
+    let cost_basis = non_negative("cost_basis", req.cost_basis)?;
+    let price = non_negative("price", req.price)?;
+    Ok(CreateHolding {
+        name,
+        quantity,
+        cost_basis,
+        price,
+        price_as_of: price.map(|_| day_or_today(req.price_as_of)).transpose()?,
+        isin: clean_isin(req.isin.as_deref())?,
+        symbol: clean_optional("symbol", req.symbol.as_deref(), 20)?,
+        ..req
+    })
+}
+
 /// Validates and adds a position to an account the caller may edit.
 /// Returns the instrument whose quotes are to be fetched, if any.
 pub(crate) async fn insert_holding(
@@ -308,20 +326,14 @@ pub(crate) async fn insert_holding(
     account_id: Uuid,
     req: CreateHolding,
 ) -> ApiResult<(Uuid, Option<Uuid>)> {
-    let name = clean_name("name", &req.name, 120)?;
-    let quantity = non_negative("quantity", Some(req.quantity))?.unwrap_or_default();
-    let cost = non_negative("cost_basis", req.cost_basis)?;
-    let price = non_negative("price", req.price)?;
-    let as_of = price.map(|_| day_or_today(req.price_as_of)).transpose()?;
-    let isin = clean_isin(req.isin.as_deref())?;
-    let symbol = clean_optional("symbol", req.symbol.as_deref(), 20)?;
-    let mode = req.price_mode.unwrap_or_default();
+    let new = check_holding(req)?;
+    let mode = new.price_mode.unwrap_or_default();
     let instrument = crate::market::ensure_instrument(
         &state.db,
-        isin.as_deref(),
-        symbol.as_deref(),
-        req.asset_class,
-        &name,
+        new.isin.as_deref(),
+        new.symbol.as_deref(),
+        new.asset_class,
+        &new.name,
     )
     .await?;
     let holding_id = Uuid::now_v7();
@@ -332,14 +344,14 @@ pub(crate) async fn insert_holding(
     )
     .bind(holding_id.to_string())
     .bind(account_id.to_string())
-    .bind(&name)
-    .bind(&isin)
-    .bind(&symbol)
-    .bind(to_db(&req.asset_class))
-    .bind(quantity.to_string())
-    .bind(cost.map(|c| c.to_string()))
-    .bind(price.map(|p| p.to_string()))
-    .bind(as_of.map(|d| d.format("%Y-%m-%d").to_string()))
+    .bind(&new.name)
+    .bind(&new.isin)
+    .bind(&new.symbol)
+    .bind(to_db(&new.asset_class))
+    .bind(new.quantity.to_string())
+    .bind(new.cost_basis.map(|c| c.to_string()))
+    .bind(new.price.map(|p| p.to_string()))
+    .bind(new.price_as_of.map(|d| d.format("%Y-%m-%d").to_string()))
     .bind(instrument.map(|i| i.to_string()))
     .bind(to_db(&mode))
     .execute(&state.db)
