@@ -110,21 +110,19 @@ pub(crate) async fn ensure_known_schema(conn: &mut SqliteConnection) -> anyhow::
     Ok(())
 }
 
-/// Opens a lock file, without write access: another user may own it.
+/// Opens a lock file, without write access if it exists: another user may
+/// own it. A new one is never created through a symbolic link, which could
+/// make a command run as root write anywhere.
 pub(crate) fn open_lock(path: &Path) -> anyhow::Result<File> {
-    let context = || format!("cannot open {}", path.display());
-    match File::open(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        opened => return opened.with_context(context),
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => {
+            backup::share_owner(&file, backup::parent(path));
+            Ok(file)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => File::open(path),
+        Err(e) => Err(e),
     }
-    let file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path)
-        .with_context(context)?;
-    backup::inherit_owner(path);
-    Ok(file)
+    .with_context(|| format!("cannot open {}", path.display()))
 }
 
 fn lock_file(database: &Path) -> anyhow::Result<File> {

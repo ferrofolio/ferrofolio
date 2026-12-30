@@ -344,6 +344,9 @@ async fn swap(backup: &Path, incoming: &Path, database: &Path) -> anyhow::Result
         fs::remove_file(incoming)?;
     }
     let mut to = create_private_file(incoming)?;
+    if database.exists() {
+        share_owner(&to, database);
+    }
     std::io::copy(&mut File::open(backup)?, &mut to)?;
     to.sync_all()?;
     verify(incoming).await?;
@@ -409,22 +412,33 @@ fn remove_partials(dir: &Path) {
     }
 }
 
-/// Gives a new file or directory to the owner of the one it is in, so that
-/// commands run as root do not lock the server out.
-pub(crate) fn inherit_owner(path: &Path) {
+/// Whoever owns `path`, for files that a command run as root creates: they
+/// must not lock the server out.
+#[cfg(unix)]
+fn owner(path: &Path) -> Option<(u32, u32)> {
+    use std::os::unix::fs::MetadataExt;
+    let path = if path.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        path
+    };
+    fs::metadata(path).ok().map(|m| (m.uid(), m.gid()))
+}
+
+/// Gives a new file to the owner of `like`. Takes the open file, since its
+/// path may lead elsewhere by now.
+pub(crate) fn share_owner(file: &File, like: &Path) {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::{MetadataExt, chown};
-        let parent = path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
-        if let (Ok(own), Ok(parent)) = (fs::metadata(path), fs::metadata(parent))
-            && own.uid() != parent.uid()
-        {
-            let _ = chown(path, Some(parent.uid()), Some(parent.gid()));
+    if let Some((uid, gid)) = owner(like) {
+        use std::os::unix::fs::MetadataExt;
+        if file.metadata().is_ok_and(|m| m.uid() != uid) {
+            let _ = std::os::unix::fs::fchown(file, Some(uid), Some(gid));
         }
     }
+}
+
+pub(crate) fn parent(path: &Path) -> &Path {
+    path.parent().unwrap_or(path)
 }
 
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
@@ -436,7 +450,12 @@ fn create_private_dir(path: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(path)?;
-    inherit_owner(path);
+    #[cfg(unix)]
+    if let Some((uid, gid)) = owner(parent(path))
+        && owner(path).is_some_and(|(own, _)| own != uid)
+    {
+        let _ = std::os::unix::fs::lchown(path, Some(uid), Some(gid));
+    }
     Ok(())
 }
 
@@ -446,7 +465,7 @@ fn create_private_file(path: &Path) -> std::io::Result<File> {
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
     let file = options.open(path)?;
-    inherit_owner(path);
+    share_owner(&file, parent(path));
     Ok(file)
 }
 

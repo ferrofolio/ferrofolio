@@ -197,7 +197,7 @@ async fn the_command_line_creates_lists_verifies_and_restores() {
     let data = Data::new();
     let config = data.config(&[]);
     assert!(failure(data.cli(&["backup", "create"])).contains("there is no database"));
-    assert!(!data.database().exists());
+    assert_eq!(std::fs::read_dir(&data.0).unwrap().count(), 0);
 
     let pool = db::connect(&config).await.unwrap();
     add(&pool, "old").await;
@@ -339,6 +339,17 @@ async fn no_command_changes_the_database_during_a_restore() {
     }
     lock.unlock().unwrap();
     stdout(data.cli(&["invite"]));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_lock_is_not_created_through_a_symbolic_link() {
+    let data = Data::new();
+    let config = data.config(&[]);
+    let elsewhere = data.0.join("elsewhere");
+    std::os::unix::fs::symlink(&elsewhere, data.0.join("ferrofolio.db.lock")).unwrap();
+    assert!(db::lock_for_use(&config).is_err());
+    assert!(!elsewhere.exists());
 }
 
 #[tokio::test]

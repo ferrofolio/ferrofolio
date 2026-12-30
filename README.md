@@ -229,10 +229,10 @@ directory and keeps the last seven (`FERROFOLIO_BACKUP_INTERVAL`,
 `FERROFOLIO_BACKUP_KEEP`). It also makes a backup before an update changes the
 database, even if the schedule is off, and does not touch the database if that
 fails; the last seven of these are kept as well. Each backup is a full copy, so
-plan the disk space for it. Every backup is checked after it is
-written, and one that fails is logged as an error with the cause. The check, also
-of `backup verify`, finds damaged or cut-off files, but not a changed value
-inside an otherwise intact one.
+plan the disk space for it. Every backup is checked after it is written, and one
+that fails is logged as an error with the cause. The check, also of
+`backup verify`, finds damaged or cut-off files, but not a changed value inside
+an otherwise intact one.
 
 ```sh
 docker compose exec backend ferrofolio backup create         # kept until you delete it

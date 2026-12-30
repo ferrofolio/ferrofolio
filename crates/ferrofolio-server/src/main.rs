@@ -79,12 +79,7 @@ async fn main() -> anyhow::Result<()> {
 
     let command = cli.command.unwrap_or(Command::Serve);
     let _lock = match &command {
-        Command::Serve
-        | Command::Migrate
-        | Command::Invite { .. }
-        | Command::Backup {
-            command: BackupCommand::Create,
-        } => db::lock_for_use(&config)?,
+        Command::Serve | Command::Migrate | Command::Invite { .. } => db::lock_for_use(&config)?,
         Command::DemoSnapshot { .. } if std::env::var_os("FERROFOLIO_DATABASE_URL").is_some() => {
             db::lock_for_use(&config)?
         }
@@ -149,6 +144,7 @@ async fn run_backup(command: BackupCommand, config: &Config) -> anyhow::Result<(
     match command {
         BackupCommand::Create => {
             let pool = backup::open_source(config).await?;
+            let _lock = db::lock_for_use(config)?;
             let created = backup::create(&pool, config, backup::Kind::Manual).await;
             pool.close().await;
             println!("{}", created?.name());
