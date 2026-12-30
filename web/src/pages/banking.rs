@@ -1,5 +1,6 @@
 //! Bank connections (Enable Banking) on the Konten page.
 
+use crate::t;
 use ferrofolio_types::banking::{
     Bank, BankConnection, ConnectionStatus, Disconnected, EnableBankingApp, EnableBankingSetup, OpenConsent,
     SaveEnableBankingApp, StartConnection, StartedConnection, SyncReport,
@@ -10,22 +11,25 @@ use uuid::Uuid;
 
 use super::investments::local_time;
 use crate::api;
+use crate::format::date_format;
 use crate::problem::{Problem, backend_message};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, ProblemAlert, Select,
 };
 
-const COUNTRIES: [(&str, &str); 8] = [
-    ("DE", "Deutschland"),
-    ("AT", "Österreich"),
-    ("NL", "Niederlande"),
-    ("BE", "Belgien"),
-    ("FR", "Frankreich"),
-    ("ES", "Spanien"),
-    ("IT", "Italien"),
-    ("FI", "Finnland"),
-];
+fn countries() -> [(&'static str, &'static str); 8] {
+    [
+        ("DE", t!("Germany")),
+        ("AT", t!("Austria")),
+        ("NL", t!("Netherlands")),
+        ("BE", t!("Belgium")),
+        ("FR", t!("France")),
+        ("ES", t!("Spain")),
+        ("IT", t!("Italy")),
+        ("FI", t!("Finland")),
+    ]
+}
 
 /// `bank=connected&connection={id}` or `bank_error=…` in the hash route,
 /// set by the server after the bank's login.
@@ -48,12 +52,10 @@ fn outcome_from_hash() -> Option<Result<Option<Uuid>, Problem>> {
             }
             "bank_error" => {
                 return Some(Err(match v {
-                    "denied" => "Die Bank hat den Zugriff nicht freigegeben.".into(),
-                    "expired" => {
-                        "Die Anmeldung bei der Bank ist abgelaufen. Bitte noch einmal verbinden.".into()
-                    }
+                    "denied" => t!("The bank did not grant access.").into(),
+                    "expired" => t!("The sign-in at the bank has expired. Please connect again.").into(),
                     _ => Problem::in_log(
-                        "Die Verbindung zur Bank ist fehlgeschlagen. Den Grund nennt das Log des Backends.",
+                        t!("Connecting to the bank failed. The backend's log gives the reason."),
                         "connecting a bank failed",
                     ),
                 }));
@@ -99,25 +101,23 @@ async fn watch_first_sync(
         match (&c.last_sync_at, &c.last_error) {
             (None, Some(e)) => {
                 let _ = message.try_set(None);
-                let _ = error.try_set(Some(
-                    backend_message(e).prefixed("Der erste Abruf ist fehlgeschlagen"),
-                ));
+                let _ = error.try_set(Some(backend_message(e).prefixed(t!("The first sync failed"))));
             }
             _ => {
-                let _ = message.try_set(Some("Bank verbunden und abgerufen.".into()));
+                let _ = message.try_set(Some(t!("Bank connected and synced.").into()));
             }
         }
         return;
     }
     let _ = message.try_set(Some(
-        "Der erste Abruf dauert länger. Bitte die Seite später neu laden oder „Jetzt abrufen“ nutzen.".into(),
+        t!("The first sync is taking longer. Please reload the page later or use “Sync now”.").into(),
     ));
 }
 
 /// Where the bank's login sends the browser back: this page.
 fn return_to() -> Option<String> {
     let l = window().location();
-    Some(format!("{}{}#/konten", l.origin().ok()?, l.pathname().ok()?))
+    Some(format!("{}{}#/accounts", l.origin().ok()?, l.pathname().ok()?))
 }
 
 async fn start(pid: Uuid, bank_name: String, country: String) -> Result<(), api::Error> {
@@ -161,7 +161,7 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
     match outcome_from_hash() {
         Some(Ok(id)) => {
             message.set(Some(
-                "Bank verbunden. Kontostände und Umsätze werden gerade abgerufen.".into(),
+                t!("Bank connected. Balances and transactions are being fetched.").into(),
             ));
             // The first sync runs after the redirect; show its outcome.
             if let Some(id) = id {
@@ -180,12 +180,12 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Bankverbindungen"</CardTitle>
-                        <CardDescription>"Kontostände und Umsätze automatisch über Enable Banking"</CardDescription>
+                        <CardTitle>{t!("Bank connections")}</CardTitle>
+                        <CardDescription>{t!("Balances and transactions, fetched automatically through Enable Banking")}</CardDescription>
                     </div>
                     <Show when=move || can_edit && has_app()>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding.update(|a| *a = !*a))>
-                            {move || if adding.get() { "Abbrechen" } else { "Bank verbinden" }}
+                            {move || if adding.get() { t!("Cancel") } else { t!("Connect a bank") }}
                         </Button>
                     </Show>
                 </div>
@@ -197,7 +197,7 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                 {move || open_consents_notice(&open_consents.read()).map(|n| view! {
                     <div class="flex flex-wrap items-start justify-between gap-2 rounded-lg border px-4 py-3 text-sm">
                         <p role="status" class="min-w-0 flex-1 basis-56">{n}</p>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| open_consents.set(Vec::new()))>"Ausblenden"</Button>
+                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| open_consents.set(Vec::new()))>{t!("Hide")}</Button>
                     </div>
                 })}
                 <ErrorAlert message=error.into() />
@@ -208,10 +208,10 @@ pub fn BankConnections(pid: Uuid, can_edit: bool, reload_accounts: Callback<()>)
                 }}
                 {move || (adding.get() && has_app()).then(|| view! { <ConnectForm pid /> })}
                 {move || match connections.get() {
-                    None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+                    None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
                     Some(Err(e)) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some(Ok(list)) if list.is_empty() => view! {
-                        <p class="text-muted-foreground text-sm">"Noch keine Bank verbunden."</p>
+                        <p class="text-muted-foreground text-sm">{t!("No bank connected yet.")}</p>
                     }.into_any(),
                     Some(Ok(list)) => list
                         .into_iter()
@@ -242,15 +242,17 @@ fn open_consents_notice(open: &[OpenConsent]) -> Option<String> {
     let banks: Vec<String> = open
         .iter()
         .map(|c| match c.valid_until {
-            Some(v) => format!("{} (bis {})", c.bank_name, v.format("%d.%m.%Y")),
+            Some(v) => t!(
+                "{bank} (until {day})",
+                bank = c.bank_name,
+                day = v.format(date_format())
+            ),
             None => c.bank_name.clone(),
         })
         .collect();
-    Some(format!(
-        "Der Zugriff ließ sich über Enable Banking nicht beenden und gilt womöglich noch bei: {}. \
-         Viele Banken zeigen solche Zugriffe im Online-Banking an. Widerrufen kann sie dort, wer die \
-         Bank verbunden hat.",
-        banks.join(", ")
+    Some(t!(
+        "Access could not be ended through Enable Banking and may still be valid for: {banks}. Many banks list such access in their online banking, where the person who connected the bank can revoke it.",
+        banks = banks.join(", ")
     ))
 }
 
@@ -355,29 +357,29 @@ fn AppStatus(
         <div class="grid gap-2 rounded-lg border p-3 text-sm">
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="min-w-0">
-                    <span class="text-muted-foreground">"Deine Enable-Banking-Anwendung: "</span>
+                    <span class="text-muted-foreground">{t!("Your Enable Banking application: ")}</span>
                     <span class="font-medium">{label}</span>
                 </div>
                 <div class="flex flex-wrap gap-1">
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(check)>"Erneut prüfen"</Button>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(move |_| on_edit.run(()))>"Ändern"</Button>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(check)>{t!("Check again")}</Button>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(move |_| on_edit.run(()))>{t!("Change")}</Button>
                     <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(remove)>
-                        {move || if confirm_remove.get() { "Wirklich entfernen?" } else { "Entfernen" }}
+                        {move || if confirm_remove.get() { t!("Really remove?") } else { t!("Remove") }}
                     </Button>
                 </div>
             </div>
-            <div class="text-muted-foreground text-xs">{format!("geprüft {}", local_time(&app.checked_at))}</div>
+            <div class="text-muted-foreground text-xs">{t!("checked {time}", time = local_time(&app.checked_at))}</div>
             {move || confirm_remove.get().then(|| view! {
-                <p class="text-xs">"Entfernen trennt auch die Banken, die du damit verbunden hast. Die Konten bleiben."</p>
+                <p class="text-xs">{t!("Removing it also disconnects the banks you connected with it. The accounts stay.")}</p>
             })}
             {(app.active == Some(false)).then(|| view! {
                 <p class="text-destructive text-xs">
-                    "Die Anwendung ist noch nicht aktiv. Aktiviere sie im Enable-Banking-Control-Panel mit „Activate by linking accounts“ und verknüpfe dort deine Konten."
+                    {t!("The application is not active yet. Activate it in the Enable Banking control panel with “Activate by linking accounts” and link your accounts there.")}
                 </p>
             })}
             {(!app.redirect_registered).then(|| view! {
                 <p class="text-destructive text-xs">
-                    "Diese Rückleitungsadresse ist bei der Anwendung nicht eingetragen, die Bank kann dich sonst nicht zurückschicken: "
+                    {t!("This redirect URL is not registered with the application, so the bank cannot send you back: ")}
                     <code class="break-all">{redirect_url.clone()}</code>
                 </p>
             })}
@@ -430,15 +432,15 @@ fn parse_key_file(name: &str, text: &str) -> Option<KeyFile> {
 async fn read_key_file(file: &web_sys::File) -> Result<KeyFile, String> {
     let name = file.name();
     if file.size() > 1024.0 * 1024.0 {
-        return Err(format!("„{name}“ ist zu groß für eine Schlüsseldatei."));
+        return Err(t!("“{name}” is too large for a key file.", name));
     }
     let text = wasm_bindgen_futures::JsFuture::from(file.text())
         .await
         .ok()
         .and_then(|t| t.as_string())
-        .ok_or_else(|| format!("„{name}“ ließ sich nicht lesen."))?;
+        .ok_or_else(|| t!("“{name}” could not be read.", name))?;
     parse_key_file(&name, &text).ok_or_else(|| {
-        format!("„{name}“ enthält keinen gültigen privaten Schlüssel. Wähle die .pem-Datei, die der Browser nach „Register“ heruntergeladen hat.")
+        t!("“{name}” does not contain a valid private key. Choose the .pem file the browser downloaded after “Register”.", name)
     })
 }
 
@@ -486,12 +488,16 @@ fn AppForm(
                 .try_with_untracked(|id| id.trim().is_empty())
                 .unwrap_or(true);
             let status = match (&found.app_id, id_missing) {
-                (Some(_), _) => "Application-ID und Schlüssel übernommen.",
+                (Some(_), _) => t!("Application ID and key taken from the file."),
                 (None, true) => {
-                    "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte trag sie unten ein."
+                    t!(
+                        "Key taken from the file. The file name contains no application ID, please enter it below."
+                    )
                 }
                 (None, false) => {
-                    "Schlüssel übernommen. Der Dateiname enthält keine Application-ID, bitte prüfe, ob die eingetragene passt."
+                    t!(
+                        "Key taken from the file. The file name contains no application ID, please check that the one entered matches."
+                    )
                 }
             };
             if let Some(id) = found.app_id {
@@ -528,64 +534,64 @@ fn AppForm(
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=submit>
             <div class="grid gap-2 text-sm">
-                <p class="font-medium">"Eigene Enable-Banking-Anwendung einrichten"</p>
+                <p class="font-medium">{t!("Set up your own Enable Banking application")}</p>
                 <p class="text-muted-foreground">
-                    "Die Konten werden über Enable Banking abgerufen. Dafür brauchst du ein eigenes, kostenloses Konto dort. Im kostenlosen, eingeschränkten Modus liest eine Anwendung nur die Konten, die du selbst mit ihr verknüpft hast."
+                    {t!("Accounts are fetched through Enable Banking. You need your own free account there. In the free, restricted mode an application only reads the accounts you have linked to it yourself.")}
                 </p>
                 <ol class="text-muted-foreground list-decimal space-y-1 pl-5">
                     <li>
-                        "Melde dich bei "
+                        {t!("Sign in to ")}
                         <a class="underline" href="https://enablebanking.com/sign-in" target="_blank" rel="noopener noreferrer">"enablebanking.com"</a>
-                        " an und lege unter „"
+                        {t!(" and, under “")}
                         <a class="underline" href="https://enablebanking.com/cp/applications" target="_blank" rel="noopener noreferrer">"API applications"</a>
-                        "“ eine Anwendung mit der Umgebung „Production“ an. Wähle „Generate in the browser“ für den Schlüssel."
+                        {t!("”, create an application for the “Production” environment. Choose “Generate in the browser” for the key.")}
                     </li>
                     <li>
-                        "Trag als „Allowed redirect URL“ genau diese Adresse ein: "
+                        {t!("Enter exactly this address as the “Allowed redirect URL”: ")}
                         <code class="text-foreground break-all">{redirect_url.clone()}</code>
                     </li>
-                    <li>"Nach „Register“ lädt der Browser eine .pem-Datei herunter. Sie ist der private Schlüssel, ihr Name ist die Application-ID."</li>
-                    <li>"Aktiviere die Anwendung mit „Activate by linking accounts“ und verknüpfe alle Konten, die du abrufen willst."</li>
-                    <li>"Lade die .pem-Datei hier über „Zertifikat hochladen“ hoch und speichere. Danach verbindest du deine Bank noch einmal über ferrofolio."</li>
+                    <li>{t!("After “Register” the browser downloads a .pem file. It is the private key, and its name is the application ID.")}</li>
+                    <li>{t!("Activate the application with “Activate by linking accounts” and link all accounts you want to sync.")}</li>
+                    <li>{t!("Upload the .pem file here with “Upload certificate” and save. Then connect your bank once more through ferrofolio.")}</li>
                 </ol>
             </div>
             <div class="flex flex-wrap items-center gap-x-3 gap-y-2">
-                <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(choose_file)>"Zertifikat hochladen"</Button>
+                <Button variant=ButtonVariant::Outline disabled=pending on_click=Callback::new(choose_file)>{t!("Upload certificate")}</Button>
                 <input
                     node_ref=file_input
                     type="file"
                     accept=".pem,application/x-pem-file,text/plain"
                     class="hidden"
-                    aria-label="Zertifikat (.pem)"
+                    aria-label=t!("Certificate (.pem)")
                     on:change=read_file
                 />
                 <p role="status" class="text-muted-foreground min-w-0 flex-1 basis-56 text-sm break-words">
-                    {move || uploaded.get().unwrap_or("Application-ID und Schlüssel werden aus der Datei übernommen.")}
+                    {move || uploaded.get().unwrap_or(t!("The application ID and the key are taken from the file."))}
                 </p>
             </div>
             <ErrorAlert message=file_error.into() />
-            <Field label="Application-ID" r#for="eb_app_id">
-                <Input id="eb_app_id" value=app_id placeholder="z. B. 1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" autocomplete="off" required=true />
+            <Field label=t!("Application ID") r#for="eb_app_id">
+                <Input id="eb_app_id" value=app_id placeholder="1a2b3c4d-5e6f-7a8b-9c0d-1e2f3a4b5c6d" autocomplete="off" required=true />
             </Field>
-            <Field label="Privater Schlüssel" r#for="eb_key">
+            <Field label=t!("Private key") r#for="eb_key">
                 <textarea
                     id="eb_key"
                     class=KEY_CLASS
                     spellcheck="false"
                     autocomplete="off"
-                    placeholder=if has_app { "Leer lassen, um den gespeicherten Schlüssel zu behalten" } else { "-----BEGIN PRIVATE KEY----- …" }
+                    placeholder=if has_app { t!("Leave empty to keep the saved key") } else { "-----BEGIN PRIVATE KEY----- …" }
                     prop:value=move || key.get()
                     on:input=move |ev| key.set(event_target_value(&ev))
                 ></textarea>
             </Field>
             <p class="text-muted-foreground text-xs">
-                "Der Schlüssel wird vor dem Speichern bei Enable Banking geprüft und danach nicht mehr angezeigt."
+                {t!("The key is checked with Enable Banking before it is saved and is not shown again afterwards.")}
             </p>
             <ErrorAlert message=error.into() />
             <div class="flex flex-wrap gap-2">
-                <Button submit=true size=ButtonSize::Sm disabled=pending>"Prüfen und speichern"</Button>
+                <Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Check and save")}</Button>
                 {has_app.then(|| view! {
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| on_cancel.run(()))>"Abbrechen"</Button>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| on_cancel.run(()))>{t!("Cancel")}</Button>
                 })}
             </div>
         </form>
@@ -608,22 +614,22 @@ fn ConnectionRow(
     let days_left = connection.valid_until.map(|v| (v - now).num_days());
     let (badge, variant) = match connection.status {
         ConnectionStatus::Active if days_left.is_some_and(|d| d < 14) => {
-            ("läuft bald ab", BadgeVariant::Destructive)
+            (t!("expires soon"), BadgeVariant::Destructive)
         }
-        ConnectionStatus::Active => ("aktiv", BadgeVariant::Secondary),
-        ConnectionStatus::Expired => ("abgelaufen", BadgeVariant::Destructive),
-        ConnectionStatus::Error | ConnectionStatus::Pending => ("Fehler", BadgeVariant::Destructive),
+        ConnectionStatus::Active => (t!("active"), BadgeVariant::Secondary),
+        ConnectionStatus::Expired => (t!("expired"), BadgeVariant::Destructive),
+        ConnectionStatus::Error | ConnectionStatus::Pending => (t!("Error"), BadgeVariant::Destructive),
     };
     let details = [
         connection
             .valid_until
-            .map(|v| format!("Zugriff bis {}", v.format("%d.%m.%Y"))),
+            .map(|v| t!("access until {day}", day = v.format(date_format()))),
         connection
             .last_sync_at
-            .map(|t| format!("zuletzt abgerufen {}", local_time(&t))),
+            .map(|t| t!("last synced {time}", time = local_time(&t))),
         connection
             .paused_until
-            .map(|t| format!("pausiert bis {}", local_time(&t))),
+            .map(|t| t!("paused until {time}", time = local_time(&t))),
     ]
     .into_iter()
     .flatten()
@@ -651,9 +657,9 @@ fn ConnectionRow(
             {
                 Ok(r) => {
                     let _ = message.try_set(Some(match r.bookings {
-                        0 => "Abgerufen, keine neuen Umsätze.".to_owned(),
-                        1 => "Abgerufen, 1 neuer Umsatz.".to_owned(),
-                        n => format!("Abgerufen, {n} neue Umsätze."),
+                        0 => t!("Synced, no new transactions.").to_owned(),
+                        1 => t!("Synced, 1 new transaction.").to_owned(),
+                        n => t!("Synced, {n} new transactions.", n),
                     }));
                     let _ = error.try_set(None);
                 }
@@ -697,7 +703,7 @@ fn ConnectionRow(
             {
                 Ok(d) => {
                     let _ = message.try_set(Some(
-                        "Verbindung getrennt. Die Konten bleiben mit ihren Daten erhalten.".into(),
+                        t!("Connection removed. The accounts keep their data.").into(),
                     ));
                     let _ = error.try_set(None);
                     open_consents.add(d.open_consents);
@@ -720,11 +726,11 @@ fn ConnectionRow(
                 <Show when=move || can_edit>
                     <div class="flex flex-wrap gap-1">
                         {(!renew_needed).then(|| view! {
-                            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=busy on_click=Callback::new(sync)>"Jetzt abrufen"</Button>
+                            <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=busy on_click=Callback::new(sync)>{t!("Sync now")}</Button>
                         })}
-                        <Button variant=if renew_needed { ButtonVariant::Default } else { ButtonVariant::Ghost } size=ButtonSize::Sm disabled=busy on_click=Callback::new(renew.clone())>"Erneuern"</Button>
+                        <Button variant=if renew_needed { ButtonVariant::Default } else { ButtonVariant::Ghost } size=ButtonSize::Sm disabled=busy on_click=Callback::new(renew.clone())>{t!("Renew")}</Button>
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=busy on_click=Callback::new(disconnect)>
-                            {move || if confirming.get() { "Wirklich trennen?" } else { "Trennen" }}
+                            {move || if confirming.get() { t!("Really disconnect?") } else { t!("Disconnect") }}
                         </Button>
                     </div>
                 </Show>
@@ -733,7 +739,7 @@ fn ConnectionRow(
             {(!accounts.is_empty()).then(|| view! { <div class="text-sm wrap-anywhere">{accounts}</div> })}
             {older_missing.then(|| view! {
                 <p class="text-xs">
-                    "Ältere Umsätze können noch fehlen: Banken geben sie nur kurz nach der Anmeldung heraus. „Erneuern“ holt alles, was die Bank noch hat."
+                    {t!("Older transactions may still be missing: banks only hand them out shortly after you sign in. “Renew” fetches everything the bank still has.")}
                 </p>
             })}
             {connection.last_error.as_deref().map(|e| view! { <ProblemAlert problem=backend_message(e) /> })}
@@ -761,7 +767,7 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
         move |_, _, _| chosen.set(String::new()),
         false,
     );
-    let countries: Vec<(String, String)> = COUNTRIES
+    let countries: Vec<(String, String)> = countries()
         .iter()
         .map(|(c, n)| ((*c).to_owned(), (*n).to_owned()))
         .collect();
@@ -777,7 +783,7 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
             Some((c, Ok(list))) if c == country && list.iter().any(|b| b.name == bank)
         );
         if !listed {
-            error.set(Some("Bitte eine Bank auswählen.".into()));
+            error.set(Some(t!("Please choose a bank.").into()));
             return;
         }
         pending.set(true);
@@ -790,12 +796,12 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2 sm:items-end" on:submit=submit>
-            <Field label="Land" r#for="eb_country"><Select id="eb_country" value=country options=countries /></Field>
-            <Field label="Suche" r#for="eb_search"><Input id="eb_search" value=search placeholder="z. B. Sparkasse" /></Field>
+            <Field label=t!("Country") r#for="eb_country"><Select id="eb_country" value=country options=countries /></Field>
+            <Field label=t!("Search") r#for="eb_search"><Input id="eb_search" value=search placeholder=t!("e.g. Sparkasse") /></Field>
             <div class="sm:col-span-2">
                 {move || match banks.get() {
-                    Some((c, _)) if c != country.get() => view! { <p class="text-muted-foreground text-sm">"Lade Banken …"</p> }.into_any(),
-                    None => view! { <p class="text-muted-foreground text-sm">"Lade Banken …"</p> }.into_any(),
+                    Some((c, _)) if c != country.get() => view! { <p class="text-muted-foreground text-sm">{t!("Loading banks …")}</p> }.into_any(),
+                    None => view! { <p class="text-muted-foreground text-sm">{t!("Loading banks …")}</p> }.into_any(),
                     Some((_, Err(e))) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some((_, Ok(list))) => {
                         let needle = search.get().to_lowercase();
@@ -805,17 +811,17 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
                             .take(50)
                             .collect();
                         if shown.is_empty() {
-                            return view! { <p class="text-muted-foreground text-sm">"Keine Bank gefunden."</p> }.into_any();
+                            return view! { <p class="text-muted-foreground text-sm">{t!("No bank found.")}</p> }.into_any();
                         }
                         view! {
-                            <div class="grid max-h-64 gap-1 overflow-y-auto" role="listbox" aria-label="Banken">
+                            <div class="grid max-h-64 gap-1 overflow-y-auto" role="listbox" aria-label=t!("Banks")>
                                 {shown.into_iter().map(|b| {
                                     let name = b.name.clone();
                                     let selected = Signal::derive({
                                         let name = name.clone();
                                         move || chosen.get() == name
                                     });
-                                    let days = b.max_consent_days.map(|d| format!("Zugriff bis {d} Tage")).unwrap_or_default();
+                                    let days = b.max_consent_days.map(|d| t!("access for up to {d} days", d)).unwrap_or_default();
                                     view! {
                                         <button
                                             type="button"
@@ -841,10 +847,10 @@ fn ConnectForm(pid: Uuid) -> impl IntoView {
                 }}
             </div>
             <p class="text-muted-foreground text-xs sm:col-span-2">
-                "Du meldest dich bei deiner Bank an und gibst den Lesezugriff frei. Konten mit gleicher IBAN werden übernommen, die übrigen neu angelegt."
+                {t!("You sign in at your bank and grant read access. Accounts with the same IBAN are reused, the others are created.")}
             </p>
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-2"><Button submit=true size=ButtonSize::Sm disabled=pending>"Weiter zur Bank"</Button></div>
+            <div class="sm:col-span-2"><Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Continue to the bank")}</Button></div>
         </form>
     }
 }
@@ -886,7 +892,7 @@ MC4CAQAwBQYDK2VwBCIEIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB
         ])
         .unwrap();
         assert!(
-            notice.contains(": Testbank (bis 12.03.2027), Andere Bank."),
+            notice.contains(": Testbank (until 12 Mar 2027), Andere Bank."),
             "{notice}"
         );
     }

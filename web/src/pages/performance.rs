@@ -1,5 +1,6 @@
 //! Return figures of the securities: TTWROR and XIRR.
 
+use crate::t;
 use ferrofolio_types::portfolio::{PerformanceMetrics, PerformanceRange, PortfolioPerformance};
 use leptos::prelude::*;
 use rust_decimal::Decimal;
@@ -9,7 +10,7 @@ use super::depots::Shown;
 use super::detail::segmented;
 use super::investments::signed;
 use crate::api;
-use crate::format::{amount, money};
+use crate::format::{amount, date_format, money, percent};
 use crate::ui::{Card, CardContent, CardDescription, CardHeader, CardTitle, ProblemAlert};
 
 fn range_key(r: PerformanceRange) -> &'static str {
@@ -52,7 +53,7 @@ fn pct(p: Option<Decimal>) -> (String, &'static str) {
             } else {
                 ""
             };
-            (format!("{sign}{} %", amount(p)), class)
+            (format!("{sign}{}", percent(&amount(p))), class)
         }
     }
 }
@@ -72,14 +73,14 @@ pub fn metric_tiles(m: &PerformanceMetrics) -> impl IntoView + use<> {
     let annual = m.ttwror_annualized.map(|a| pct(Some(a)));
     view! {
         <div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {tile("TTWROR", "Zeitgewichtete Rendite: unabhängig davon, wann und wie viel eingezahlt wurde", pct(m.ttwror))}
+            {tile("TTWROR", t!("Time-weighted return: independent of when and how much was paid in"), pct(m.ttwror))}
             {match annual {
-                Some(a) => tile("TTWROR p. a.", "Zeitgewichtete Rendite pro Jahr", a).into_any(),
-                None => tile("XIRR p. a.", "Interner Zinsfuß: die Rendite des Geldes, so wie es tatsächlich eingezahlt wurde", pct(m.xirr)).into_any(),
+                Some(a) => tile("TTWROR p. a.", t!("Time-weighted return per year"), a).into_any(),
+                None => tile("XIRR p. a.", t!("Internal rate of return: the return on the money as it was actually paid in"), pct(m.xirr)).into_any(),
             }}
-            {m.ttwror_annualized.is_some().then(|| tile("XIRR p. a.", "Interner Zinsfuß: die Rendite des Geldes, so wie es tatsächlich eingezahlt wurde", pct(m.xirr)))}
-            {tile("Gewinn", "Endwert minus Anfangswert minus Einzahlungen: Kursgewinne, Dividenden und realisierte Gewinne", (gain, gain_class))}
-            {m.ttwror_annualized.is_none().then(|| tile("Eingezahlt (netto)", "Käufe minus Verkäufe und Dividenden im Zeitraum", (money(&m.net_inflow), "")))}
+            {m.ttwror_annualized.is_some().then(|| tile("XIRR p. a.", t!("Internal rate of return: the return on the money as it was actually paid in"), pct(m.xirr)))}
+            {tile(t!("Gain"), t!("Final value minus initial value minus deposits: price gains, dividends and realized gains"), (gain, gain_class))}
+            {m.ttwror_annualized.is_none().then(|| tile(t!("Paid in (net)"), t!("Buys minus sells and dividends in this period"), (money(&m.net_inflow), "")))}
         </div>
     }
 }
@@ -106,9 +107,9 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
         vec![
             (PerformanceRange::OneMonth, "1M"),
             (PerformanceRange::YearToDate, "YTD"),
-            (PerformanceRange::OneYear, "1J"),
-            (PerformanceRange::ThreeYears, "3J"),
-            (PerformanceRange::Max, "Max"),
+            (PerformanceRange::OneYear, t!("1Y")),
+            (PerformanceRange::ThreeYears, t!("3Y")),
+            (PerformanceRange::Max, t!("Max")),
         ],
     );
     view! {
@@ -116,14 +117,10 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Rendite"</CardTitle>
+                        <CardTitle>{t!("Return")}</CardTitle>
                         <CardDescription class="wrap-anywhere">
                             {move || match data.get().flatten() {
-                                Some((Ok(PortfolioPerformance { total: Some(m), .. }), label)) => format!(
-                                    "{label}, {} bis {}",
-                                    m.from.format("%d.%m.%Y"),
-                                    m.to.format("%d.%m.%Y")
-                                ),
+                                Some((Ok(PortfolioPerformance { total: Some(m), .. }), label)) => t!("{label}, {from} to {to}", label, from = m.from.format(date_format()), to = m.to.format(date_format())),
                                 Some((_, label)) => label,
                                 None => shown.with(|s| s.label.clone()),
                             }}
@@ -134,15 +131,15 @@ pub fn PerformanceCard(pid: Uuid, #[prop(into)] shown: Signal<Shown>) -> impl In
             </CardHeader>
             <CardContent class="grid gap-2">
                 {move || match data.get().flatten().map(|(result, _)| result) {
-                    None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+                    None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
                     Some(Err(e)) => view! { <ProblemAlert problem=e /> }.into_any(),
                     Some(Ok(PortfolioPerformance { total: None, .. })) => view! {
-                        <p class="text-muted-foreground text-sm">"Noch keine Werte in diesem Zeitraum."</p>
+                        <p class="text-muted-foreground text-sm">{t!("No values in this period yet.")}</p>
                     }.into_any(),
                     Some(Ok(PortfolioPerformance { total: Some(m), .. })) => metric_tiles(&m).into_any(),
                 }}
                 <p class="text-muted-foreground text-xs">
-                    "TTWROR misst die Wertentwicklung unabhängig von Ein- und Auszahlungen (vergleichbar mit Fonds), XIRR die Rendite deines Geldes zu den Zeitpunkten, an denen du es eingezahlt hast."
+                    {t!("TTWROR measures performance independently of deposits and withdrawals (comparable with funds), XIRR the return on your money at the times you paid it in.")}
                 </p>
             </CardContent>
         </Card>
@@ -173,8 +170,8 @@ pub fn EntityPerformance(
         Some(view! {
             <Card>
                 <CardHeader>
-                    <CardTitle>"Rendite"</CardTitle>
-                    <CardDescription>{format!("Seit {}", m.from.format("%d.%m.%Y"))}</CardDescription>
+                    <CardTitle>{t!("Return")}</CardTitle>
+                    <CardDescription>{t!("Since {day}", day = m.from.format(date_format()))}</CardDescription>
                 </CardHeader>
                 <CardContent>{metric_tiles(&m)}</CardContent>
             </Card>

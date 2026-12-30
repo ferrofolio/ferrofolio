@@ -3,7 +3,9 @@
 ## Language and tone
 
 - Code, comments, commits, pull requests and documentation are in English.
-  Text in the web UI is German.
+- Text in the web UI is written in English inside `t!("…")`, with its German
+  translation in `web/locales/de.json`. Messages of the backend are in English;
+  the web UI translates them in `web/src/problem.rs`.
 - Keep all written text polite and to the point. Be direct about problems and
   disagree when there is reason to.
 

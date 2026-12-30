@@ -210,7 +210,7 @@ const prices = createServer((req, res) => {
   res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ chart: { result: [result] } }));
 }).listen(8090);
 
-const desktop = { viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, locale: "en-GB" };
+const desktop = { viewport: { width: 1280, height: 820 }, deviceScaleFactor: 2, locale: "en-US" };
 
 async function login(page) {
   await page.goto(web);
@@ -234,9 +234,9 @@ for (const colorScheme of ["light", "dark"]) {
   await login(page);
   await shot(page, `overview-${colorScheme}`, "#/");
   if (colorScheme === "light") {
-    await shot(page, "depot", "#/depot");
-    await shot(page, "savings-goals", "#/konten/sparziele");
-    await page.evaluate(() => (location.hash = "#/depot"));
+    await shot(page, "depot", "#/investments");
+    await shot(page, "savings-goals", "#/accounts/goals");
+    await page.evaluate(() => (location.hash = "#/investments"));
     await page.getByText("Global Equity ETF", { exact: true }).first().click();
     // Held in two depots: unfolded, the row lists the position in each.
     await page.getByRole("button", { name: "Online broker", exact: true }).last().click();
@@ -247,7 +247,7 @@ for (const colorScheme of ["light", "dark"]) {
 const phone = await browser.newContext({
   viewport: { width: 390, height: 844 },
   deviceScaleFactor: 2,
-  locale: "en-GB",
+  locale: "en-US",
   isMobile: true,
   hasTouch: true,
 });
