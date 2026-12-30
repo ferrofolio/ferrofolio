@@ -3146,3 +3146,102 @@ async fn a_demo_hides_the_cause_from_its_shared_login() {
     assert_ne!(res.body["error_id"], Value::Null);
     assert!(res.body.get("cause").is_none(), "{}", res.body);
 }
+
+#[tokio::test]
+async fn an_export_read_back_in_keeps_the_amounts_of_low_priced_units() {
+    use base64::Engine;
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, accounts) =
+        portfolio_with(&s, &t, &[("Depot", "brokerage", "0"), ("Copy", "brokerage", "0")]).await;
+    let [depot, copy] = [&accounts[0], &accounts[1]];
+    for (name, opening, amount) in [
+        (
+            "Token",
+            json!({"quantity": "50000000", "cost_basis": "512.34"}),
+            "499.99",
+        ),
+        (
+            "Fund",
+            json!({"quantity": "100000", "cost_basis": "12345.67"}),
+            "23456.78",
+        ),
+    ] {
+        let mut new = json!({"name": name, "asset_class": "other", "price_mode": "manual"});
+        new.as_object_mut()
+            .unwrap()
+            .extend(opening.as_object().unwrap().clone());
+        let res = s
+            .post(&format!("{base}/accounts/{depot}/holdings"), Some(&t), new)
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+        let id = res.body["id"].as_str().unwrap();
+        let res = s
+            .post(
+                &format!("{base}/holdings/{id}/transactions"),
+                Some(&t),
+                json!({"kind": "buy", "quantity": opening["quantity"], "amount": amount}),
+            )
+            .await;
+        assert_eq!(res.status, 201, "{}", res.body);
+    }
+
+    // Before prices could have more than six decimals.
+    let rounded = sqlx::query("UPDATE transactions SET price = '0.00001' WHERE amount = '499.99'")
+        .execute(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(rounded.rows_affected(), 1);
+
+    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    let content = base64::engine::general_purpose::STANDARD.encode(csv.body.as_str().unwrap());
+    let res = s
+        .post(
+            &format!("{base}/accounts/{copy}/import"),
+            Some(&t),
+            json!({"target": "transactions", "content": content}),
+        )
+        .await;
+    assert_eq!(res.body["imported"], 4, "{}", res.body);
+
+    let holdings = s.get(&format!("{base}/holdings"), &t).await.body;
+    let costs = |account: &str| {
+        let mut costs: Vec<(String, String)> = holdings
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|h| h["account_id"] == account)
+            .map(|h| (h["name"].to_string(), h["cost_basis"]["amount"].to_string()))
+            .collect();
+        costs.sort();
+        costs
+    };
+    assert_eq!(costs(depot).len(), 2);
+    assert_eq!(costs(copy), costs(depot));
+}
+
+#[tokio::test]
+async fn an_export_corrects_no_price_beyond_what_an_import_takes() {
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, accounts) = portfolio_with(&s, &t, &[("Depot", "brokerage", "0")]).await;
+    let depot = &accounts[0];
+    let new = json!({"name": "Relic", "asset_class": "other", "price_mode": "manual", "quantity": "1", "cost_basis": "1"});
+    let res = s
+        .post(&format!("{base}/accounts/{depot}/holdings"), Some(&t), new)
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+    let id = res.body["id"].as_str().unwrap();
+    let buy =
+        json!({"kind": "buy", "quantity": "0.01", "price": "100000000000000", "amount": "1000000000000.01"});
+    let res = s
+        .post(&format!("{base}/holdings/{id}/transactions"), Some(&t), buy)
+        .await;
+    assert_eq!(res.status, 201, "{}", res.body);
+
+    let csv = s.get(&format!("{base}/accounts/{depot}/export"), &t).await;
+    let csv = csv.body.as_str().unwrap();
+    assert!(csv.contains("100000000000000"), "{csv}");
+    assert!(!csv.contains("100000000000001"), "{csv}");
+}

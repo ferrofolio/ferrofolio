@@ -26,6 +26,8 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError};
 use crate::portfolios::authorize;
+use crate::transactions::unit_price;
+use crate::util::MAX_FIGURE;
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -337,6 +339,21 @@ async fn movements(
     let mut by_day: HashMap<String, BTreeMap<NaiveDate, Vec<Movement>>> = HashMap::new();
     for (account, d, kind, isin, name, quantity, price, amount, fees, taxes, note) in trades {
         let Some(d) = day(&d) else { continue };
+        let quantity = quantity.as_deref().map(dec);
+        let amount = dec(&amount);
+        // The import takes quantity × price, and prices stored by older
+        // versions are rounded too far for that.
+        let price = price.as_deref().map(dec).map(|price| {
+            let gives_amount = |q: &Decimal| {
+                q.checked_mul(price)
+                    .is_some_and(|gross| gross.round_dp(2) == amount.round_dp(2))
+            };
+            quantity
+                .filter(|q| !gives_amount(q))
+                .and_then(|q| unit_price(amount, q))
+                .filter(|corrected| *corrected <= MAX_FIGURE)
+                .unwrap_or(price)
+        });
         by_day
             .entry(account)
             .or_default()
@@ -347,9 +364,9 @@ async fn movements(
                 kind,
                 isin,
                 name: Some(name),
-                quantity: quantity.as_deref().map(dec),
-                price: price.as_deref().map(dec),
-                amount: Some(dec(&amount)),
+                quantity,
+                price,
+                amount: Some(amount),
                 fees: fees.as_deref().map(dec),
                 taxes: taxes.as_deref().map(dec),
                 counterparty: None,
