@@ -1,5 +1,6 @@
 //! Which depots the depot page shows, and what they add up to.
 
+use crate::t;
 use std::collections::{BTreeMap, HashSet};
 
 use ferrofolio_types::portfolio::{Account, Holding};
@@ -108,9 +109,9 @@ pub fn draft_depots(
     } else {
         account.set(GONE.to_owned());
         if !options.is_empty() {
-            options.insert(0, (GONE.to_owned(), "Bitte wählen".to_owned()));
+            options.insert(0, (GONE.to_owned(), t!("Please choose").to_owned()));
             form.error.set(Some(
-                "Das gewählte Depot steht nicht mehr zur Auswahl. Wähle ein anderes.".into(),
+                t!("The chosen account is no longer available. Choose another one.").into(),
             ));
         }
     }
@@ -131,7 +132,7 @@ pub fn keep_position(form: InlineForm, holdings: &[Holding]) {
     name.set(String::new());
     if depot != GONE {
         form.error.set(Some(
-            "Die gewählte Position steht nicht mehr zur Auswahl. Wähle eine andere oder benenne den Sparplan."
+            t!("The chosen position is no longer available. Choose another one or name the savings plan.")
                 .into(),
         ));
     }
@@ -204,13 +205,13 @@ pub fn missing_gain(depots: &[Account], holdings: &[Holding]) -> &'static str {
             .filter(|h| !is_empty(h) && depots.iter().any(|a| a.id == h.account_id))
     };
     if held().next().is_none() {
-        "Keine offenen Positionen"
+        t!("No open positions")
     } else if held().all(|h| h.value.is_none()) {
-        "Noch keine Kurse eingetragen"
+        t!("No prices entered yet")
     } else if held().all(|h| h.cost_basis.is_none()) {
-        "Noch kein Einstand eingetragen"
+        t!("No cost basis entered yet")
     } else {
-        "Kurs oder Einstand fehlt"
+        t!("Price or cost basis missing")
     }
 }
 
@@ -359,9 +360,13 @@ impl Shown {
             .filter(|id| shown.iter().all(|a| a.id != *id))
             .collect();
         let label = match shown.as_slice() {
-            _ if hidden.is_empty() => "Alle Depots".to_owned(),
-            [one] => format!("Nur {}", one.name),
-            some => format!("{} von {} Depots", some.len(), depots.len()),
+            _ if hidden.is_empty() => t!("All accounts").to_owned(),
+            [one] => t!("Only {name}", name = one.name),
+            some => t!(
+                "{shown} of {all} accounts",
+                shown = some.len(),
+                all = depots.len()
+            ),
         };
         Self {
             filter: (!hidden.is_empty()).then(|| shown.iter().map(|a| a.id).collect()),
@@ -392,15 +397,15 @@ impl Shown {
     /// Why a list is empty although there are depots.
     pub fn notice(&self) -> Option<&'static str> {
         (self.total() > 0 && self.depots.is_empty())
-            .then_some("Alle Depots sind ausgeblendet. Blende oben mindestens eines ein.")
+            .then_some(t!("All accounts are hidden. Show at least one of them above."))
     }
 
-    /// What an empty list of `things` says; `none` if the choice of depots
-    /// has nothing to do with it.
-    pub fn empty_text(&self, things: &str, none: &str) -> String {
+    /// What an empty list says: `filtered` if that is because of the choice
+    /// of depots, else `none`.
+    pub fn empty_text(&self, filtered: &str, none: &str) -> String {
         match self.notice() {
             Some(notice) => notice.to_owned(),
-            None if self.filter.is_some() => format!("Keine {things} in den eingeblendeten Depots."),
+            None if self.filter.is_some() => filtered.to_owned(),
             None => none.to_owned(),
         }
     }
@@ -521,9 +526,9 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
         let subtitle = [
             depot.institution.clone(),
             Some(match count {
-                0 => "noch keine Positionen".to_owned(),
-                1 => "1 Position".to_owned(),
-                n => format!("{n} Positionen"),
+                0 => t!("no positions yet").to_owned(),
+                1 => t!("1 position").to_owned(),
+                n => t!("{n} positions", n),
             }),
         ]
         .into_iter()
@@ -534,12 +539,12 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
         let gain = DepotTotals::of(std::slice::from_ref(&depot), &holdings).gain_lines();
         view! {
             <li class="flex flex-wrap items-center gap-x-3 gap-y-2 border-b py-3 first:pt-0 last:border-b-0 last:pb-0">
-                <Switch checked=on label=format!("{} einblenden", depot.name) on_toggle=Callback::new(move |_| choice.toggle(id)) />
+                <Switch checked=on label=t!("Show {name}", name = depot.name) on_toggle=Callback::new(move |_| choice.toggle(id)) />
                 <div class="min-w-0 flex-1">
                     <button
                         type="button"
                         class="text-left font-medium wrap-anywhere underline-offset-4 hover:underline"
-                        title="Details öffnen"
+                        title=t!("Open details")
                         on:click=move |_| nav.go(Page::Depot { portfolio: pid, id })
                     >
                         {depot.name.clone()}
@@ -557,9 +562,9 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
                         size=ButtonSize::Sm
                         disabled=alone
                         on_click=Callback::new(move |_| all.with_value(|all| choice.show_only(id, all)))
-                        attr:aria-label=format!("Nur dieses einblenden: {}", depot.name)
+                        attr:aria-label=t!("Show only this one: {name}", name = depot.name)
                     >
-                        "Nur dieses"
+                        {t!("Only this")}
                     </Button>
                 </div>
             </li>
@@ -570,12 +575,12 @@ pub fn DepotSwitches(pid: Uuid, depots: Vec<Account>, holdings: Vec<Holding>) ->
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Depots"</CardTitle>
-                        <CardDescription>"Was eingeblendet ist, zählt auf dieser Seite mit. Ein Klick auf den Namen öffnet das Depot."</CardDescription>
+                        <CardTitle>{t!("Brokerage accounts")}</CardTitle>
+                        <CardDescription>{t!("This page counts the accounts that are shown. Click a name to open the account.")}</CardDescription>
                     </div>
                     <Show when=move || shown.with(|s| s.filter.is_some())>
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| all.with_value(|all| choice.show_all(all)))>
-                            "Alle einblenden"
+                            {t!("Show all")}
                         </Button>
                     </Show>
                 </div>
@@ -662,12 +667,12 @@ mod tests {
             let s = Shown::of(&all, &hidden.iter().copied().map(Uuid::from_u128).collect());
             (s.filter.map(|f| f.len()), s.label)
         };
-        assert_eq!(shown(&[]), (None, "Alle Depots".into()));
+        assert_eq!(shown(&[]), (None, "All accounts".into()));
         // An id of another portfolio changes nothing here.
-        assert_eq!(shown(&[9]), (None, "Alle Depots".into()));
-        assert_eq!(shown(&[2]), (Some(2), "2 von 3 Depots".into()));
-        assert_eq!(shown(&[2, 3]), (Some(1), "Nur Konto 1".into()));
-        assert_eq!(shown(&[1, 2, 3]), (Some(0), "0 von 3 Depots".into()));
+        assert_eq!(shown(&[9]), (None, "All accounts".into()));
+        assert_eq!(shown(&[2]), (Some(2), "2 of 3 accounts".into()));
+        assert_eq!(shown(&[2, 3]), (Some(1), "Only Konto 1".into()));
+        assert_eq!(shown(&[1, 2, 3]), (Some(0), "0 of 3 accounts".into()));
     }
 
     #[test]
@@ -761,12 +766,12 @@ mod tests {
         let all = [depot(1, eur("1")), depot(2, eur("2"))];
         let text = |depots: &[Account], hidden: &[u128]| {
             Shown::of(depots, &hidden.iter().copied().map(Uuid::from_u128).collect())
-                .empty_text("Sparpläne", "Noch keine Sparpläne.")
+                .empty_text("No savings plans in the accounts shown.", "No savings plans yet.")
         };
-        assert_eq!(text(&all, &[]), "Noch keine Sparpläne.");
-        assert_eq!(text(&[], &[]), "Noch keine Sparpläne.");
-        assert_eq!(text(&all, &[2]), "Keine Sparpläne in den eingeblendeten Depots.");
-        assert!(text(&all, &[1, 2]).starts_with("Alle Depots sind ausgeblendet."));
+        assert_eq!(text(&all, &[]), "No savings plans yet.");
+        assert_eq!(text(&[], &[]), "No savings plans yet.");
+        assert_eq!(text(&all, &[2]), "No savings plans in the accounts shown.");
+        assert!(text(&all, &[1, 2]).starts_with("All accounts are hidden."));
     }
 
     #[test]
@@ -807,12 +812,12 @@ mod tests {
         };
         let cost = [eur("1000"), usd("200")];
         // No position in EUR has a price, so there is no gain in EUR.
-        assert_eq!(texts(&[usd("50")], &cost), ["+50,00 $ (+25,0 %)"]);
+        assert_eq!(texts(&[usd("50")], &cost), ["+$50.00 (+25.0%)"]);
         assert_eq!(
             texts(&[eur("-100"), usd("50")], &cost),
-            ["−100,00 € (-10,0 %)", "+50,00 $ (+25,0 %)"]
+            ["−€100.00 (−10.0%)", "+$50.00 (+25.0%)"]
         );
-        assert_eq!(texts(&[usd("50")], &[eur("1000")]), ["+50,00 $"]);
+        assert_eq!(texts(&[usd("50")], &[eur("1000")]), ["+$50.00"]);
         assert!(texts(&[], &cost).is_empty());
     }
 
@@ -835,28 +840,22 @@ mod tests {
         let mut sold = no_cost.clone();
         sold.quantity = Decimal::ZERO;
 
-        assert_eq!(
-            text(std::slice::from_ref(&unpriced)),
-            "Noch keine Kurse eingetragen"
-        );
-        assert_eq!(text(&[without(true, true)]), "Noch keine Kurse eingetragen");
-        assert_eq!(
-            text(std::slice::from_ref(&no_cost)),
-            "Noch kein Einstand eingetragen"
-        );
+        assert_eq!(text(std::slice::from_ref(&unpriced)), "No prices entered yet");
+        assert_eq!(text(&[without(true, true)]), "No prices entered yet");
+        assert_eq!(text(std::slice::from_ref(&no_cost)), "No cost basis entered yet");
         assert_eq!(
             text(&[unpriced.clone(), no_cost.clone()]),
-            "Kurs oder Einstand fehlt"
+            "Price or cost basis missing"
         );
-        assert_eq!(text(&[]), "Keine offenen Positionen");
-        assert_eq!(text(std::slice::from_ref(&sold)), "Keine offenen Positionen");
-        assert_eq!(text(&[sold, unpriced]), "Noch keine Kurse eingetragen");
+        assert_eq!(text(&[]), "No open positions");
+        assert_eq!(text(std::slice::from_ref(&sold)), "No open positions");
+        assert_eq!(text(&[sold, unpriced]), "No prices entered yet");
         let mut archived = a.clone();
         archived.archived = true;
         let holdings = [no_cost];
         assert_eq!(
             missing_gain(&depots(&[archived], &holdings), &holdings),
-            "Keine offenen Positionen"
+            "No open positions"
         );
     }
 
@@ -896,8 +895,8 @@ mod tests {
             holding(&a, "Bitcoin", Some(2), "1", "5"),
             holding(&a, "Bitcoin", Some(2), "1", "5"),
             // Nothing says these two are the same.
-            holding(&a, "Fonds", None, "1", "5"),
-            holding(&b, "Fonds", None, "1", "5"),
+            holding(&a, "Fund", None, "1", "5"),
+            holding(&b, "Fund", None, "1", "5"),
         ];
         let all = positions(&holdings, &[a, b]);
         assert_eq!(all.len(), 6);

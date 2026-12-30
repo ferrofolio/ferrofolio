@@ -8,54 +8,61 @@ use leptos::task::spawn_local;
 use super::investments::local_date_time;
 use super::login::focus;
 use super::settings::{CurrentPassword, CurrentPasswordField, existing_passkey, focus_later};
+use crate::format::decimal_text;
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, LongList, ProblemAlert,
 };
-use crate::{Session, api};
+use crate::{Session, api, t};
 
 const PATH: &str = "/api/v1/admin/backups";
 const FIRST_ROWS: usize = 5;
 
 fn kind_label(kind: BackupKind) -> &'static str {
     match kind {
-        BackupKind::Scheduled => "Automatisch",
-        BackupKind::Migration => "Vor Update",
-        BackupKind::Restore => "Vor Einspielen",
-        BackupKind::Manual => "Von Hand",
+        BackupKind::Scheduled => t!("Automatic"),
+        BackupKind::Migration => t!("Before update"),
+        BackupKind::Restore => t!("Before restore"),
+        BackupKind::Manual => t!("Manual"),
     }
 }
 
 fn size(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
-    let text = if mb < 10.0 {
-        format!("{:.1} MB", mb.max(0.1))
+    let number = if mb < 10.0 {
+        format!("{:.1}", mb.max(0.1))
     } else {
-        format!("{mb:.0} MB")
+        format!("{mb:.0}")
     };
-    text.replace('.', ",")
+    format!("{} MB", decimal_text(&number))
 }
 
 fn schedule(interval_seconds: Option<u64>, keep: u32) -> String {
     let Some(seconds) = interval_seconds else {
-        return "Automatische Backups sind ausgeschaltet (FERROFOLIO_BACKUP_INTERVAL). Vor Updates, die die \
-                Datenbank ändern, wird trotzdem gesichert."
-            .into();
+        return t!(
+            "Automatic backups are switched off (FERROFOLIO_BACKUP_INTERVAL). Updates that change the \
+             database still make one first."
+        )
+        .into();
     };
     let every = match seconds {
-        86_400 => "Täglich".to_owned(),
-        s if s % 86_400 == 0 => format!("Alle {} Tage", s / 86_400),
-        3600 => "Stündlich".to_owned(),
-        s if s % 3600 == 0 => format!("Alle {} Stunden", s / 3600),
-        s => format!("Alle {} Minuten", s / 60),
+        86_400 => t!("Daily").to_owned(),
+        s if s % 86_400 == 0 => t!("Every {n} days", n = s / 86_400),
+        3600 => t!("Hourly").to_owned(),
+        s if s % 3600 == 0 => t!("Every {n} hours", n = s / 3600),
+        s => t!("Every {n} minutes", n = s / 60),
     };
     let kept = if keep == 1 {
-        "das letzte bleibt".to_owned()
+        t!("the last one is kept").to_owned()
     } else {
-        format!("die letzten {keep} bleiben")
+        t!("the last {keep} are kept", keep)
     };
-    format!("{every} und vor Updates, die die Datenbank ändern; {kept} erhalten.")
+    t!(
+        "{every} and before updates that change the database; {kept}.",
+        every,
+        kept
+    )
 }
 
 #[component]
@@ -99,7 +106,10 @@ pub fn BackupsCard() -> impl IntoView {
         });
     };
     let row = move |backup: Backup| {
-        let label = format!("Backup vom {} einspielen", local_date_time(&backup.created_at));
+        let label = t!(
+            "Restore backup of {time}",
+            time = local_date_time(&backup.created_at)
+        );
         let choose = {
             let backup = backup.clone();
             move |_| {
@@ -114,7 +124,7 @@ pub fn BackupsCard() -> impl IntoView {
                     <span class="text-muted-foreground tabular-nums">{size(backup.size_bytes)}</span>
                     <Badge variant=BadgeVariant::Secondary>{kind_label(backup.kind)}</Badge>
                     <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=restoring on_click=Callback::new(choose)>
-                        <span aria-hidden="true">"Einspielen"</span>
+                        <span aria-hidden="true">{t!("Restore")}</span>
                         <span class="sr-only">{label}</span>
                     </Button>
                 </span>
@@ -124,7 +134,7 @@ pub fn BackupsCard() -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>"Backups"</CardTitle>
+                <CardTitle>{t!("Backups")}</CardTitle>
                 <CardDescription>
                     {move || state.get().map(|s| schedule(s.interval_seconds, s.keep))}
                 </CardDescription>
@@ -133,21 +143,21 @@ pub fn BackupsCard() -> impl IntoView {
                 <div role="status" id=RESTORED tabindex="-1" class="outline-none">
                     {move || restored.get().then(|| view! {
                         <div class="grid justify-items-start gap-3 text-sm">
-                            <p>"Das Backup ist eingespielt. Alle wurden abgemeldet. Melde dich mit den Zugangsdaten von damals wieder an."</p>
-                            <Button on_click=Callback::new(|_| { let _ = window().location().reload(); })>"Zur Anmeldung"</Button>
+                            <p>{t!("The backup has been restored. Everyone was signed out. Sign in again with the username and password or passkey from that time.")}</p>
+                            <Button on_click=Callback::new(|_| { let _ = window().location().reload(); })>{t!("Go to sign-in")}</Button>
                         </div>
                     })}
                 </div>
                 <Show when=move || !restored.get()>
                 {move || state.get().and_then(|s| s.last_failure).map(|f| {
                     let problem = Problem {
-                        message: format!("Das letzte Backup am {} ist fehlgeschlagen.", local_date_time(&f.at)),
+                        message: t!("The last backup on {time} failed.", time = local_date_time(&f.at)),
                         details: Some(f.cause),
                     };
                     view! { <ProblemAlert problem /> }
                 })}
                 {move || state.get().map(|s| if s.backups.is_empty() {
-                    view! { <p class="text-muted-foreground text-sm">"Noch kein Backup vorhanden."</p> }.into_any()
+                    view! { <p class="text-muted-foreground text-sm">{t!("No backup yet.")}</p> }.into_any()
                 } else {
                     view! {
                         <div id=LIST tabindex="-1" class="grid gap-3 outline-none">
@@ -159,16 +169,16 @@ pub fn BackupsCard() -> impl IntoView {
                 <ErrorAlert message=error.into() />
                 <div class="flex flex-wrap items-center gap-3">
                     <Button disabled=Signal::derive(move || busy.get() || restoring.get()) on_click=Callback::new(create)>
-                        {move || if busy.get() { "Wird gesichert…" } else { "Jetzt sichern" }}
+                        {move || if busy.get() { t!("Backing up…") } else { t!("Back up now") }}
                     </Button>
                     // Always on the page: screen readers miss a status that appears
                     // along with its text.
                     <span role="status" class="text-sm">
-                        {move || done.get().then_some("Gesichert und geprüft.")}
+                        {move || done.get().then(|| t!("Backed up and checked."))}
                     </span>
                 </div>
                 <p class="text-muted-foreground text-xs">
-                    "Die Backups liegen unverschlüsselt auf dem Server, im Ordner „backups“ des Datenverzeichnisses. Kopiere sie regelmäßig an einen anderen Ort. Von Hand angelegte bleiben, bis du die Datei dort löschst."
+                    {t!("The backups are stored unencrypted on the server, in the “backups” folder of the data directory. Copy them somewhere else regularly. Manual ones are kept until you delete the file there.")}
                 </p>
                 </Show>
             </CardContent>
@@ -266,7 +276,7 @@ fn RestoreForm(
                     focus_later(RESTORED);
                 }
                 Err(e) if e.is_unanswered() => error.set(Some(Problem {
-                    message: "Der Server hat nicht geantwortet. Vielleicht spielt er das Backup trotzdem ein. Lade die Seite in einer Minute neu: Wenn du dann abgemeldet bist, ist es eingespielt.".into(),
+                    message: t!("The server did not answer. It may still be restoring the backup. Reload the page in a minute: if you are signed out then, it has been restored.").into(),
                     details: e.details,
                 })),
                 Err(e) if e.code == "bad_credentials" => {
@@ -285,9 +295,9 @@ fn RestoreForm(
     view! {
         <form class="grid gap-4 rounded-lg border p-4" method="post" on:submit=submit>
             <div class="grid gap-2 text-sm">
-                <p id=RESTORE_FORM tabindex="-1" class="font-medium outline-none">{format!("Backup vom {date} einspielen?")}</p>
-                <p>"Alles, was seitdem eingetragen oder abgerufen wurde, wird ersetzt, für alle Nutzer. Der jetzige Stand wird vorher gesichert, sodass du ihn wieder einspielen kannst."</p>
-                <p>"Danach sind alle abgemeldet. Es gelten die Konten, Passwörter und Passkeys aus dem Backup, offene Einladungen verfallen."</p>
+                <p id=RESTORE_FORM tabindex="-1" class="font-medium outline-none">{t!("Restore the backup of {date}?", date)}</p>
+                <p>{t!("Everything entered or fetched since then is replaced, for all users. The current state is backed up first, so you can restore it again.")}</p>
+                <p>{t!("Everyone is signed out afterwards. The accounts, passwords and passkeys from the backup apply, and open invitations expire.")}</p>
             </div>
             {move || match method.get() {
                 None => ().into_any(),
@@ -296,11 +306,11 @@ fn RestoreForm(
                     <CurrentPasswordField id=RESTORE_PASSWORD error_id="restore-password-error" form=current readonly=busy />
                 }.into_any(),
                 Some(Proof::Passkey) => view! {
-                    <p class="text-muted-foreground text-sm">"Zur Bestätigung fragt der Browser nach deinem Passkey."</p>
+                    <p class="text-muted-foreground text-sm">{t!("To confirm, the browser asks for your passkey.")}</p>
                 }.into_any(),
                 Some(Proof::Neither) => view! {
                     <div class="grid gap-2 text-sm">
-                        <p>"Mit Single Sign-on allein lässt sich das hier nicht bestätigen. Auf dem Server geht es so:"</p>
+                        <p>{t!("Single sign-on alone cannot confirm this here. On the server, it works like this:")}</p>
                         <pre class="bg-muted overflow-x-auto rounded-md p-3 text-xs">{command.clone()}</pre>
                     </div>
                 }.into_any(),
@@ -309,13 +319,13 @@ fn RestoreForm(
             <div class="flex flex-wrap gap-2">
                 <Show when=move || matches!(method.get(), Some(Proof::Password | Proof::Passkey))>
                     <Button submit=true variant=ButtonVariant::Destructive disabled=busy>
-                        {move || if busy.get() { "Wird eingespielt…" } else { "Alles ersetzen" }}
+                        {move || if busy.get() { t!("Restoring…") } else { t!("Replace everything") }}
                     </Button>
                 </Show>
                 <Button variant=ButtonVariant::Ghost disabled=busy on_click=Callback::new(move |_| {
                     chosen.set(None);
                     focus(LIST);
-                })>"Abbrechen"</Button>
+                })>{t!("Cancel")}</Button>
             </div>
         </form>
     }
@@ -324,12 +334,15 @@ fn RestoreForm(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::Language;
 
     #[test]
     fn sizes_read_well_from_small_to_large() {
-        assert_eq!(size(20_000), "0,1 MB");
-        assert_eq!(size(2_450_000), "2,5 MB");
+        assert_eq!(size(20_000), "0.1 MB");
+        assert_eq!(size(2_450_000), "2.5 MB");
         assert_eq!(size(431_000_000), "431 MB");
+        Language::German.make_current();
+        assert_eq!(size(2_450_000), "2,5 MB");
     }
 
     #[test]
@@ -343,11 +356,16 @@ mod tests {
 
     #[test]
     fn the_schedule_is_put_into_words() {
-        assert!(schedule(Some(86_400), 7).starts_with("Täglich und"));
-        assert!(schedule(Some(43_200), 1).contains("Alle 12 Stunden"));
-        assert!(schedule(Some(43_200), 1).contains("das letzte bleibt erhalten"));
-        assert!(schedule(Some(2 * 86_400), 3).contains("die letzten 3 bleiben erhalten"));
-        assert!(schedule(Some(5400), 3).contains("Alle 90 Minuten"));
-        assert!(schedule(None, 7).contains("ausgeschaltet"));
+        assert!(schedule(Some(86_400), 7).starts_with("Daily and"));
+        assert!(schedule(Some(43_200), 1).contains("Every 12 hours"));
+        assert!(schedule(Some(43_200), 1).contains("the last one is kept"));
+        assert!(schedule(Some(2 * 86_400), 3).contains("the last 3 are kept"));
+        assert!(schedule(Some(5400), 3).contains("Every 90 minutes"));
+        assert!(schedule(None, 7).contains("switched off"));
+        Language::German.make_current();
+        assert_eq!(
+            schedule(Some(86_400), 7),
+            "Täglich und vor Updates, die die Datenbank ändern; die letzten 7 bleiben erhalten."
+        );
     }
 }

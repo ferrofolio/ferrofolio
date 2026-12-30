@@ -1,6 +1,7 @@
 //! Konten: accounts with their balances, and savings goals, each on its own
 //! tab. The form to add an account stays folded away until asked for.
 
+use crate::t;
 use ferrofolio_types::PortfolioRole;
 use ferrofolio_types::portfolio::Portfolio;
 use leptos::prelude::*;
@@ -53,17 +54,17 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
     view! {
         <SectionHeader
             section=Section::Cash
-            title="Konten und Sparziele"
+            title=t!("Accounts and savings goals")
             actions=move || (can_edit && on_accounts()).then(|| view! {
                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| adding_account.update(|a| *a = !*a))>
-                    {move || if adding_account.get() { "Abbrechen" } else { "Konto hinzufügen" }}
+                    {move || if adding_account.get() { t!("Cancel") } else { t!("Add account") }}
                 </Button>
             })
         >
             {move || data.get().and_then(Result::ok).map(|d| view! {
                 <div class="text-right">
                     <div class="text-xl font-semibold tabular-nums">{totals(&d.summary.cash)}</div>
-                    <span class="text-muted-foreground text-sm">"Cash gesamt"</span>
+                    <span class="text-muted-foreground text-sm">{t!("Total cash")}</span>
                 </div>
             })}
         </SectionHeader>
@@ -75,7 +76,7 @@ pub fn CashPage(portfolio: Portfolio) -> impl IntoView {
             <SavingsGoals savings base_currency can_edit />
         })}
         {move || match data.get() {
-            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(d)) => (!on_goals.get()).then(|| view! {
                 <Accounts pid accounts=d.summary.accounts.clone() savings can_edit reload />

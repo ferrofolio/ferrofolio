@@ -4,6 +4,7 @@
 //! Choosing a file shows a preview (a dry run on the server) with the
 //! detected columns; the columns can be corrected before importing.
 
+use crate::t;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use ferrofolio_types::Currency;
@@ -18,8 +19,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
 
 use crate::api;
-use crate::format::money;
-use crate::problem::Problem;
+use crate::format::{date_format, date_text, decimal_text, money, number};
+use crate::i18n::Language;
+use crate::problem::{Problem, backend_message};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert,
@@ -75,37 +77,37 @@ type Slot = fn(&mut ColumnMapping) -> &mut Option<String>;
 fn slots(target: ImportTarget) -> Vec<(&'static str, Slot)> {
     match target {
         ImportTarget::Transactions => vec![
-            ("Datum", |m| &mut m.date),
-            ("Art", |m| &mut m.kind),
+            (t!("Date"), |m| &mut m.date),
+            (t!("Type"), |m| &mut m.kind),
             ("ISIN", |m| &mut m.isin),
-            ("Name", |m| &mut m.name),
-            ("Stück", |m| &mut m.quantity),
-            ("Kurs", |m| &mut m.price),
-            ("Betrag", |m| &mut m.amount),
-            ("Gebühren", |m| &mut m.fees),
-            ("Steuern", |m| &mut m.taxes),
+            (t!("Name"), |m| &mut m.name),
+            (t!("Units"), |m| &mut m.quantity),
+            (t!("Price"), |m| &mut m.price),
+            (t!("Amount"), |m| &mut m.amount),
+            (t!("Fees"), |m| &mut m.fees),
+            (t!("Taxes"), |m| &mut m.taxes),
         ],
         ImportTarget::Bookings => vec![
-            ("Datum", |m| &mut m.date),
-            ("Betrag", |m| &mut m.amount),
-            ("Gegenpartei", |m| &mut m.counterparty),
-            ("Verwendungszweck", |m| &mut m.note),
-            ("Art", |m| &mut m.kind),
-            ("Steuern", |m| &mut m.taxes),
-            ("Saldo", |m| &mut m.balance),
+            (t!("Date"), |m| &mut m.date),
+            (t!("Amount"), |m| &mut m.amount),
+            (t!("Counterparty"), |m| &mut m.counterparty),
+            (t!("Purpose"), |m| &mut m.note),
+            (t!("Type"), |m| &mut m.kind),
+            (t!("Taxes"), |m| &mut m.taxes),
+            (t!("Balance after booking"), |m| &mut m.balance),
         ],
     }
 }
 
 fn kind_label(kind: &str) -> &str {
     match kind {
-        "buy" => "Kauf",
-        "sell" => "Verkauf",
-        "dividend" => "Dividende",
-        "interest" => "Zinsen",
-        "deposit" => "Einzahlung",
-        "withdrawal" => "Auszahlung",
-        "fee" => "Gebühr",
+        "buy" => t!("Buy"),
+        "sell" => t!("Sell"),
+        "dividend" => t!("Dividend"),
+        "interest" => t!("Interest"),
+        "deposit" => t!("Deposit"),
+        "withdrawal" => t!("Withdrawal"),
+        "fee" => t!("Fee"),
         other => other,
     }
 }
@@ -114,110 +116,87 @@ fn kind_label(kind: &str) -> &str {
 fn message_text(m: &str) -> String {
     let quoted = || m.split('"').nth(1).unwrap_or_default().to_owned();
     if m == "not a buy, sell or dividend" {
-        "keine Transaktion (z. B. Ein- oder Auszahlung)".into()
+        t!("not a trade or dividend (e.g. a deposit or withdrawal)").into()
     } else if m.starts_with("no valid date") {
-        "kein gültiges Datum".into()
+        t!("not a valid date").into()
     } else if m.ends_with("is not a number") {
-        format!("„{}“ ist keine Zahl", quoted())
+        t!("“{value}” is not a number", value = quoted())
     } else if m == "amount is too large" {
-        "Betrag ist zu groß".into()
+        t!("amount is too large").into()
     } else if m == "price is too large" {
-        "Kurs ist zu groß".into()
+        t!("price is too large").into()
     } else if m.ends_with("is too large") {
-        format!("„{}“ ist zu groß", quoted())
+        t!("“{value}” is too large", value = quoted())
     } else if m.ends_with("is not an ISIN") {
-        format!("„{}“ ist keine ISIN", quoted())
+        t!("“{value}” is not an ISIN", value = quoted())
     } else if m == "no ISIN and no name" {
-        "weder ISIN noch Name".into()
+        t!("neither ISIN nor name").into()
     } else if m.starts_with("cannot tell whether") {
-        "Art unklar: Kauf, Verkauf oder Dividende?".into()
+        t!("type unclear: buy, sell or dividend?").into()
     } else if m == "only a balance" {
-        "nur Kontostand".into()
+        t!("only a balance").into()
     } else if m == "no amount" {
-        "kein Betrag".into()
+        t!("no amount").into()
     } else if let Some(rest) = m.strip_prefix("on ")
         && let Some((day, rest)) = rest.split_once(" only ")
         && let Some((held, rest)) = rest.split_once(" units were held, not ")
     {
-        format!("am {day} waren nur {held} Stück im Bestand, nicht {rest}")
+        t!(
+            "only {held} units were held on {day}, not {rest}",
+            held = decimal_text(held),
+            day = date_text(day),
+            rest = decimal_text(rest)
+        )
     } else if let Some(name) = m.strip_suffix(" is not in this account") {
-        format!("{name} ist nicht in diesem Depot")
+        t!("{name} is not in this account", name)
     } else if m == "cannot add the position: name is longer than 120 characters" {
-        "Name ist länger als 120 Zeichen".into()
+        t!("name is longer than 120 characters").into()
     } else if let Some(isin) = m
         .strip_prefix("cannot add the position: ")
         .and_then(|m| m.strip_suffix(" is not a valid ISIN"))
     {
-        format!("{isin} ist keine gültige ISIN")
+        t!("{isin} is not a valid ISIN", isin)
     } else if m == "the position's quantity and cost are too far apart" {
-        "Stückzahl und Einstand der Position passen nicht zusammen".into()
+        t!("the position's units and cost basis do not match").into()
     } else if m == "set the purchase cost of the position before recording transactions" {
-        "Position hat Stück ohne Kaufpreis: erst den Einstand eintragen".into()
+        t!("the position has units without a purchase price: enter the cost basis first").into()
     } else if let Some(day) = m.strip_prefix("the interest of this period was booked automatically on ") {
-        let day = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
-            .map(|d| d.format("%d.%m.%Y").to_string())
-            .unwrap_or_else(|_| day.to_owned());
-        format!("Zinsen für diesen Zeitraum wurden am {day} schon automatisch gebucht")
+        t!(
+            "interest for this period was already booked automatically on {day}",
+            day = date_text(day)
+        )
     } else {
         m.to_owned()
     }
 }
 
-/// Errors about the file as a whole.
-fn error_text(m: String) -> String {
-    match m.as_str() {
-        "the file is larger than 5 MB" | "the request is too large" => {
-            "Die Datei ist größer als 5 MB.".into()
-        }
-        "content must be base64" => "Die Datei ließ sich nicht lesen.".into(),
-        "no table found: expected columns separated by ; , or tabs" => {
-            "Keine Tabelle gefunden: erwartet werden Spalten, getrennt durch Semikolon, Komma oder Tab."
-                .into()
-        }
-        "no date column found; set it in the mapping" => {
-            "Keine Datumsspalte erkannt; bitte unter „Spalten“ wählen.".into()
-        }
-        "no amount column found; set it in the mapping" => {
-            "Keine Betragsspalte erkannt; bitte unter „Spalten“ wählen.".into()
-        }
-        "no ISIN or name column found; set one in the mapping" => {
-            "Weder ISIN- noch Namensspalte erkannt; bitte unter „Spalten“ wählen.".into()
-        }
-        "transactions go into a securities account" => "Transaktionen gehören in ein Depot.".into(),
-        "more than 20,000 rows; split the file" => {
-            "Mehr als 20.000 Zeilen; bitte die Datei aufteilen.".into()
-        }
-        _ => m,
-    }
-}
-
 fn status_badge(s: ImportStatus) -> impl IntoView {
     let (text, variant) = match s {
-        ImportStatus::New => ("neu", BadgeVariant::Default),
-        ImportStatus::Duplicate => ("schon da", BadgeVariant::Secondary),
-        ImportStatus::Skipped => ("übersprungen", BadgeVariant::Outline),
-        ImportStatus::Error => ("Fehler", BadgeVariant::Destructive),
+        ImportStatus::New => (t!("new"), BadgeVariant::Default),
+        ImportStatus::Duplicate => (t!("already there"), BadgeVariant::Secondary),
+        ImportStatus::Skipped => (t!("skipped"), BadgeVariant::Outline),
+        ImportStatus::Error => (t!("Error"), BadgeVariant::Destructive),
     };
     view! { <Badge variant>{text}</Badge> }
 }
 
 fn counts(r: &ImportReport, preview: bool) -> String {
     let mut parts = vec![if preview {
-        format!("{} neu", r.imported)
+        t!("{n} new", n = r.imported)
     } else {
-        format!("{} importiert", r.imported)
+        t!("{n} imported", n = r.imported)
     }];
     if r.duplicates > 0 {
-        parts.push(format!("{} schon vorhanden", r.duplicates));
+        parts.push(t!("{n} already there", n = r.duplicates));
     }
     if r.skipped > 0 {
-        parts.push(format!("{} übersprungen", r.skipped));
+        parts.push(t!("{n} skipped", n = r.skipped));
     }
     if r.errors > 0 {
-        parts.push(format!("{} mit Fehler", r.errors));
+        parts.push(t!("{n} with errors", n = r.errors));
     }
     if r.balances > 0 {
-        parts.push(format!("{} Kontostände", r.balances));
+        parts.push(t!("{n} balances", n = r.balances));
     }
     parts.join(" · ")
 }
@@ -227,11 +206,11 @@ async fn read_file(input: &web_sys::HtmlInputElement) -> Result<Option<(String, 
         return Ok(None);
     };
     if file.size() > 5.0 * 1024.0 * 1024.0 {
-        return Err("Die Datei ist größer als 5 MB.".into());
+        return Err(t!("The file is larger than 5 MB.").into());
     }
     let buffer = JsFuture::from(file.array_buffer())
         .await
-        .map_err(|_| "Die Datei ließ sich nicht lesen.".to_owned())?;
+        .map_err(|_| t!("The file could not be read.").to_owned())?;
     let bytes = js_sys::Uint8Array::new(&buffer).to_vec();
     Ok(Some((file.name(), STANDARD.encode(bytes))))
 }
@@ -267,7 +246,7 @@ async fn run(
         }
         Err(e) => {
             let _ = state.error.try_set(Some(Problem {
-                message: error_text(e.message),
+                message: e.message,
                 details: e.details,
             }));
             None
@@ -284,7 +263,7 @@ fn preview(pid: Uuid, aid: Uuid, target: ImportTarget, state: ImportState) {
         }
         if let Some(r) = &r {
             let _ = state.mapping.try_set(Some(r.mapping.clone()));
-            let problem = r.problem.clone().map(|p| error_text(p).into());
+            let problem = r.problem.clone().map(|p| backend_message(&p));
             if problem.is_some() {
                 let _ = state.columns_open.try_set(true);
             }
@@ -309,12 +288,16 @@ pub fn ImportCard(
     let state = expect_context::<ImportState>();
     let input = NodeRef::<leptos::html::Input>::new();
     let description = match (can_edit, target) {
-        (false, _) => "Alle Bewegungen dieses Kontos als CSV-Datei, z. B. für Excel",
+        (false, _) => t!("All movements of this account as a CSV file, e.g. for Excel"),
         (true, ImportTarget::Transactions) => {
-            "Käufe, Verkäufe und Dividenden aus dem Export deiner Bank oder deines Brokers einlesen, oder alle Bewegungen exportieren"
+            t!(
+                "Read buys, sells and dividends from an export of your bank or broker, or export all movements"
+            )
         }
         (true, ImportTarget::Bookings) => {
-            "Umsätze aus dem Kontoauszug deiner Bank einlesen, mit Saldo, wenn die Datei einen hat, oder alle Bewegungen exportieren"
+            t!(
+                "Read transactions from a statement of your bank, with balances if the file has them, or export all movements"
+            )
         }
     };
     let exporting = RwSignal::new(false);
@@ -322,7 +305,14 @@ pub fn ImportCard(
         let file = api::file_name(&name);
         exporting.set(true);
         spawn_local(async move {
-            let res = api::download(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/export"), &file).await;
+            let res = api::download(
+                &format!(
+                    "/api/v1/portfolios/{pid}/accounts/{aid}/export?locale={}",
+                    Language::current().code()
+                ),
+                &file,
+            )
+            .await;
             let _ = exporting.try_set(false);
             if let Err(e) = res {
                 let _ = state.error.try_set(Some(e.into()));
@@ -373,16 +363,16 @@ pub fn ImportCard(
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>{if can_edit { "CSV-Import und -Export" } else { "CSV-Export" }}</CardTitle>
+                        <CardTitle>{if can_edit { t!("CSV import and export") } else { t!("CSV export") }}</CardTitle>
                         <CardDescription>{description}</CardDescription>
                     </div>
                     <div class="flex gap-2">
                         <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=exporting on_click=Callback::new(export)>
-                            "Exportieren"
+                            {t!("Export")}
                         </Button>
                         <Show when=move || can_edit>
                             <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=state.pending on_click=Callback::new(choose)>
-                                "Datei wählen"
+                                {t!("Choose file")}
                             </Button>
                         </Show>
                     </div>
@@ -391,7 +381,7 @@ pub fn ImportCard(
                         type="file"
                         accept=".csv,.txt,text/csv,text/plain"
                         class="hidden"
-                        aria-label="CSV-Datei"
+                        aria-label=t!("CSV file")
                         on:change=on_file
                     />
                 </div>
@@ -404,7 +394,7 @@ pub fn ImportCard(
                     let failed = state.failed.get();
                     (!failed.is_empty()).then(|| view! {
                         <div class="-mx-2 grid gap-0.5">
-                            <p class="text-muted-foreground px-2 text-xs">"Nicht übernommen:"</p>
+                            <p class="text-muted-foreground px-2 text-xs">{t!("Not imported:")}</p>
                             {failed.into_iter().map(|r| row(r, currency)).collect_view()}
                         </div>
                     })
@@ -416,12 +406,12 @@ pub fn ImportCard(
                     match (file, r) {
                         (None, _) => (can_edit && state.done.get().is_none()).then(|| view! {
                             <p class="text-muted-foreground text-sm">
-                                "Spalten werden an ihren Überschriften erkannt, deutsch oder englisch. "
-                                "Vor dem Import siehst du, was übernommen wird; schon importierte Zeilen werden erkannt."
+                                {t!("Columns are recognized by their headers, in German or English. ")}
+                                {t!("You see what will be imported beforehand; rows that were imported before are recognized.")}
                             </p>
                         }.into_any()),
                         (Some(_), None) => Some(view! {
-                            <p class="text-muted-foreground text-sm">{move || if state.pending.get() { "Lese die Datei …" } else { "" }}</p>
+                            <p class="text-muted-foreground text-sm">{move || if state.pending.get() { t!("Reading the file …") } else { "" }}</p>
                         }.into_any()),
                         (Some((name, _)), Some(r)) => Some(view! {
                             <Preview pid aid target currency name report=r />
@@ -432,10 +422,10 @@ pub fn ImportCard(
                                 >
                                     {move || {
                                         let n = state.report.get().map(|r| r.imported).unwrap_or_default();
-                                        if n == 1 { "1 Zeile importieren".to_owned() } else { format!("{n} Zeilen importieren") }
+                                        if n == 1 { t!("Import 1 row").to_owned() } else { t!("Import {n} rows", n) }
                                     }}
                                 </Button>
-                                <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| state.reset())>"Verwerfen"</Button>
+                                <Button variant=ButtonVariant::Ghost on_click=Callback::new(move |_| state.reset())>{t!("Discard")}</Button>
                             </div>
                         }.into_any()),
                     }
@@ -496,12 +486,9 @@ fn Preview(
         })
         .collect_view();
     let new_positions = (!report.new_positions.is_empty())
-        .then(|| format!("Neue Positionen: {}", report.new_positions.join(", ")));
+        .then(|| t!("New positions: {names}", names = report.new_positions.join(", ")));
     let kept_by_hand = (!report.kept_by_hand.is_empty()).then(|| {
-        format!(
-            "Von Hand gepflegter Bestand bleibt als Anfangsbestand, die importierten Käufe kommen hinzu: {}",
-            report.kept_by_hand.join(", ")
-        )
+        t!("What you entered by hand stays as the opening position, and the imported buys are added: {names}", names = report.kept_by_hand.join(", "))
     });
     let summary = if report.problem.is_some() {
         String::new()
@@ -530,13 +517,13 @@ fn Preview(
             open=state.columns_open.get_untracked()
             on:toggle=move |ev| state.columns_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
         >
-            <summary class="cursor-pointer text-sm">"Spalten"</summary>
+            <summary class="cursor-pointer text-sm">{t!("Columns")}</summary>
             <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{selects}</div>
         </details>
         <div class="-mx-2 grid gap-0.5">
             {rows}
             {(more > 0).then(|| view! {
-                <p class="text-muted-foreground px-2 pt-1 text-xs">{format!("… und {more} weitere Zeilen")}</p>
+                <p class="text-muted-foreground px-2 pt-1 text-xs">{t!("… and {more} more rows", more)}</p>
             })}
         </div>
     }
@@ -545,8 +532,7 @@ fn Preview(
 fn row(r: ImportRow, currency: Currency) -> impl IntoView {
     let detail = [
         r.kind.as_deref().map(|k| kind_label(k).to_owned()),
-        r.quantity
-            .map(|q| format!("{} Stück", q.normalize().to_string().replace('.', ","))),
+        r.quantity.map(|q| t!("{n} units", n = number(q))),
         r.message.as_deref().map(message_text),
     ]
     .into_iter()
@@ -559,7 +545,7 @@ fn row(r: ImportRow, currency: Currency) -> impl IntoView {
         <div class=format!("flex items-center justify-between gap-3 rounded-md px-2 py-1.5 {}", if dim { "opacity-60" } else { "" })>
             <div class="min-w-0">
                 <div class="truncate text-sm">
-                    <span class="tabular-nums">{r.day.map(|d| d.format("%d.%m.%Y").to_string()).unwrap_or_else(|| format!("Zeile {}", r.line))}</span>
+                    <span class="tabular-nums">{r.day.map(|d| d.format(date_format()).to_string()).unwrap_or_else(|| t!("Row {n}", n = r.line))}</span>
                     {r.label.map(|l| view! { <span class="text-muted-foreground">" · "{l}</span> })}
                 </div>
                 <div class=if failed { "text-destructive text-xs" } else { "text-muted-foreground truncate text-xs" }>{detail}</div>
@@ -577,7 +563,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_say_in_german_why_they_are_refused() {
+    fn rows_say_in_the_language_of_the_user_why_they_are_refused() {
+        Language::German.make_current();
         for (message, text) in [
             (
                 "\"1000000000000000\" is too large",

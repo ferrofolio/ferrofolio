@@ -27,7 +27,7 @@ show both rules before the user submits.
 | Interest and bookings | `…/accounts/{account_id}/bookings` (interest, deposits, withdrawals, fees), `…/accounts/{account_id}/interest` |
 | Bank connections | `enable-banking/app` (the user's own Enable Banking application: `GET` setup and return address, `PUT` id and key, checked with Enable Banking first, `DELETE` also disconnects its banks), `banks?country=DE`, `…/connections` (start: returns the bank's login URL), `…/connections/{connection_id}` (`DELETE` disconnects; like removing the application, it lists consents the bank may still honour in `open_consents`), `…/connections/{connection_id}/sync`, `connections/enable-banking/callback` |
 | CSV import | `…/accounts/{account_id}/import`: broker export (`target: transactions`) or bank statement (`target: bookings`), with `dry_run` for a preview |
-| CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=de\|en` |
+| CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=en\|de` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position; `accounts=<id>,<id>` limits it to those accounts |
 | Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
 | Admin | `admin/invitations`, `admin/backups`, `admin/backups/{name}/restore` |
@@ -123,10 +123,10 @@ lists each row with what became of it (`new`, `duplicate`, `skipped`,
 The CSV export writes movements (trades, dividends, bookings, recorded
 balances) in the columns the import reads, so an exported account can be
 imported elsewhere. Booking amounts are signed (credits positive); a day's
-recorded balance stands in the `Saldo` column of its last movement, or on a
-row of its own. `locale=de` (default) suits German Excel (`;`, decimal comma,
-`dd.mm.yyyy`, UTF-8 with BOM), `locale=en` writes `,`, decimal point and ISO
-dates. The portfolio export adds the account columns; `view=positions` lists
+recorded balance stands in the `Balance` column of its last movement, or on a
+row of its own. `locale=en` (default) writes `,`, decimal point and ISO dates;
+`locale=de` suits German Excel (`;`, decimal comma, `dd.mm.yyyy`, UTF-8 with
+BOM) and has German headers. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
 
 Amounts are decimal strings. The `summary` adds them up per currency. Two things

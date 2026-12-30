@@ -4,9 +4,9 @@
 //! in the same columns the CSV import reads, so an export can be imported
 //! into another installation. Positions give a snapshot of what is held.
 //!
-//! `locale=de` (default) writes what German Excel opens directly: `;`,
-//! decimal comma, `dd.mm.yyyy`, UTF-8 with BOM. `locale=en` writes `,`,
-//! decimal point and ISO dates.
+//! `locale=en` (default) writes `,`, decimal point and ISO dates.
+//! `locale=de` writes what German Excel opens directly: `;`, decimal comma,
+//! `dd.mm.yyyy`, UTF-8 with BOM.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -39,9 +39,9 @@ pub fn routes() -> OpenApiRouter<AppState> {
 #[serde(rename_all = "lowercase")]
 pub enum Locale {
     /// `;`, decimal comma, `dd.mm.yyyy`, German headers.
-    #[default]
     De,
     /// `,`, decimal point, ISO dates, English headers.
+    #[default]
     En,
 }
 

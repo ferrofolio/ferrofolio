@@ -8,6 +8,7 @@
 //! No request uses the browser's cache: a page that a proxy sent in place of
 //! an answer while the backend was starting would otherwise stay there.
 
+use crate::t;
 use std::cell::{Cell, RefCell};
 
 use ferrofolio_types::version::BuildInfo;
@@ -74,7 +75,7 @@ impl Error {
         Self {
             status: 0,
             code: "browser".into(),
-            title: "Fehler im Browser",
+            title: t!("Something went wrong in the browser"),
             message: message.into(),
             details: Some(reason),
         }
@@ -157,7 +158,7 @@ fn decode<T: DeserializeOwned>((sent, answer): (Sent, Answer)) -> Result<T, Erro
 
 fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
     serde_json::to_string(body)
-        .map_err(|e| Error::browser("Die Eingaben ließen sich nicht übertragen.", e.to_string()))
+        .map_err(|e| Error::browser(t!("Your input could not be sent."), e.to_string()))
 }
 
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
@@ -224,7 +225,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
         .map_err(|e| sent.unanswered(&e.to_string(), offline()))?;
     let fail = |e: wasm_bindgen::JsValue| {
         Error::browser(
-            "Der Browser konnte die Datei nicht speichern.",
+            t!("The browser could not save the file."),
             excerpt(&format!("{e:?}")),
         )
     };

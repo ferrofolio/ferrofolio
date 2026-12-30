@@ -519,7 +519,7 @@ async fn connect_a_bank_and_sync() {
             Method::POST,
             &format!("{base}/connections"),
             t,
-            Some(json!({"bank_name": "Testbank", "country": "DE", "return_to": "/#/portfolio/x/konten"})),
+            Some(json!({"bank_name": "Testbank", "country": "DE", "return_to": "/#/portfolio/x/accounts"})),
         )
         .await;
     assert_eq!(status, 201, "{started}");
@@ -570,7 +570,7 @@ async fn connect_a_bank_and_sync() {
     assert_eq!(status, 303);
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
     assert!(
-        location.starts_with("https://finanzen.example/#/portfolio/x/konten?bank=connected&connection="),
+        location.starts_with("https://finanzen.example/#/portfolio/x/accounts?bank=connected&connection="),
         "{location}"
     );
     // Used up.
