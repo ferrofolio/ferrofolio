@@ -261,6 +261,23 @@ pub async fn list_transactions(
 
 const CENT: Decimal = Decimal::from_parts(1, 0, 0, false, 2);
 
+/// The price of one unit, with six decimals or as many more as it takes to
+/// get the amount back: an export carries the price, not the amount, into
+/// the next import.
+pub(crate) fn unit_price(amount: Decimal, quantity: Decimal) -> Option<Decimal> {
+    let exact = amount.checked_div(quantity)?;
+    let cents = amount.round_dp(2);
+    let price = (6..Decimal::MAX_SCALE)
+        .map(|decimals| exact.round_dp(decimals))
+        .find(|price| {
+            !price.is_zero()
+                && price
+                    .checked_mul(quantity)
+                    .is_some_and(|gross| gross.round_dp(2) == cents)
+        });
+    Some(price.unwrap_or(exact))
+}
+
 fn positive(field: &str, v: Option<Decimal>) -> ApiResult<Option<Decimal>> {
     match v {
         Some(v) if v <= Decimal::ZERO => Err(AppError::invalid(format!("{field} must be greater than zero"))),
@@ -329,7 +346,7 @@ pub(crate) fn figures(req: &CreateTransaction) -> ApiResult<(Option<Decimal>, Op
                 (_, Some(a)) => {
                     let p = match price {
                         Some(p) => p,
-                        None => a.checked_div(q).ok_or_else(too_large)?.round_dp(6),
+                        None => unit_price(a, q).ok_or_else(too_large)?,
                     };
                     (Some(q), Some(check_figure("price", p)?.normalize()), a)
                 }
@@ -351,11 +368,10 @@ pub(crate) fn opening(held: Decimal, cost: Option<Decimal>) -> ApiResult<(Decima
     let cost = cost.ok_or_else(|| {
         AppError::invalid("set the purchase cost of the position before recording transactions")
     })?;
-    let price = cost
-        .checked_div(held)
+    let price = unit_price(cost, held)
         .filter(|p| *p <= MAX_FIGURE)
         .ok_or_else(|| AppError::invalid("the position's quantity and cost are too far apart"))?;
-    Ok((cost, price.round_dp(6)))
+    Ok((cost, price))
 }
 
 /// Validates and records a transaction; the position follows. With an
@@ -517,6 +533,22 @@ mod tests {
         assert_eq!(t.realized, "148.50".parse().unwrap());
         assert_eq!(t.dividends, Decimal::from(30));
         assert_eq!(t.fees, Decimal::from(3));
+    }
+
+    #[test]
+    fn a_unit_price_has_the_decimals_its_amount_needs() {
+        let dec = |s: &str| s.parse::<Decimal>().unwrap();
+        for (amount, quantity, price) in [
+            ("100", "3", "33.333333"),
+            ("1000", "10", "100"),
+            ("512.34", "50000000", "0.0000102468"),
+            ("12345.67", "100000", "0.1234567"),
+            ("0.004", "1000000", "0.000000004"),
+            ("0", "5", "0"),
+        ] {
+            assert_eq!(unit_price(dec(amount), dec(quantity)), Some(dec(price)));
+        }
+        assert_eq!(unit_price(Decimal::MAX, dec("0.01")), None);
     }
 
     #[test]
