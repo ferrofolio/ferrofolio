@@ -598,6 +598,7 @@ pub fn spawn_scheduler(state: AppState) {
         let mut tick = tokio::time::interval(Duration::from_secs(6 * 3600));
         loop {
             tick.tick().await;
+            let _inside = state.gate.enter().await;
             match book_due(&state.db, chrono::Utc::now().date_naive()).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!(bookings = n, "interest booked"),

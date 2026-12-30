@@ -1099,3 +1099,31 @@ async fn repeated_wrong_passwords_are_throttled() {
         .await;
     assert_eq!(res.status, 429);
 }
+
+#[tokio::test]
+async fn an_admin_without_a_password_restores_a_backup_with_a_passkey() {
+    let s = passkey_server().await;
+    let key = SoftKey::new();
+    let token = passkey_only_user(&s, "alice", &key).await;
+    let call = async |path: &str, body: Value| {
+        let req = Request::post(path).header(header::AUTHORIZATION, format!("Bearer {token}"));
+        s.send(req, Some(body)).await
+    };
+    let made = call("/api/v1/admin/backups", json!({})).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let path = format!(
+        "/api/v1/admin/backups/{}/restore",
+        made.body["name"].as_str().unwrap()
+    );
+    assert_eq!(call(&path, json!({})).await.status, 422);
+
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await;
+    let confirmed = json!({"confirmation": answer(&ask.body, key.get(&ask.body))});
+    let res = call(&path, confirmed.clone()).await;
+    assert_eq!(res.status, 204, "{}", res.body);
+    assert_eq!(call(&path, confirmed).await.status, 401);
+    let login = passkeys(&s, "login/start", "", json!({"username": "alice"})).await;
+    let body = answer(&login.body, key.get(&login.body));
+    let res = passkeys(&s, "login/finish", "", body).await;
+    assert_eq!(res.status, 200, "{}", res.body);
+}

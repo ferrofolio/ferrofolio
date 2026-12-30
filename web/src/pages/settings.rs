@@ -137,19 +137,19 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
 }
 
 /// Only once the field or the button is on the page again.
-fn focus_later(id: &'static str) {
+pub(super) fn focus_later(id: &'static str) {
     request_animation_frame(move || focus(id));
 }
 
 #[derive(Clone, Copy)]
-struct CurrentPassword {
-    password: RwSignal<String>,
-    visible: RwSignal<bool>,
-    refused: RwSignal<Option<String>>,
+pub struct CurrentPassword {
+    pub password: RwSignal<String>,
+    pub visible: RwSignal<bool>,
+    pub refused: RwSignal<Option<String>>,
 }
 
 impl CurrentPassword {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             password: RwSignal::new(String::new()),
             visible: RwSignal::new(false),
@@ -165,7 +165,7 @@ impl CurrentPassword {
 }
 
 #[component]
-fn CurrentPasswordField(
+pub fn CurrentPasswordField(
     id: &'static str,
     error_id: &'static str,
     form: CurrentPassword,
@@ -223,15 +223,20 @@ async fn finish_passkey(
     Ok(api::post("/api/v1/auth/passkeys/register/finish", &req).await?)
 }
 
-async fn confirm_with_passkey() -> Result<PasskeyChallenge, Problem> {
+/// Asks for a passkey the account already has.
+pub(super) async fn existing_passkey() -> Result<PasskeyResponse, Problem> {
     let ask: PasskeyChallenge =
         api::post("/api/v1/auth/passkeys/register/confirm", &serde_json::json!({})).await?;
+    Ok(PasskeyResponse {
+        challenge_id: ask.challenge_id,
+        credential: passkey::get(&ask.options).await?,
+        label: None,
+    })
+}
+
+async fn confirm_with_passkey() -> Result<PasskeyChallenge, Problem> {
     let req = PasskeyRegisterRequest {
-        confirmation: Some(PasskeyResponse {
-            challenge_id: ask.challenge_id,
-            credential: passkey::get(&ask.options).await?,
-            label: None,
-        }),
+        confirmation: Some(existing_passkey().await?),
         ..Default::default()
     };
     Ok(api::post("/api/v1/auth/passkeys/register/start", &req).await?)

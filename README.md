@@ -239,7 +239,7 @@ that fails is logged as an error with the cause. The check, also of
 an otherwise intact one.
 
 Admins see the backups in the web UI under *Einstellungen*, along with the last
-failure, and can make one there. On the command line:
+failure, and can make and restore one there. On the command line:
 
 ```sh
 docker compose exec backend ferrofolio backup create         # kept until you delete it
@@ -247,7 +247,14 @@ docker compose exec backend ferrofolio backup list
 docker compose exec backend ferrofolio backup verify <name>
 ```
 
-To restore one, stop the backend first:
+In the web UI, a restore needs the password or a passkey and runs while the
+backend keeps running: it checks a copy first, waits for running requests and
+bank syncs, backs up the current data, replaces it and signs everyone out. Open
+invitations end as well. Accounts that only have single sign-on cannot confirm
+it there.
+
+On the command line, stop the backend first. This also works if the database is
+damaged or the backend does not start:
 
 ```sh
 docker compose stop backend
@@ -257,8 +264,8 @@ docker compose start backend
 
 The replaced database stays next to the new one as
 `ferrofolio.db.replaced-<time>`; delete it when you no longer need it. A restore
-also brings back the passwords, passkeys and sessions of that time, including
-any that were removed since. A backup from a newer version needs that version.
+also brings back the passwords and passkeys of that time, including any that
+were removed since, and on the command line the sessions as well. A backup from a newer version needs that version.
 
 The backups are on the same disk as the database, so copy them somewhere else
 regularly, for example with `docker compose cp backend:/data/backups ./backups`.

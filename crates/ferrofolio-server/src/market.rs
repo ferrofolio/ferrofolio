@@ -91,6 +91,7 @@ pub fn spawn_scheduler(state: AppState) {
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
+            let _inside = state.gate.enter().await;
             let report = refresh_all(&state.db, &state.market, None, SCHEDULED_MIN_AGE, false).await;
             info!(
                 updated = report.updated,

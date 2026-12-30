@@ -460,6 +460,26 @@ pub fn backend_message(message: &str) -> Problem {
             "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
         ),
         (
+            "a backup is being restored; try again in a moment",
+            "Gerade wird ein Backup eingespielt. Bitte versuche es gleich noch einmal.",
+        ),
+        (
+            "a backup is already being restored",
+            "Es wird gerade schon ein Backup eingespielt.",
+        ),
+        (
+            "the server is busy, for example with a bank sync",
+            "Der Server ist gerade beschäftigt, zum Beispiel mit einem Bankabruf. Es wurde nichts geändert. Bitte versuche es später noch einmal.",
+        ),
+        (
+            "backup not found",
+            "Dieses Backup gibt es nicht mehr. Lade die Seite neu.",
+        ),
+        (
+            "this backup cannot be restored: it has no accounts",
+            "Dieses Backup enthält keine Konten zum Anmelden und lässt sich deshalb nicht einspielen. Es wurde nichts geändert.",
+        ),
+        (
             "a backup is already being made",
             "Es wird gerade schon ein Backup angelegt.",
         ),
@@ -565,6 +585,12 @@ pub fn backend_message(message: &str) -> Problem {
     if message.starts_with("username must be") {
         return "Benutzername: 3 bis 32 Zeichen, Buchstaben, Ziffern, Punkt, Unterstrich oder Bindestrich."
             .into();
+    }
+    if let Some(reason) = message.strip_prefix("this backup cannot be restored: ") {
+        return Problem {
+            message: "Dieses Backup lässt sich nicht einspielen. Es wurde nichts geändert.".into(),
+            details: Some(excerpt(reason)),
+        };
     }
     let with_details = [
         (

@@ -154,6 +154,10 @@ pub fn routes(state: AppState) -> Router {
     let doc = Arc::new(doc);
     router
         .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::maintenance::admit,
+        ))
         .layer(axum::middleware::from_fn(reveal_cause))
         .layer(axum::middleware::from_fn(auth::renew_cookie))
         .layer(axum::middleware::map_response(json_errors))
