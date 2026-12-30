@@ -392,6 +392,10 @@ pub async fn get_app(
     Ok(Json(EnableBankingSetup { redirect_url, app }))
 }
 
+/// An 8192-bit key takes about 6400 bytes. Signing takes about eight times as
+/// long with each doubling, so a huge key could keep the server busy.
+const MAX_KEY_LEN: usize = 8 * 1024;
+
 /// Saves the current user's Enable Banking application. Enable Banking is
 /// asked first which application the id and key open; a refused pair
 /// changes nothing. Without a key, the saved one is checked again.
@@ -425,6 +429,9 @@ pub async fn save_app(
         .map(|k| k.trim().replace("\r\n", "\n"))
         .filter(|k| !k.is_empty())
     {
+        Some(key) if key.len() > MAX_KEY_LEN => {
+            return Err(AppError::invalid("private key: the key is too large"));
+        }
         Some(key) => key,
         None => {
             let saved: Option<(String,)> =

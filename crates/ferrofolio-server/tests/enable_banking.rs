@@ -449,6 +449,17 @@ async fn connect_a_bank_and_sync() {
         .await;
     assert_eq!(status, 422);
     assert!(body.to_string().contains("certificate"), "{body}");
+    let huge = format!("{}{}", s.pem, "A".repeat(8 * 1024));
+    let (status, body, _) = s
+        .call(
+            Method::PUT,
+            "/api/v1/enable-banking/app",
+            t,
+            Some(save("app-1", Some(&huge))),
+        )
+        .await;
+    assert_eq!(status, 422);
+    assert!(body.to_string().contains("too large"), "{body}");
     let (status, _, _) = s
         .call(
             Method::PUT,
