@@ -761,15 +761,18 @@ fn sync_parent(path: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Opens the database for a backup, without creating or migrating it.
-pub async fn open_source(config: &Config) -> anyhow::Result<SqlitePool> {
+/// Opens the database for a backup, without creating or migrating it. No
+/// restore can replace it while the lock is held.
+pub async fn open_source(config: &Config) -> anyhow::Result<(SqlitePool, Option<File>)> {
     let Some(file) = db::file(config)? else {
         bail!("an in-memory database cannot be backed up");
     };
     ensure!(file.is_file(), "there is no database at {}", file.display());
-    SqlitePool::connect_with(SqliteConnectOptions::new().filename(&file))
+    let lock = db::lock_for_use(config)?;
+    let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(&file))
         .await
-        .with_context(|| format!("cannot open {}", file.display()))
+        .with_context(|| format!("cannot open {}", file.display()))?;
+    Ok((pool, lock))
 }
 
 #[cfg(test)]

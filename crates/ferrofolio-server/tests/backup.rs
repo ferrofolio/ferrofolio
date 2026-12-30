@@ -339,6 +339,7 @@ async fn no_command_changes_the_database_during_a_restore() {
             "{command:?}"
         );
     }
+    assert!(backup::open_source(&config).await.is_err());
     lock.unlock().unwrap();
     stdout(data.cli(&["invite"]));
 }
