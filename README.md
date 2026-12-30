@@ -52,8 +52,9 @@
 
 Planned, in this order: an admin area in the web UI, plugins for extra data
 sources (e.g. Scalable Capital) as sandboxed WebAssembly components or sidecar
-processes, more analysis (income, spending, taxes), optional per-portfolio
-encryption with keys bound to the members' logins, and finally the mobile apps.
+processes, more analysis (income, spending, taxes), the whole wealth with
+property, loans and budgets, optional per-portfolio encryption with keys bound
+to the members' logins, and finally the mobile apps.
 See the [milestones](https://github.com/ferrofolio/ferrofolio/milestones).
 
 > Status: early development; expect breaking changes.
