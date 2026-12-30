@@ -77,6 +77,13 @@ See the [milestones](https://github.com/ferrofolio/ferrofolio/milestones).
 ```sh
 cp docker-compose.example.yml docker-compose.yml
 mkdir -p secrets && openssl rand -base64 48 > secrets/master_key.txt
+```
+
+In `docker-compose.yml`, replace `https://finanzen.example.org` with your own
+address in all three places: `FERROFOLIO_PUBLIC_URL`, `FERROFOLIO_CORS_ORIGINS`
+and `FERROFOLIO_API_URL`. Then start it:
+
+```sh
 docker compose up -d
 ```
 
@@ -86,9 +93,9 @@ service for a headless install.
 The example uses one host name for both. For that, your reverse proxy has to
 send `/api/` to the backend and everything else to the web UI.
 
-The first account created on an empty server becomes admin. If
-`FERROFOLIO_ADMIN_USERS` is set, only one of those usernames can claim it.
-After that, `FERROFOLIO_SIGNUP` decides who may sign up. With the default
+The first account created on an empty server becomes admin. In the example it
+has to be named `admin`; to use another name, change `FERROFOLIO_ADMIN_USERS`
+first. Without that setting, whoever signs up first becomes admin. After that, `FERROFOLIO_SIGNUP` decides who may sign up. With the default
 `invite`, an admin creates invitations in the API or on the command line:
 
 ```sh
