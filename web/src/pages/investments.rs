@@ -140,6 +140,19 @@ pub fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> Stri
     )
 }
 
+/// `18.12.2026, 17:35` in the browser's time zone.
+pub fn local_date_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+    let d = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t.timestamp_millis() as f64));
+    format!(
+        "{:02}.{:02}.{}, {:02}:{:02}",
+        d.get_date(),
+        d.get_month() + 1,
+        d.get_full_year(),
+        d.get_hours(),
+        d.get_minutes()
+    )
+}
+
 fn refresh_error(e: &str) -> String {
     if e.starts_with("no provider knows this instrument") {
         "kein Anbieter kennt das Wertpapier".into()

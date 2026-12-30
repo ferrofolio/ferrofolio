@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 pub mod auth;
+pub mod backup;
 pub mod banking;
 pub mod market;
 pub mod password;

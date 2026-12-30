@@ -3386,3 +3386,70 @@ async fn an_export_corrects_no_price_beyond_what_an_import_takes() {
     assert!(csv.contains("100000000000000"), "{csv}");
     assert!(!csv.contains("100000000000001"), "{csv}");
 }
+
+#[tokio::test]
+async fn admins_list_and_make_backups() {
+    const PATH: &str = "/api/v1/admin/backups";
+    let s = TestServer::new(&[("BACKUP_KEEP", "3")]).await;
+    let admin = s.user("alice", None).await;
+    let invitation = s.invite(&admin).await;
+    let bob = s.user("bob", Some(&invitation)).await;
+    assert_eq!(s.get(PATH, "").await.status, 401);
+    assert_eq!(s.get(PATH, &bob).await.status, 403);
+    assert_eq!(s.post(PATH, Some(&bob), json!({})).await.status, 403);
+    assert!(!s.dir.join("backups").exists());
+
+    let empty = s.get(PATH, &admin).await;
+    assert_eq!(empty.status, 200, "{}", empty.body);
+    assert_eq!(
+        empty.body,
+        json!({ "backups": [], "interval_seconds": 86_400, "keep": 3, "last_failure": null })
+    );
+
+    // Something is in the way of the directory.
+    std::fs::write(s.dir.join("backups"), "").unwrap();
+    let failed = s.post(PATH, Some(&admin), json!({})).await;
+    assert_eq!(failed.status, 500);
+    assert!(failed.body["cause"].as_str().unwrap().contains("backups"));
+    std::fs::remove_file(s.dir.join("backups")).unwrap();
+    let list = s.get(PATH, &admin).await.body;
+    assert!(
+        list["last_failure"]["cause"]
+            .as_str()
+            .unwrap()
+            .contains("backups")
+    );
+
+    let made = s.post(PATH, Some(&admin), json!({})).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.body["kind"], "manual");
+    let list = s.get(PATH, &admin).await.body;
+    assert_eq!(list["backups"], json!([made.body]));
+    assert_eq!(list["last_failure"], Value::Null);
+    let file = s.dir.join("backups").join(made.body["name"].as_str().unwrap());
+    assert_eq!(
+        std::fs::metadata(file).unwrap().len(),
+        made.body["size_bytes"].as_u64().unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_demo_or_a_database_in_memory_has_no_backups() {
+    const PATH: &str = "/api/v1/admin/backups";
+    let s = TestServer::new(&[("DATABASE_URL", "sqlite::memory:")]).await;
+    let admin = s.user("alice", None).await;
+    assert_eq!(s.post(PATH, Some(&admin), json!({})).await.status, 409);
+
+    let s = TestServer::new(&[]).await;
+    let admin = s.user("alice", None).await;
+    let demo = TestServer::new(&[
+        ("DEMO", "true"),
+        (
+            "DATABASE_URL",
+            &format!("sqlite://{}/ferrofolio.db", s.dir.display()),
+        ),
+    ])
+    .await;
+    assert_eq!(demo.get(PATH, &admin).await.status, 403);
+    assert_eq!(demo.post(PATH, Some(&admin), json!({})).await.status, 403);
+}

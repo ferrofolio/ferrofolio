@@ -238,6 +238,9 @@ that fails is logged as an error with the cause. The check, also of
 `backup verify`, finds damaged or cut-off files, but not a changed value inside
 an otherwise intact one.
 
+Admins see the backups in the web UI under *Einstellungen*, along with the last
+failure, and can make one there. On the command line:
+
 ```sh
 docker compose exec backend ferrofolio backup create         # kept until you delete it
 docker compose exec backend ferrofolio backup list

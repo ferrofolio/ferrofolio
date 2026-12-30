@@ -4,15 +4,25 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
+use axum::Json;
+use axum::extract::State;
+use axum::http::StatusCode;
 use chrono::{DateTime, NaiveDateTime, Utc};
+pub use ferrofolio_types::backup::BackupKind as Kind;
+use ferrofolio_types::backup::{BackupFailure, Backups};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, SqlitePool};
 use tracing::{error, info, warn};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
 
 use crate::app::AppState;
+use crate::auth::{CurrentUser, deny_in_demo};
+use crate::error::{ApiResult, AppError};
 use crate::{Config, db};
 
 const PREFIX: &str = "ferrofolio-";
@@ -25,22 +35,13 @@ const STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
-    Scheduled,
-    Migration,
-    Manual,
-}
+const KINDS: [Kind; 3] = [Kind::Scheduled, Kind::Migration, Kind::Manual];
 
-impl Kind {
-    const ALL: [Kind; 3] = [Kind::Scheduled, Kind::Migration, Kind::Manual];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Kind::Scheduled => "scheduled",
-            Kind::Migration => "migration",
-            Kind::Manual => "manual",
-        }
+fn label(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Scheduled => "scheduled",
+        Kind::Migration => "migration",
+        Kind::Manual => "manual",
     }
 }
 
@@ -56,6 +57,15 @@ impl Backup {
     pub fn name(&self) -> String {
         file_name(self.created, self.kind)
     }
+
+    fn to_api(&self) -> ferrofolio_types::backup::Backup {
+        ferrofolio_types::backup::Backup {
+            name: self.name(),
+            kind: self.kind,
+            created_at: self.created,
+            size_bytes: self.size,
+        }
+    }
 }
 
 pub fn dir(config: &Config) -> PathBuf {
@@ -63,12 +73,12 @@ pub fn dir(config: &Config) -> PathBuf {
 }
 
 fn file_name(created: DateTime<Utc>, kind: Kind) -> String {
-    format!("{PREFIX}{}-{}{SUFFIX}", created.format(STAMP), kind.as_str())
+    format!("{PREFIX}{}-{}{SUFFIX}", created.format(STAMP), label(kind))
 }
 
 fn parse_name(name: &str) -> Option<(DateTime<Utc>, Kind)> {
     let (stamp, kind) = name.strip_prefix(PREFIX)?.strip_suffix(SUFFIX)?.split_once('-')?;
-    let kind = Kind::ALL.into_iter().find(|k| k.as_str() == kind)?;
+    let kind = KINDS.into_iter().find(|k| label(*k) == kind)?;
     let created = NaiveDateTime::parse_from_str(stamp, STAMP).ok()?.and_utc();
     Some((created, kind))
 }
@@ -293,6 +303,7 @@ pub fn spawn_scheduler(state: AppState) {
             let wait = match run_due(&state.db, &state.config, every).await {
                 Ok(wait) => wait.min(CHECK_EVERY),
                 Err(e) => {
+                    state.backups.failed(&e);
                     error!(
                         error = format!("{e:#}"),
                         "the scheduled backup failed, trying again in an hour"
@@ -303,6 +314,104 @@ pub fn spawn_scheduler(state: AppState) {
             tokio::time::sleep(wait).await;
         }
     });
+}
+
+/// What the running server remembers about its backups.
+#[derive(Default)]
+pub struct Status {
+    /// Held while an admin's request makes a backup.
+    running: tokio::sync::Mutex<()>,
+    last_failure: RwLock<Option<BackupFailure>>,
+}
+
+impl Status {
+    pub fn failed(&self, error: &anyhow::Error) {
+        *self.last_failure.write().unwrap_or_else(|e| e.into_inner()) = Some(BackupFailure {
+            at: Utc::now(),
+            cause: format!("{error:#}"),
+        });
+    }
+
+    /// `None` once a backup succeeded after it.
+    fn last_failure(&self, backups: &[Backup]) -> Option<BackupFailure> {
+        let failure = self
+            .last_failure
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()?;
+        backups.iter().all(|b| b.created < failure.at).then_some(failure)
+    }
+}
+
+pub fn routes() -> OpenApiRouter<AppState> {
+    OpenApiRouter::new().routes(routes!(list_backups, create_backup))
+}
+
+fn admit(state: &AppState, user: &CurrentUser) -> ApiResult<()> {
+    user.require_admin()?;
+    deny_in_demo(state, "a demo server has no backups")
+}
+
+/// List the backups on the server (admins only) and what the schedule is.
+#[utoipa::path(
+    get,
+    path = "/api/v1/admin/backups",
+    tag = "admin",
+    responses(
+        (status = 200, description = "All backups", body = Backups),
+        (status = 403, description = "Not an admin, or a demo server", body = ferrofolio_types::ApiError)
+    ),
+    security(("session" = []))
+)]
+pub async fn list_backups(State(state): State<AppState>, user: CurrentUser) -> ApiResult<Json<Backups>> {
+    admit(&state, &user)?;
+    let backups = list(&state.config)?;
+    Ok(Json(Backups {
+        interval_seconds: state.config.backup.interval.map(|i| i.as_secs()),
+        keep: state.config.backup.keep,
+        last_failure: state.backups.last_failure(&backups),
+        backups: backups.iter().map(Backup::to_api).collect(),
+    }))
+}
+
+/// Back up the database now (admins only). The backup stays until someone
+/// deletes its file on the server.
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/backups",
+    tag = "admin",
+    responses(
+        (status = 201, description = "Backup made and checked", body = ferrofolio_types::backup::Backup),
+        (status = 403, description = "Not an admin, or a demo server", body = ferrofolio_types::ApiError),
+        (status = 409, description = "Another backup is being made, or the database is in memory", body = ferrofolio_types::ApiError)
+    ),
+    security(("session" = []))
+)]
+pub async fn create_backup(
+    State(state): State<AppState>,
+    user: CurrentUser,
+) -> ApiResult<(StatusCode, Json<ferrofolio_types::backup::Backup>)> {
+    admit(&state, &user)?;
+    if db::file(&state.config)?.is_none() {
+        return Err(AppError::Conflict(
+            "an in-memory database cannot be backed up".into(),
+        ));
+    }
+    // On its own, so that it also finishes when the browser goes away.
+    let task = tokio::spawn(async move {
+        let _running = state.backups.running.try_lock().ok()?;
+        let created = create(&state.db, &state.config, Kind::Manual).await;
+        match &created {
+            Ok(backup) => info!(backup = backup.name(), "database backed up by an admin"),
+            Err(e) => state.backups.failed(e),
+        }
+        Some(created)
+    });
+    let created = task
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or_else(|| AppError::Conflict("a backup is already being made".into()))??;
+    Ok((StatusCode::CREATED, Json(created.to_api())))
 }
 
 /// A backup by its name in the list, or any file by its path.

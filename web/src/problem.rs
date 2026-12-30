@@ -459,6 +459,14 @@ pub fn backend_message(message: &str) -> Problem {
             "too many failed attempts; try again in 15 minutes",
             "Zu viele Fehlversuche. Bitte in 15 Minuten erneut versuchen.",
         ),
+        (
+            "a backup is already being made",
+            "Es wird gerade schon ein Backup angelegt.",
+        ),
+        (
+            "an in-memory database cannot be backed up",
+            "Diese Datenbank liegt nur im Arbeitsspeicher und lässt sich nicht sichern.",
+        ),
         ("sign in required", "Bitte melde dich an."),
         ("this account has no password", "Dieses Konto hat kein Passwort."),
         (
