@@ -3063,7 +3063,11 @@ async fn demo_login_cannot_be_locked_by_visitors() {
         .await;
     assert_eq!(res.status, 403, "{}", res.body);
     let res = s
-        .post("/api/v1/auth/passkeys/register/start", Some(&t), json!({}))
+        .post(
+            "/api/v1/auth/passkeys/register/start",
+            Some(&t),
+            json!({ "current_password": ferrofolio_server::demo::PASSWORD }),
+        )
         .await;
     assert_eq!(res.status, 403, "{}", res.body);
     let res = s

@@ -16,7 +16,7 @@ show both rules before the user submits.
 | Area | Routes |
 | --- | --- |
 | Auth | `auth/signup`, `auth/login`, `auth/logout`, `auth/me`, `auth/password`, `auth/credentials` |
-| Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…`, `auth/passkeys/login/…` (each `start` and `finish`) |
+| Passkeys | `auth/passkeys/signup/…`, `auth/passkeys/register/…` (see below), `auth/passkeys/login/…` (each `start` and `finish`) |
 | Single sign-on | `auth/oidc/start`, `auth/oidc/callback` |
 | Portfolios | `portfolios`, `portfolios/{id}` (`DELETE` first ends the consents of all its connected banks and lists those the bank may still honour in `open_consents`; if Enable Banking cannot be reached, it answers `502` and the portfolio stays), `…/members` (share as editor or viewer), `…/transfer`, `…/summary` |
 | Accounts | `…/accounts`, `…/accounts/{account_id}/balances` |
@@ -27,6 +27,13 @@ show both rules before the user submits.
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position; `accounts=<id>,<id>` limits it to those accounts |
 | Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
 | Admin | `admin/invitations` |
+
+Adding a passkey to an account (`auth/passkeys/register/start`) takes its
+`current_password`: `401` if it is wrong, `429` after too many attempts. An
+account without a password first calls `auth/passkeys/register/confirm`, passes
+the challenge to `navigator.credentials.get()` and sends the answer as
+`confirmation` (`challenge_id` and `credential`). Without the one that applies
+the answer is `422`. Accounts with a linked single sign-on identity get `403`.
 
 Portfolios that are not shared with a user answer 404, admins included.
 

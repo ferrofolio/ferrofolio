@@ -16,22 +16,22 @@ use axum::response::Response;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ferrofolio_types::auth::{
-    Credential, CredentialKind, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse, PasskeySignupRequest,
-    Session,
+    Credential, CredentialKind, PasskeyChallenge, PasskeyLoginRequest, PasskeyRegisterRequest,
+    PasskeyResponse, PasskeySignupRequest, Session,
 };
 use url::Url;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 use webauthn_rs::prelude::{
-    DiscoverableAuthentication, Passkey, PasskeyAuthentication, PasskeyRegistration, PublicKeyCredential,
-    RegisterPublicKeyCredential, Webauthn, WebauthnBuilder,
+    AuthenticationResult, DiscoverableAuthentication, Passkey, PasskeyAuthentication, PasskeyRegistration,
+    PublicKeyCredential, RegisterPublicKeyCredential, Webauthn, WebauthnBuilder,
 };
 
-use super::pending::Pending;
+use super::pending::{Pending, Taken};
 use super::{
-    CurrentUser, admission, begin_immediate, ensure_username_free, insert_user, start_session,
-    start_session_checked, validate_username,
+    CurrentUser, admission, begin_immediate, check_current_password, ensure_username_free, insert_user,
+    password_hash, start_session, start_session_checked, validate_username,
 };
 use crate::Config;
 use crate::app::AppState;
@@ -44,6 +44,7 @@ pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
         .routes(routes!(signup_start))
         .routes(routes!(signup_finish))
+        .routes(routes!(register_confirm))
         .routes(routes!(register_start))
         .routes(routes!(register_finish))
         .routes(routes!(login_start))
@@ -52,9 +53,16 @@ pub fn routes() -> OpenApiRouter<AppState> {
         .routes(routes!(delete_credential))
 }
 
+/// What the user confirmed with before adding a passkey.
+pub enum Proof {
+    PasswordHash(String),
+    PasskeyId(String),
+}
+
 pub enum Registration {
     Existing {
-        user_id: Uuid,
+        session: String,
+        proof: Proof,
         state: PasskeyRegistration,
     },
     New {
@@ -74,9 +82,17 @@ pub enum Login {
     },
 }
 
+/// A signed-in user proving that they have one of their passkeys. Kept apart
+/// from logins, so that an answer to one never counts as the other.
+struct Confirmation {
+    session: String,
+    state: PasskeyAuthentication,
+}
+
 pub struct Passkeys {
     webauthn: Option<Webauthn>,
     pub registrations: Pending<Registration>,
+    confirmations: Pending<Confirmation>,
     pub logins: Pending<Login>,
 }
 
@@ -89,6 +105,7 @@ impl Passkeys {
         Ok(Self {
             webauthn,
             registrations: Pending::new(CHALLENGE_TTL),
+            confirmations: Pending::new(CHALLENGE_TTL),
             logins: Pending::new(CHALLENGE_TTL),
         })
     }
@@ -281,20 +298,139 @@ pub async fn signup_finish(
     start_session(&state, user_id, &headers, StatusCode::CREATED).await
 }
 
-/// Start adding a passkey to the signed-in account.
+async fn deny_with_sso(conn: &mut sqlx::SqliteConnection, user_id: Uuid) -> ApiResult<()> {
+    let linked = sqlx::query("SELECT 1 FROM credentials WHERE user_id = ? AND kind = 'oidc'")
+        .bind(user_id.to_string())
+        .fetch_optional(conn)
+        .await?;
+    if linked.is_some() {
+        return Err(AppError::forbidden(
+            "accounts with single sign-on cannot add passkeys",
+        ));
+    }
+    Ok(())
+}
+
+/// Start confirming with an existing passkey, which an account without a
+/// password needs before it can add another one.
 #[utoipa::path(
     post,
-    path = "/api/v1/auth/passkeys/register/start",
+    path = "/api/v1/auth/passkeys/register/confirm",
     tag = "auth",
-    responses((status = 200, description = "Challenge for navigator.credentials.create()", body = PasskeyChallenge)),
+    responses(
+        (status = 200, description = "Challenge for navigator.credentials.get()", body = PasskeyChallenge),
+        (status = 403, description = "This account has a password, single sign-on or no passkey, or passkeys not allowed", body = ferrofolio_types::ApiError)
+    ),
     security(("session" = []))
 )]
-pub async fn register_start(
+pub async fn register_confirm(
     State(state): State<AppState>,
     user: CurrentUser,
 ) -> ApiResult<Json<PasskeyChallenge>> {
     super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
     let webauthn = state.auth.passkeys.webauthn()?;
+    deny_with_sso(&mut *state.db.acquire().await?, user.id).await?;
+    if password_hash(&state, &user).await?.is_some() {
+        return Err(AppError::forbidden("this account confirms with its password"));
+    }
+    let keys: Vec<Passkey> = user_passkeys(&state.db, user.id)
+        .await?
+        .into_iter()
+        .map(|(_, pk, _)| pk)
+        .collect();
+    if keys.is_empty() {
+        return Err(AppError::forbidden("this account has no passkey"));
+    }
+    let (options, auth) = webauthn
+        .start_passkey_authentication(&keys)
+        .map_err(|e| AppError::Internal(anyhow::anyhow!("cannot start passkey confirmation: {e}")))?;
+    let id = state.auth.passkeys.confirmations.insert(Confirmation {
+        session: user.token_hash,
+        state: auth,
+    });
+    challenge(id, options)
+}
+
+/// A session alone must not be enough to add a lasting way to log in.
+async fn confirm_identity(
+    state: &AppState,
+    user: &CurrentUser,
+    req: PasskeyRegisterRequest,
+) -> ApiResult<Proof> {
+    if let Some(stored) = password_hash(state, user).await? {
+        let password = req
+            .current_password
+            .ok_or_else(|| AppError::invalid("current_password is required"))?;
+        check_current_password(state, user, stored.clone(), password).await?;
+        return Ok(Proof::PasswordHash(stored));
+    }
+    let confirmation = req
+        .confirmation
+        .ok_or_else(|| AppError::invalid("confirmation with an existing passkey is required"))?;
+    let Taken::Value(pending) = state
+        .auth
+        .passkeys
+        .confirmations
+        .take_if(confirmation.challenge_id, |c| c.session == user.token_hash)
+    else {
+        return Err(expired());
+    };
+    let credential: PublicKeyCredential = parse(confirmation.credential)?;
+    let (cred_id, passkey, stored, result) =
+        check_passkey(state, user.id, &credential, &pending.state).await?;
+    record_use(state, &cred_id, passkey, &stored, &result).await?;
+    Ok(Proof::PasskeyId(cred_id))
+}
+
+/// Changing the password, removing the passkey or ending the session also
+/// stops a registration that they allowed before.
+async fn ensure_still_proven(
+    conn: &mut sqlx::SqliteConnection,
+    session: &str,
+    proof: &Proof,
+) -> ApiResult<()> {
+    let (hash, id) = match proof {
+        Proof::PasswordHash(hash) => (Some(hash), None),
+        Proof::PasskeyId(id) => (None, Some(id)),
+    };
+    sqlx::query(
+        "SELECT 1 FROM sessions s JOIN credentials c ON c.user_id = s.user_id
+         WHERE s.token_hash = ? AND (c.password_hash = ? OR c.id = ?)",
+    )
+    .bind(session)
+    .bind(hash)
+    .bind(id)
+    .fetch_optional(conn)
+    .await?
+    .map(|_| ())
+    .ok_or_else(expired)
+}
+
+/// Start adding a passkey to the signed-in account. Accounts with a password
+/// send it, others confirm with an existing passkey (`register/confirm`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/auth/passkeys/register/start",
+    tag = "auth",
+    request_body = PasskeyRegisterRequest,
+    responses(
+        (status = 200, description = "Challenge for navigator.credentials.create()", body = PasskeyChallenge),
+        (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
+        (status = 403, description = "Confirmation failed, or this account has single sign-on, or passkeys not allowed", body = ferrofolio_types::ApiError),
+        (status = 422, description = "The confirmation that applies to this account is missing", body = ferrofolio_types::ApiError),
+        (status = 429, description = "Too many attempts with a wrong current password", body = ferrofolio_types::ApiError)
+    ),
+    security(("session" = []))
+)]
+pub async fn register_start(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    JsonBody(req): JsonBody<PasskeyRegisterRequest>,
+) -> ApiResult<Json<PasskeyChallenge>> {
+    super::deny_in_demo(&state, "the demo login methods cannot be changed")?;
+    let webauthn = state.auth.passkeys.webauthn()?;
+    deny_with_sso(&mut *state.db.acquire().await?, user.id).await?;
+    let proof = confirm_identity(&state, &user, req).await?;
     let (existing,): (Option<String>,) = sqlx::query_as("SELECT webauthn_id FROM users WHERE id = ?")
         .bind(user.id.to_string())
         .fetch_one(&state.db)
@@ -323,7 +459,8 @@ pub async fn register_start(
         .start_passkey_registration(webauthn_id, &user.username, &user.display_name, Some(exclude))
         .map_err(|e| AppError::Internal(anyhow::anyhow!("cannot start passkey registration: {e}")))?;
     let id = state.auth.passkeys.registrations.insert(Registration::Existing {
-        user_id: user.id,
+        session: user.token_hash,
+        proof,
         state: reg,
     });
     challenge(id, options)
@@ -337,7 +474,7 @@ pub async fn register_start(
     request_body = PasskeyResponse,
     responses(
         (status = 201, description = "Passkey added", body = Credential),
-        (status = 403, description = "Verification failed or challenge expired", body = ferrofolio_types::ApiError)
+        (status = 403, description = "Verification failed, challenge expired or single sign-on linked meanwhile", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]
@@ -347,8 +484,12 @@ pub async fn register_finish(
     JsonBody(req): JsonBody<PasskeyResponse>,
 ) -> ApiResult<(StatusCode, Json<Credential>)> {
     let webauthn = state.auth.passkeys.webauthn()?;
-    let reg = match state.auth.passkeys.registrations.take(req.challenge_id) {
-        Some(Registration::Existing { user_id, state }) if user_id == user.id => state,
+    let (proof, reg) = match state.auth.passkeys.registrations.take(req.challenge_id) {
+        Some(Registration::Existing {
+            session,
+            proof,
+            state,
+        }) if session == user.token_hash => (proof, state),
         _ => return Err(expired()),
     };
     let credential: RegisterPublicKeyCredential = parse(req.credential)?;
@@ -356,18 +497,20 @@ pub async fn register_finish(
         .finish_passkey_registration(&credential, &reg)
         .map_err(verification_failed)?;
     let label = clean_optional("label", req.label.as_deref(), 64)?;
-    let mut conn = state.db.acquire().await?;
-    let id = insert_passkey(&mut conn, user.id, &passkey, label.clone())
+    let mut tx = begin_immediate(&state).await?;
+    deny_with_sso(&mut tx, user.id).await?;
+    ensure_still_proven(&mut tx, &user.token_hash, &proof).await?;
+    let id = insert_passkey(&mut tx, user.id, &passkey, label.clone())
         .await
         .map_err(|e| match e {
             AppError::Conflict(_) => AppError::Conflict("this passkey is already registered".into()),
             other => other,
         })?;
-    // Same connection: a full pool must not fail a registration that worked.
     let (created_at,): (String,) = sqlx::query_as("SELECT created_at FROM credentials WHERE id = ?")
         .bind(id.to_string())
-        .fetch_one(&mut *conn)
+        .fetch_one(&mut *tx)
         .await?;
+    tx.commit().await?;
     Ok((
         StatusCode::CREATED,
         Json(Credential {
@@ -429,6 +572,58 @@ pub async fn login_start(
     challenge(id, options)
 }
 
+/// Checks an assertion against the user's passkeys; returns the one used, as
+/// in [`user_passkeys`], and the result for [`record_use`].
+async fn check_passkey(
+    state: &AppState,
+    user_id: Uuid,
+    credential: &PublicKeyCredential,
+    auth: &PasskeyAuthentication,
+) -> ApiResult<(String, Passkey, String, AuthenticationResult)> {
+    let result = state
+        .auth
+        .passkeys
+        .webauthn()?
+        .finish_passkey_authentication(credential, auth)
+        .map_err(verification_failed)?;
+    let (cred_id, passkey, json) = user_passkeys(&state.db, user_id)
+        .await?
+        .into_iter()
+        .find(|(_, pk, _)| pk.cred_id() == result.cred_id())
+        .ok_or_else(|| verification_failed("passkey was removed"))?;
+    Ok((cred_id, passkey, json, result))
+}
+
+/// Stores the new signature counter and backup state, but only over the
+/// exact value that was checked: if a concurrent request wrote first, its
+/// counter must not be rolled back, and this assertion is not trusted.
+async fn record_use(
+    state: &AppState,
+    cred_id: &str,
+    mut passkey: Passkey,
+    stored: &str,
+    result: &AuthenticationResult,
+) -> ApiResult<()> {
+    let changed = passkey.update_credential(result).unwrap_or(false);
+    let updated = sqlx::query(
+        "UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+            passkey = CASE WHEN ? THEN ? ELSE passkey END
+         WHERE id = ? AND passkey = ?",
+    )
+    .bind(changed)
+    .bind(serde_json::to_string(&passkey).map_err(anyhow::Error::from)?)
+    .bind(cred_id)
+    .bind(stored)
+    .execute(&state.db)
+    .await?;
+    if updated.rows_affected() == 0 {
+        return Err(verification_failed(
+            "passkey was used or removed concurrently; try again",
+        ));
+    }
+    Ok(())
+}
+
 /// Finish a passkey login.
 #[utoipa::path(
     post,
@@ -453,7 +648,7 @@ pub async fn login_finish(
         .take(req.challenge_id)
         .ok_or_else(expired)?;
     let credential: PublicKeyCredential = parse(req.credential)?;
-    let (user_id, cred_id, mut passkey, stored, result) = match login {
+    let (user_id, cred_id, passkey, stored, result) = match login {
         Login::Discoverable(auth) => {
             let (handle, raw_id) = webauthn
                 .identify_discoverable_authentication(&credential)
@@ -474,37 +669,11 @@ pub async fn login_finish(
             (parse_uuid(&user_id)?, cred_id, passkey, json, result)
         }
         Login::User { user_id, state: auth } => {
-            let result = webauthn
-                .finish_passkey_authentication(&credential, &auth)
-                .map_err(verification_failed)?;
-            let (cred_id, passkey, json) = user_passkeys(&state.db, user_id)
-                .await?
-                .into_iter()
-                .find(|(_, pk, _)| pk.cred_id() == result.cred_id())
-                .ok_or_else(|| verification_failed("passkey was removed"))?;
+            let (cred_id, passkey, json, result) = check_passkey(&state, user_id, &credential, &auth).await?;
             (user_id, cred_id, passkey, json, result)
         }
     };
-    // Store the new signature counter and backup state, but only over the
-    // exact value this login checked: if a concurrent login wrote first, its
-    // counter must not be rolled back, and this assertion is not trusted.
-    let changed = passkey.update_credential(&result).unwrap_or(false);
-    let updated = sqlx::query(
-        "UPDATE credentials SET last_used_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
-            passkey = CASE WHEN ? THEN ? ELSE passkey END
-         WHERE id = ? AND passkey = ?",
-    )
-    .bind(changed)
-    .bind(serde_json::to_string(&passkey).map_err(anyhow::Error::from)?)
-    .bind(&cred_id)
-    .bind(&stored)
-    .execute(&state.db)
-    .await?;
-    if updated.rows_affected() == 0 {
-        return Err(verification_failed(
-            "passkey was used or removed concurrently; try again",
-        ));
-    }
+    record_use(&state, &cred_id, passkey, &stored, &result).await?;
     // The insert checks again that the passkey still exists.
     start_session_checked(&state, user_id, &headers, StatusCode::OK, Some((&cred_id, None))).await
 }
