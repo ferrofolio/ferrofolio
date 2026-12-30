@@ -381,7 +381,8 @@ pub async fn confirm_identity(
 }
 
 /// Changing the password, removing the passkey or ending the session also
-/// stops what they allowed before.
+/// stops what they allowed before. A passkey confirms nothing once single
+/// sign-on is linked.
 pub async fn ensure_still_proven(
     conn: &mut sqlx::SqliteConnection,
     session: &str,
@@ -393,7 +394,8 @@ pub async fn ensure_still_proven(
     };
     sqlx::query(
         "SELECT 1 FROM sessions s JOIN credentials c ON c.user_id = s.user_id
-         WHERE s.token_hash = ? AND s.expires_at > ? AND (c.password_hash = ? OR c.id = ?)",
+         WHERE s.token_hash = ? AND s.expires_at > ? AND (c.password_hash = ? OR (c.id = ? AND NOT EXISTS
+             (SELECT 1 FROM credentials o WHERE o.user_id = s.user_id AND o.kind = 'oidc')))",
     )
     .bind(session)
     .bind(now())

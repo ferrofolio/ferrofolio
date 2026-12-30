@@ -629,6 +629,27 @@ async fn a_passkey_account_links_single_sign_on_after_confirming() {
 }
 
 #[tokio::test]
+async fn a_passkey_account_links_only_one_identity_even_with_an_earlier_confirmation() {
+    let p = mock_provider().await;
+    let s = sso_server(&p).await;
+    let key = SoftKey::new();
+    let token = passkey_only_user(&s, "alice", &key).await;
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await.body;
+    link_sso(&s).await;
+
+    let body = json!({"confirmation": answer(&ask, key.get(&ask))});
+    let start = start_linking(&s, &token, body).await;
+    assert_eq!(start.status, 200, "{}", start.body);
+    let end = finish_linking(&s, &p, &start).await;
+    assert!(end.contains("login_error"), "{end}");
+    let (identities,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM credentials WHERE kind = 'oidc'")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(identities, 1);
+}
+
+#[tokio::test]
 async fn single_sign_on_is_not_linked_once_the_password_that_allowed_it_is_changed() {
     let p = mock_provider().await;
     let s = sso_server(&p).await;
