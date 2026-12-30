@@ -12,16 +12,24 @@ const PAUSE = 10_000;
 const SERVER_DOWN = [404, 502, 503, 504, 520, 521, 522, 523, 524, 530];
 
 let pausedUntil = 0;
+let keeping = Promise.resolve();
+// The kept build a page came from. Snippets keep their names across builds, so
+// they have to come from the same place as their page.
+const pageShells = new Map();
 
 async function shells() {
   return (await caches.keys()).filter((name) => name.startsWith(SHELL));
 }
 
 async function currentShell() {
-  for (const name of (await shells()).reverse()) {
-    const shell = await caches.open(name);
-    // Written last, so a build with a page is complete.
-    if (await shell.match("/")) return shell;
+  try {
+    for (const name of (await shells()).reverse()) {
+      const shell = await caches.open(name);
+      // Written last, so a build with a page is complete.
+      if (await shell.match("/")) return shell;
+    }
+  } catch (error) {
+    console.warn("kept app not readable", error);
   }
 }
 
@@ -35,8 +43,15 @@ function isFile(response) {
 }
 
 /** Keeps the build of this page. False if it is not a page of the app. */
-async function keepBuild(page) {
-  const html = await page.clone().text();
+function keepBuild(page) {
+  // One at a time, since each deletes the others.
+  const kept = keeping.then(() => writeBuild(page));
+  keeping = kept.catch(() => {});
+  return kept;
+}
+
+async function writeBuild(page) {
+  const html = await page.text();
   if (!page.ok || page.redirected || !html.includes("/ferrofolio-web-")) return false;
   const name = SHELL + (await digest(html));
   const shell = await caches.open(name);
@@ -49,7 +64,8 @@ async function keepBuild(page) {
         await shell.put(file, response);
       }),
     );
-    await shell.put("/", page);
+    // Not `page` itself, whose address can hold an invitation.
+    await shell.put("/", new Response(html, { headers: page.headers }));
   }
   for (const other of await shells()) {
     if (other !== name) await caches.delete(other);
@@ -57,7 +73,7 @@ async function keepBuild(page) {
   return true;
 }
 
-async function answerInTime(request) {
+async function inTime(answer) {
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
@@ -66,30 +82,45 @@ async function answerInTime(request) {
     }, TIMEOUT);
   });
   try {
-    return await Promise.race([fetch(request), timeout]);
+    return await Promise.race([answer, timeout]);
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fromServer(event, path) {
+async function openPage(event) {
   const shell = await currentShell();
-  const kept = await shell?.match(path);
-  if (kept && Date.now() < pausedUntil) return kept;
-  let response;
+  const kept = await shell?.match("/");
+  const answer = fetch(event.request);
+  // Also when it comes too late for this start.
+  event.waitUntil(answer.then((response) => keepBuild(response.clone())).catch(() => {}));
+  if (!kept) return answer;
   try {
-    response = await (kept ? answerInTime(event.request) : fetch(event.request));
-  } catch (error) {
-    if (kept) return kept;
-    throw error;
+    const response = await inTime(answer);
+    if (!SERVER_DOWN.includes(response.status)) return response;
+  } catch {}
+  pageShells.set(event.resultingClientId, shell);
+  return kept;
+}
+
+async function openSettings(event) {
+  const shell = await currentShell();
+  const kept = await shell?.match("/config.json");
+  if (!kept) return fetch(event.request);
+  if (Date.now() < pausedUntil) return kept;
+  try {
+    const response = await inTime(fetch(event.request));
+    if (SERVER_DOWN.includes(response.status)) return kept;
+    if (isFile(response)) event.waitUntil(shell.put("/config.json", response.clone()));
+    return response;
+  } catch {
+    return kept;
   }
-  if (kept && SERVER_DOWN.includes(response.status)) return kept;
-  if (path === "/") {
-    event.waitUntil(keepBuild(response.clone()).catch(() => {}));
-  } else if (path === "/config.json" && shell && isFile(response)) {
-    event.waitUntil(shell.put(path, response.clone()));
-  }
-  return response;
+}
+
+async function openSnippet({ request, clientId }) {
+  const kept = await pageShells.get(clientId)?.match(new URL(request.url).pathname);
+  return kept ?? fetch(request);
 }
 
 async function fromDevice(request, path) {
@@ -110,9 +141,11 @@ self.addEventListener("fetch", (event) => {
   const { origin, pathname } = new URL(url);
   if (method !== "GET" || origin !== self.location.origin) return;
   if (mode === "navigate") {
-    if (pathname === "/") event.respondWith(fromServer(event, pathname));
-  } else if (pathname === "/config.json" || pathname.startsWith("/snippets/")) {
-    event.respondWith(fromServer(event, pathname));
+    if (pathname === "/") event.respondWith(openPage(event));
+  } else if (pathname === "/config.json") {
+    event.respondWith(openSettings(event));
+  } else if (pathname.startsWith("/snippets/")) {
+    event.respondWith(openSnippet(event));
   } else if (/^\/(ferrofolio-web|input)-/.test(pathname)) {
     event.respondWith(fromDevice(event.request, pathname));
   }

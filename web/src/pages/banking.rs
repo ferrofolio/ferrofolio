@@ -86,7 +86,7 @@ async fn watch_first_sync(
     for _ in 0..20 {
         sleep(3000).await;
         let Ok(list) =
-            api::get::<Vec<BankConnection>>(&format!("/api/v1/portfolios/{pid}/connections")).await
+            api::get_live::<Vec<BankConnection>>(&format!("/api/v1/portfolios/{pid}/connections")).await
         else {
             continue;
         };

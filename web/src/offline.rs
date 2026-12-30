@@ -6,6 +6,7 @@ use std::cell::Cell;
 
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
 use crate::api;
@@ -14,19 +15,24 @@ use crate::ui::{
 };
 
 // Runs one after the other, so an answer that arrives after signing out is not
-// written behind the deletion.
+// written behind the deletion. The generation is in localStorage because the
+// user may sign out in another window.
 #[wasm_bindgen(inline_js = r#"
 const NAME = "ferrofolio-data";
 const TIME = "x-kept-at";
-let generation = 0;
+const GENERATION = "offlineGeneration";
+let ownGeneration = 0;
+const currentGeneration = () => {
+  try { return Number(localStorage[GENERATION]) || 0; } catch { return ownGeneration; }
+};
 let queue = Promise.resolve();
 const enqueue = (run) => (queue = queue.then(run).catch((e) => console.warn("offline data", e)));
 export function offline_supported() { return "caches" in window; }
 export function offline_installed() { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; }
-export function offline_generation() { return generation; }
+export function offline_generation() { return currentGeneration(); }
 export function offline_keep(path, text, asked) {
   enqueue(async () => {
-    if (asked !== generation) return;
+    if (asked !== currentGeneration()) return;
     const cache = await caches.open(NAME);
     await cache.put(path, new Response(text, { headers: { [TIME]: new Date().toISOString() } }));
   });
@@ -37,8 +43,12 @@ export function offline_find(path) {
     return found && [found.headers.get(TIME), await found.text()];
   });
 }
+export function offline_drop(path) {
+  enqueue(async () => { if (await caches.has(NAME)) await (await caches.open(NAME)).delete(path); });
+}
 export function offline_forget() {
-  generation += 1;
+  ownGeneration = currentGeneration() + 1;
+  try { localStorage[GENERATION] = ownGeneration; } catch {}
   return enqueue(async () => { if ("caches" in window) await caches.delete(NAME); });
 }
 export function offline_local_time(iso) {
@@ -50,17 +60,20 @@ extern "C" {
     fn offline_installed() -> bool;
     fn offline_generation() -> u32;
     fn offline_keep(path: &str, text: &str, asked: u32);
+    fn offline_drop(path: &str);
     async fn offline_find(path: &str) -> JsValue;
     async fn offline_forget();
     fn offline_local_time(iso: &str) -> String;
 }
 
 const SETTING: &str = "offlineData";
+/// Whose data is kept.
+const OWNER: &str = "offlineOwner";
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
 thread_local! {
     static STATE: State = State { shown_since: ArcRwSignal::new(None), unreachable: ArcRwSignal::new(false) };
-    /// Wins over storage, where the choice may not have been saved.
+    /// Set where the choice could not be saved.
     static CHOICE: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
@@ -105,6 +118,10 @@ pub fn is_kept(path: &str) -> bool {
     }
 }
 
+fn storage() -> Option<web_sys::Storage> {
+    window().local_storage().ok().flatten()
+}
+
 /// On in the installed app, off in a browser tab, which may be on a shared
 /// computer, unless the user chose otherwise.
 pub fn is_enabled() -> bool {
@@ -114,11 +131,7 @@ pub fn is_enabled() -> bool {
     if let Some(choice) = CHOICE.get() {
         return choice;
     }
-    let stored = window()
-        .local_storage()
-        .ok()
-        .flatten()
-        .and_then(|s| s.get_item(SETTING).ok().flatten());
+    let stored = storage().and_then(|s| s.get_item(SETTING).ok().flatten());
     match stored.as_deref() {
         Some("on") => true,
         Some("off") => false,
@@ -127,10 +140,8 @@ pub fn is_enabled() -> bool {
 }
 
 fn set_enabled(on: bool) {
-    CHOICE.set(Some(on));
-    if let Ok(Some(storage)) = window().local_storage() {
-        let _ = storage.set_item(SETTING, if on { "on" } else { "off" });
-    }
+    let saved = storage().is_some_and(|s| s.set_item(SETTING, if on { "on" } else { "off" }).is_ok());
+    CHOICE.set((!saved).then_some(on));
     if on {
         spawn_local(api::keep_session());
     } else {
@@ -161,8 +172,38 @@ pub async fn find(path: &str) -> Option<Kept> {
     })
 }
 
+/// The user no longer has access to it, or it is gone.
+pub fn drop_kept(path: &str) {
+    if offline_supported() {
+        offline_drop(path);
+    }
+}
+
 pub async fn forget() {
+    if let Some(storage) = storage() {
+        let _ = storage.remove_item(OWNER);
+    }
     offline_forget().await;
+}
+
+/// Deletes what is kept for someone else. The login may have changed in
+/// another window, also one that keeps nothing itself.
+pub async fn claim(user: Uuid) {
+    let Some(storage) = storage() else { return };
+    let user = user.to_string();
+    let owner = storage.get_item(OWNER).ok().flatten();
+    if owner.as_ref().is_some_and(|owner| *owner != user) {
+        forget().await;
+        api::keep_session().await;
+    }
+    if is_enabled() {
+        let _ = storage.set_item(OWNER, &user);
+    }
+}
+
+/// Whether anything on this page was kept rather than loaded.
+pub fn is_shown() -> bool {
+    state().shown_since.with_untracked(Option::is_some)
 }
 
 pub fn is_unreachable() -> bool {
@@ -191,9 +232,8 @@ pub fn OfflineNotice() -> impl IntoView {
         unreachable,
     } = state();
     let check = {
-        let shown_since = shown_since.clone();
         move || {
-            if shown_since.with_untracked(Option::is_some) && is_unreachable() && !document().hidden() {
+            if is_shown() && is_unreachable() && !document().hidden() {
                 spawn_local(async {
                     if api::is_reachable().await {
                         set_unreachable(false);

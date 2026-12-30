@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { test } from "node:test";
+import { setTimeout } from "node:timers/promises";
 import vm from "node:vm";
 
 const source = await readFile(new URL("../sw.js", import.meta.url), "utf8");
@@ -49,7 +50,7 @@ const unreachable = async () => {
 
 /** A worker whose server can be swapped through `server.fetch`. */
 function worker(fetch, caches = cacheStorage()) {
-  const server = { fetch, requests: 0 };
+  const server = { fetch, requests: 0, hangs: false };
   const listeners = {};
   const timers = [];
   vm.runInNewContext(source, {
@@ -76,6 +77,7 @@ function worker(fetch, caches = cacheStorage()) {
     Response,
     URL,
   });
+  let page = 0;
   const run = async (type, event) => {
     const pending = [];
     let answered;
@@ -85,7 +87,7 @@ function worker(fetch, caches = cacheStorage()) {
       respondWith: (response) => (answered = response),
     });
     const response = await answered;
-    await Promise.all(pending);
+    if (!server.hangs) await Promise.all(pending);
     return response;
   };
   return {
@@ -94,9 +96,12 @@ function worker(fetch, caches = cacheStorage()) {
     timeOut: () => timers.splice(0).forEach((callback) => callback()),
     install: () => run("install", {}),
     get: (path, mode = "cors") =>
-      run("fetch", { request: { url: new URL(path, origin).href, mode, method: "GET" } }),
+      run("fetch", { request: { url: new URL(path, origin).href, mode, method: "GET" }, clientId: `page-${page}` }),
     open: (path = "/") =>
-      run("fetch", { request: { url: new URL(path, origin).href, mode: "navigate", method: "GET" } }),
+      run("fetch", {
+        request: { url: new URL(path, origin).href, mode: "navigate", method: "GET" },
+        resultingClientId: `page-${++page}`,
+      }),
   };
 }
 
@@ -172,6 +177,7 @@ test("a server that does not answer is given up on, once for the whole start", a
   const w = worker(build("1a"));
   await w.install();
   w.server.fetch = () => new Promise(() => {});
+  w.server.hangs = true;
   w.server.requests = 0;
   const opened = w.open();
   await new Promise(setImmediate);
@@ -179,6 +185,68 @@ test("a server that does not answer is given up on, once for the whole start", a
   assert.match(await read(opened), /ferrofolio-web-1a/);
   assert.equal(await read(w.get("/config.json")), '{"build":"1a"}');
   assert.equal(w.server.requests, 1);
+});
+
+test("a page asks the server again although it did not answer before", async () => {
+  const w = worker(build("1a"));
+  await w.install();
+  w.server.fetch = () => new Promise(() => {});
+  w.server.hangs = true;
+  const opened = w.open();
+  await new Promise(setImmediate);
+  w.timeOut();
+  await opened;
+  w.server.fetch = build("2b");
+  assert.match(await read(w.open()), /ferrofolio-web-2b/);
+});
+
+test("a build that arrives too late is kept for the next start", async () => {
+  const w = worker(build("1a"));
+  await w.install();
+  w.server.hangs = true;
+  let arrive;
+  const late = build("2b");
+  w.server.fetch = (request) =>
+    request.mode === "navigate" ? new Promise((resolve) => (arrive = async () => resolve(await late("/")))) : late(request);
+  const opened = w.open();
+  await new Promise(setImmediate);
+  w.timeOut();
+  await new Promise(setImmediate);
+  assert.match(await read(opened), /ferrofolio-web-1a/);
+  await arrive();
+  await setTimeout(20);
+  w.server.fetch = unreachable;
+  assert.match(await read(w.open()), /ferrofolio-web-2b/);
+});
+
+test("a page and its snippets come from the same build", async () => {
+  const w = worker(build("1a"));
+  await w.install();
+  w.server.fetch = async () => new Response("down", { status: 502 });
+  assert.match(await read(w.open()), /ferrofolio-web-1a/);
+  w.server.fetch = build("2b");
+  assert.equal(await read(w.get("/snippets/a/inline0.js")), "snippet 1a");
+  assert.match(await read(w.open()), /ferrofolio-web-2b/);
+  assert.equal(await read(w.get("/snippets/a/inline0.js")), "snippet 2b");
+});
+
+test("the app opens from the server when the browser refuses its storage", async () => {
+  const w = worker(build("1a"));
+  await w.install();
+  w.caches.keys = unreachable;
+  assert.match(await read(w.open()), /ferrofolio-web-1a/);
+});
+
+test("the address of the page, which can hold an invitation, is not kept", async () => {
+  const w = worker(async (request) => {
+    const response = await build("1a")(request);
+    Object.defineProperty(response, "url", { value: `${origin}/?invitation=secret` });
+    response.clone = () => response;
+    return response;
+  });
+  await w.open("/?invitation=secret");
+  const [name] = await w.caches.keys();
+  assert.equal((await (await w.caches.open(name)).match("/")).url, "");
 });
 
 test("a server that answered in time is asked again", async () => {

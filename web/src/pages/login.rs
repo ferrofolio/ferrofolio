@@ -15,7 +15,7 @@ use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorAlert, Field,
     Input, Logo, PasswordInput,
 };
-use crate::{Session, ThemeToggle, api, passkey, query_param};
+use crate::{Session, ThemeToggle, api, offline, passkey, query_param};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode {
@@ -71,8 +71,12 @@ pub fn LoginPage() -> impl IntoView {
             let _ = window()
                 .history()
                 .and_then(|h| h.replace_state_with_url(&wasm_bindgen::JsValue::NULL, "", Some("/")));
-            session.user.set(Some(s.user));
-            spawn_local(api::keep_session());
+            spawn_local(async move {
+                offline::forget().await;
+                offline::claim(s.user.id).await;
+                session.user.set(Some(s.user));
+                api::keep_session().await;
+            });
         }
         Err(e) => {
             error.set(Some(e));

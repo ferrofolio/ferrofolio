@@ -82,7 +82,10 @@ fn App() -> impl IntoView {
             }
         }
         match api::get::<User>("/api/v1/auth/me").await {
-            Ok(user) => session.user.set(Some(user)),
+            Ok(user) => {
+                offline::claim(user.id).await;
+                session.user.set(Some(user));
+            }
             Err(e) if e.is_unauthorized() => {}
             Err(e) => {
                 set_state.set(Loading::Failed(e.title, e.into()));

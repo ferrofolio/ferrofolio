@@ -13,6 +13,7 @@ use std::cell::{Cell, RefCell};
 
 use ferrofolio_types::SystemInfo;
 use ferrofolio_types::auth::User;
+use ferrofolio_types::portfolio::Portfolio;
 use ferrofolio_types::version::BuildInfo;
 use gloo_net::http::{Method, Request, RequestBuilder, Response};
 use serde::Serialize;
@@ -25,9 +26,9 @@ use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
 const SYSTEM: &str = "/api/v1/system";
 const ME: &str = "/api/v1/auth/me";
 /// Without a VPN, requests to a server at home often get no answer at all.
+const REACH_TIMEOUT_MS: u32 = 4_000;
 /// Only used where a kept answer can take over.
-const START_TIMEOUT_MS: u32 = 4_000;
-const TIMEOUT_MS: u32 = 10_000;
+const TIMEOUT_MS: u32 = 6_000;
 
 /// `code` of answers that did not come from the backend.
 pub const FOREIGN: &str = "foreign";
@@ -91,6 +92,17 @@ impl Error {
         }
     }
 
+    fn not_kept() -> Self {
+        Self {
+            status: 0,
+            code: "network".into(),
+            title: "Keine Verbindung zum Server",
+            message: "Das wurde auf diesem Gerät noch nicht geladen und ist ohne Verbindung nicht verfügbar."
+                .into(),
+            details: None,
+        }
+    }
+
     /// The backend knows no session, as opposed to a proxy's own 401.
     pub fn is_unauthorized(&self) -> bool {
         self.status == 401 && self.code != FOREIGN
@@ -149,6 +161,14 @@ async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent,
     send_within(method, path, body, None).await
 }
 
+/// Deletes what is kept if the session has ended.
+async fn refused(error: Error) -> Error {
+    if error.is_unauthorized() && error.code == "unauthorized" {
+        offline::forget().await;
+    }
+    error
+}
+
 async fn send_within(
     method: Method,
     path: &str,
@@ -180,11 +200,7 @@ async fn send_within(
         offline::set_unreachable(false);
         Ok((sent, answer))
     } else {
-        let error = sent.failure(&answer);
-        if error.is_unauthorized() && error.code == "unauthorized" {
-            offline::forget().await;
-        }
-        Err(error)
+        Err(refused(sent.failure(&answer)).await)
     }
 }
 
@@ -200,38 +216,41 @@ fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
 /// Falls back to the last answer kept on this device while the backend cannot
 /// be reached.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
-    if !offline::is_kept(path) {
-        return get_live(path).await;
-    }
-    let kept = offline::find(path).await;
+    let kept = if offline::is_kept(path) {
+        offline::find(path).await
+    } else {
+        None
+    };
     let usable = || {
         let kept = kept.as_ref()?;
         let value = serde_json::from_str(&kept.text).ok()?;
         offline::shown(kept);
         Some(value)
     };
-    if offline::is_unreachable()
-        && let Some(value) = usable()
-    {
-        return Ok(value);
+    if offline::is_unreachable() {
+        return usable().ok_or_else(Error::not_kept);
     }
     let asked = offline::generation();
-    let timeout = if path == SYSTEM {
-        START_TIMEOUT_MS
-    } else {
-        TIMEOUT_MS
+    let timeout = match path {
+        SYSTEM => REACH_TIMEOUT_MS,
+        _ => TIMEOUT_MS,
     };
-    match send_within(Method::GET, path, None, kept.as_ref().map(|_| timeout)).await {
+    let mut result = send_within(Method::GET, path, None, kept.as_ref().map(|_| timeout)).await;
+    // Slow is not the same as out of reach.
+    if kept.is_some()
+        && path != SYSTEM
+        && result.as_ref().is_err_and(|e| e.status == 0)
+        && is_reachable().await
+    {
+        result = send(Method::GET, path, None).await;
+    }
+    match result {
         Ok((sent, answer)) => {
-            let value = decode((sent, answer.clone()))?;
-            // Someone else signed in, for example in another tab.
-            let asked = if path == ME && kept.as_ref().is_some_and(|k| k.text != answer.body) {
-                offline::forget().await;
-                offline::generation()
-            } else {
-                asked
-            };
-            offline::keep(path, &answer.body, asked);
+            let text = answer.body.clone();
+            let value = decode((sent, answer))?;
+            if offline::is_kept(path) {
+                offline::keep(path, &text, asked);
+            }
             Ok(value)
         }
         Err(e) if e.is_down() => match usable() {
@@ -241,7 +260,12 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
             }
             None => Err(e),
         },
-        Err(e) => Err(e),
+        Err(e) => {
+            if e.is_out_of_reach() {
+                offline::drop_kept(path);
+            }
+            Err(e)
+        }
     }
 }
 
@@ -250,15 +274,24 @@ pub async fn get_live<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
     decode(send(Method::GET, path, None).await?)
 }
 
+/// Ends the session. Never waits long, so it says soon if that failed.
+pub async fn sign_out() -> Result<(), Error> {
+    let body = Some("{}".into());
+    send_within(Method::POST, "/api/v1/auth/logout", body, Some(TIMEOUT_MS))
+        .await
+        .map(|_| ())
+}
+
 /// Keeps what the app needs to open without a connection. The page loads both
 /// before a login, when nothing is kept yet.
 pub async fn keep_session() {
     let _ = get::<SystemInfo>(SYSTEM).await;
     let _ = get::<User>(ME).await;
+    let _ = get::<Vec<Portfolio>>("/api/v1/portfolios").await;
 }
 
 pub async fn is_reachable() -> bool {
-    send_within(Method::GET, SYSTEM, None, Some(START_TIMEOUT_MS))
+    send_within(Method::GET, SYSTEM, None, Some(REACH_TIMEOUT_MS))
         .await
         .is_ok()
 }
@@ -279,10 +312,6 @@ pub async fn patch<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> R
 }
 
 /// For endpoints that answer 204 No Content.
-pub async fn post_empty(path: &str) -> Result<(), Error> {
-    send(Method::POST, path, Some("{}".into())).await.map(|_| ())
-}
-
 pub async fn delete(path: &str) -> Result<(), Error> {
     send(Method::DELETE, path, None).await.map(|_| ())
 }
@@ -315,7 +344,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
         .get("content-type")
         .is_some_and(|t| t.starts_with("text/html"));
     if !res.ok() || is_page {
-        return Err(sent.failure(&answer(&sent, res).await?));
+        return Err(refused(sent.failure(&answer(&sent, res).await?)).await);
     }
     let bytes = res
         .binary()

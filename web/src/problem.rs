@@ -631,6 +631,17 @@ mod tests {
     }
 
     #[test]
+    fn only_a_server_out_of_reach_makes_way_for_kept_figures() {
+        assert!(system().unanswered("Failed to fetch", false).is_down());
+        for status in [404, 502, 504, 521, 530] {
+            assert!(system().foreign(&html(status, "")).is_down(), "{status}");
+        }
+        for status in [200, 401, 403, 500] {
+            assert!(!system().foreign(&html(status, "")).is_down(), "{status}");
+        }
+    }
+
+    #[test]
     fn the_web_ui_answering_for_the_backend_points_to_the_proxy() {
         let e = system().foreign(&html(
             200,

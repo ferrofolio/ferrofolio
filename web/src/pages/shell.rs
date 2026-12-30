@@ -322,19 +322,18 @@ pub fn Shell() -> impl IntoView {
         spawn_local(async move {
             // Only show the login page once the server has ended the session
             // (or it had already expired); otherwise the cookie still works.
-            match api::post_empty("/api/v1/auth/logout").await {
+            // What is kept goes first: without a connection the rest fails.
+            offline::forget().await;
+            match api::sign_out().await {
                 Ok(()) => {
+                    // Answers that arrived in between.
                     offline::forget().await;
                     session.signed_out();
                 }
                 Err(e) if e.is_unauthorized() => session.signed_out(),
-                Err(e) if e.is_down() => {
-                    offline::forget().await;
-                    logout_error.set(Some(Problem::from(e).prefixed(
-                        "Die auf diesem Gerät gespeicherten Daten sind gelöscht, abgemeldet bist du aber erst, wenn der Server erreichbar ist",
-                    )));
-                }
-                Err(e) => logout_error.set(Some(Problem::from(e).prefixed("Abmelden fehlgeschlagen"))),
+                Err(e) => logout_error.set(Some(Problem::from(e).prefixed(
+                    "Abmelden fehlgeschlagen, nur die auf diesem Gerät gespeicherten Daten sind gelöscht",
+                ))),
             }
         });
     };
