@@ -2,6 +2,8 @@
 //! installed app is resumed rather than loaded, so without this an old build
 //! could run for days.
 
+use std::time::Duration;
+
 use gloo_net::http::Request;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -10,10 +12,19 @@ use web_sys::wasm_bindgen::JsCast;
 
 use crate::ui::{Button, ButtonSize, ButtonVariant};
 
+const CHECK_EVERY: Duration = Duration::from_secs(15 * 60);
+/// A phone that wakes up often has no network yet.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
+const RETRIES: u8 = 5;
+
 /// Every build names its files after their content, so a page that no longer
 /// names one of the running files belongs to another build.
 fn is_replaced(running: &[String], page: &str) -> bool {
     page.contains("/ferrofolio-web-") && running.iter().any(|file| !page.contains(file.as_str()))
+}
+
+fn is_own_file(href: &str) -> bool {
+    href.starts_with('/') && !href.starts_with("//")
 }
 
 fn running_files() -> Vec<String> {
@@ -25,6 +36,7 @@ fn running_files() -> Vec<String> {
     (0..links.length())
         .filter_map(|i| links.get(i)?.dyn_into::<web_sys::Element>().ok())
         .filter_map(|link| link.get_attribute("href"))
+        .filter(|href| is_own_file(href))
         .collect()
 }
 
@@ -36,20 +48,27 @@ async fn served_page() -> Option<String> {
     response.text().await.ok()
 }
 
+fn check(replaced: RwSignal<bool>, retries: u8) {
+    if document().hidden() {
+        return;
+    }
+    spawn_local(async move {
+        match served_page().await {
+            Some(page) => replaced.set(is_replaced(&running_files(), &page)),
+            None if retries > 0 => set_timeout(move || check(replaced, retries - 1), RETRY_AFTER),
+            None => {}
+        }
+    });
+}
+
 #[component]
 pub fn UpdateNotice() -> impl IntoView {
     let replaced = RwSignal::new(false);
-    let listener = window_event_listener(leptos::ev::visibilitychange, move |_| {
-        if document().hidden() {
-            return;
-        }
-        spawn_local(async move {
-            if let Some(page) = served_page().await {
-                replaced.set(is_replaced(&running_files(), &page));
-            }
-        });
-    });
+    let listener = window_event_listener(leptos::ev::visibilitychange, move |_| check(replaced, RETRIES));
     on_cleanup(move || listener.remove());
+    if let Ok(interval) = set_interval_with_handle(move || check(replaced, RETRIES), CHECK_EVERY) {
+        on_cleanup(move || interval.clear());
+    }
     view! {
         <div role="status">
             <Show when=move || replaced.get()>
@@ -112,6 +131,13 @@ mod tests {
     fn a_page_from_a_proxy_is_not_a_new_build() {
         let files = running(&["/ferrofolio-web-2b.js"]);
         assert!(!is_replaced(&files, "<title>Sign in</title>"));
+    }
+
+    #[test]
+    fn files_added_by_browser_extensions_do_not_count() {
+        assert!(!is_own_file("chrome-extension://abc/style.css"));
+        assert!(!is_own_file("//fonts.example/style.css"));
+        assert!(is_own_file("/input-1a.css"));
     }
 
     #[test]

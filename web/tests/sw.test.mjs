@@ -40,7 +40,7 @@ test("a page that cannot be loaded says that the server is out of reach", async 
   assert.match(await response.text(), /Server nicht erreichbar/);
 });
 
-for (const status of [502, 503, 504]) {
+for (const status of [502, 503, 504, 521, 530]) {
   test(`a proxy's ${status} says that the server is out of reach`, async () => {
     const response = await answer(page, { fetch: async () => new Response("Bad gateway", { status }) });
     assert.equal(response.status, status);
@@ -61,4 +61,36 @@ test("the API is left to the browser, also when a login navigates to it", () => 
 
 test("files are left to the browser", () => {
   assert.equal(answer(`${page}config.json`, { mode: "cors", fetch: unreachable }), undefined);
+});
+
+/** Whether the page shown instead reloads itself once the server gives this answer. */
+async function reloads(serverAnswer) {
+  const html = await (await answer(page, { fetch: unreachable })).text();
+  let poll;
+  let reloaded = false;
+  vm.runInNewContext(html.match(/<script>(.*?)<\/script>/s)[1], {
+    document: { hidden: false, documentElement: { classList: { toggle() {} } } },
+    fetch: serverAnswer,
+    localStorage: {},
+    location: { reload: () => (reloaded = true) },
+    matchMedia: () => ({ matches: false }),
+    setInterval: (callback) => (poll = callback),
+  });
+  poll();
+  await new Promise(setImmediate);
+  return reloaded;
+}
+
+test("the app comes back once the server does", async () => {
+  assert.equal(await reloads(async () => new Response("")), true);
+});
+
+test("the app comes back when a proxy asks for a login", async () => {
+  assert.equal(await reloads(async () => ({ ok: false, status: 0, type: "opaqueredirect" })), true);
+});
+
+test("the page stays while the server is out of reach", async () => {
+  assert.equal(await reloads(unreachable), false);
+  assert.equal(await reloads(async () => new Response("", { status: 530 })), false);
+  assert.equal(await reloads(async () => new Response("", { status: 404 })), false);
 });

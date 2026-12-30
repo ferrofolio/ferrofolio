@@ -25,7 +25,7 @@ const OUT_OF_REACH = `<!doctype html>
       setInterval(function () {
         if (document.hidden) return;
         fetch("/", { cache: "no-store", redirect: "manual" }).then(function (response) {
-          if ([502, 503, 504].indexOf(response.status) < 0) location.reload();
+          if (response.ok || response.type === "opaqueredirect") location.reload();
         }, function () {});
       }, 3000);
     </script>
@@ -40,6 +40,10 @@ const OUT_OF_REACH = `<!doctype html>
 </html>
 `;
 
+// What proxies answer in place of a server that is down; 52x and 530 are
+// Cloudflare's.
+const GATEWAY_ERRORS = [502, 503, 504, 520, 521, 522, 523, 524, 530];
+
 function outOfReach(status) {
   return new Response(OUT_OF_REACH, {
     status,
@@ -50,7 +54,7 @@ function outOfReach(status) {
 async function load(request) {
   try {
     const response = await fetch(request);
-    return [502, 503, 504].includes(response.status) ? outOfReach(response.status) : response;
+    return GATEWAY_ERRORS.includes(response.status) ? outOfReach(response.status) : response;
   } catch {
     return outOfReach(503);
   }

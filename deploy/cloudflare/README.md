@@ -51,6 +51,12 @@ be told apart. A preview installed on a phone gets the same name, with "PR 26"
 under its icon. `preview-title.mjs` looks the pull request up by
 `WORKERS_CI_BRANCH` in GitHub's public API and falls back to the branch name.
 
+Install a preview from its branch address,
+`https://<preview-name>-ferrofolio-demo.<your-subdomain>.workers.dev`, which
+follows every push; the Worker's "Previews" section lists it. The address in
+the pull request comment can belong to a single deployment, and an app
+installed from there stays on that build.
+
 ### Skipping previews
 
 Pushes that only touch the excluded watch paths start no build. For source
