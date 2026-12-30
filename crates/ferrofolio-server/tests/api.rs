@@ -2550,6 +2550,57 @@ async fn csv_preview_and_import_refuse_the_same_rows() {
 }
 
 #[tokio::test]
+async fn csv_preview_checks_sales_against_what_was_held_that_day() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let base = format!("/api/v1/portfolios/{}", portfolio.body["id"].as_str().unwrap());
+    let depot = json!({"name": "Depot", "kind": "brokerage"});
+    let depot = s.post(&format!("{base}/accounts"), Some(&t), depot).await;
+    let depot = format!("{base}/accounts/{}", depot.body["id"].as_str().unwrap());
+    let fund = json!({"name": "Fund", "asset_class": "other", "quantity": "0"});
+    let fund = s.post(&format!("{depot}/holdings"), Some(&t), fund).await;
+    let ledger = format!(
+        "{base}/holdings/{}/transactions",
+        fund.body["id"].as_str().unwrap()
+    );
+    for (kind, day, quantity) in [("buy", "2026-02-01", "10"), ("sell", "2026-03-01", "8")] {
+        let body = json!({"kind": kind, "day": day, "quantity": quantity, "price": "5"});
+        assert_eq!(s.post(&ledger, Some(&t), body).await.status, 201);
+    }
+
+    let content = base64::engine::general_purpose::STANDARD.encode(
+        "Datum,Typ,Name,Stück,Kurs\n\
+         2026-01-15,Sell,Fund,1,5\n\
+         2026-02-10,Sell,Fund,5,5\n\
+         2026-02-20,Sell,Fund,2,5\n\
+         2026-02-25,Buy,Fund,1,5\n\
+         2026-03-01,Sell,Fund,2,5\n\
+         2026-03-02,Sell,Fund,1,5\n",
+    );
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let uri = format!("{depot}/import");
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    let messages: Vec<_> = (0..6).map(|i| done["rows"][i]["message"].as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            Some("on 15.01.2026 only 0 units were held, not 1"),
+            Some("on 01.03.2026 only 5 units were held, not 8"),
+            None,
+            None,
+            Some("on 01.03.2026 only 1 units were held, not 2"),
+            None,
+        ]
+    );
+    assert_eq!(preview["rows"], done["rows"]);
+}
+
+#[tokio::test]
 async fn csv_import_of_broker_and_bank_exports() {
     use base64::Engine;
     let b64 = |s: &[u8]| base64::engine::general_purpose::STANDARD.encode(s);
