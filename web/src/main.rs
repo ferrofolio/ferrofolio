@@ -6,6 +6,7 @@ mod pages;
 mod passkey;
 mod problem;
 mod ui;
+mod update;
 
 use ferrofolio_types::SystemInfo;
 use ferrofolio_types::auth::User;
@@ -104,6 +105,7 @@ fn App() -> impl IntoView {
                     </Show>
                 }.into_any(),
             }}
+            <update::UpdateNotice />
         </div>
     }
 }

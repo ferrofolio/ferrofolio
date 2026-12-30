@@ -47,7 +47,8 @@ footer shows the commit, on other branches the pull request (looked up by
 
 Preview builds of other branches name the pull request in the browser tab,
 such as "ferrofolio · PR 26 · Fix the chart", so several open previews can
-be told apart. `preview-title.mjs` looks the pull request up by
+be told apart. A preview installed on a phone gets the same name, with "PR 26"
+under its icon. `preview-title.mjs` looks the pull request up by
 `WORKERS_CI_BRANCH` in GitHub's public API and falls back to the branch name.
 
 ### Skipping previews

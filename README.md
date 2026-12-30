@@ -44,6 +44,9 @@
   statements, with a preview, column detection in German and English, and no
   duplicates when a file is imported twice. Every account, and the whole
   portfolio, can be exported as CSV for Excel, and imported again.
+- **Installable web app.** Over HTTPS, the web UI can be added to a phone's home
+  screen and opens in its own window. It keeps no copy of your data on the
+  device, so it needs a connection to the server.
 - **Multi-user.** Many users, many portfolios, each with one owner who can
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
 - **Demo mode.** A public demo with sample data that resets itself.
