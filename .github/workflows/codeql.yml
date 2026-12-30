@@ -1,46 +1,49 @@
 name: CodeQL
 
+# Replaces GitHub's default setup, which cannot leave out unit tests in source
+# files. Uploads are refused while the default setup is enabled.
 on:
   push:
-    branches: [claude/codeql-production-code]
+    branches: [main]
+  pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+  schedule:
+    - cron: "24 4 * * 1"
 
 permissions:
   contents: read
 
+concurrency:
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
-  trial:
-    name: Trial (${{ matrix.variant }})
+  analyze:
+    name: Analyze (${{ matrix.language }})
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: before
-            overrides: ""
-            ignore: "does-not-exist"
-          - variant: after
-            overrides: "-test"
-            ignore: "**/tests/**"
+        language: [actions, javascript-typescript, rust]
     env:
-      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: ${{ matrix.overrides }}
+      # Leaves out #[cfg(test)] code.
+      CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: github/codeql-action/init@v4
         with:
-          languages: rust
+          languages: ${{ matrix.language }}
           build-mode: none
           config: |
             paths-ignore:
-              - "${{ matrix.ignore }}"
-      - id: analyze
-        uses: github/codeql-action/analyze@v4
+              - "**/tests/**"
+      - uses: github/codeql-action/analyze@v4
         with:
-          category: /language:rust
-          upload: never
-          output: sarif
-      - name: List results
-        run: |
-          jq -r '.runs[] | (.results[] | "RESULT \(.ruleId) \(.locations[0].physicalLocation.artifactLocation.uri):\(.locations[0].physicalLocation.region.startLine)"), (.properties.metricResults[]? | "METRIC \(.ruleId) \(.value)"), (.artifacts[]? | "FILE \(.location.uri)")' sarif/*.sarif | sort -u
-          jq -r '.runs[].invocations[].toolExecutionNotifications[]? | select(.descriptor.id | test("extracted")) | "EXTRACTED \(.locations[0].physicalLocation.artifactLocation.uri)"' sarif/*.sarif | sort -u
+          category: /language:${{ matrix.language }}
