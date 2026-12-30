@@ -1,3 +1,4 @@
+use crate::t;
 use leptos::html::Span;
 use leptos::prelude::*;
 use leptos::wasm_bindgen::JsCast;
@@ -87,8 +88,8 @@ pub fn Button(
 /// text, the second one runs it. Going elsewhere takes the question back.
 #[component]
 pub fn DeleteButton(
-    #[prop(default = "Löschen")] label: &'static str,
-    #[prop(default = "Wirklich löschen?")] question: &'static str,
+    #[prop(default = t!("Delete"))] label: &'static str,
+    #[prop(default = t!("Really delete?"))] question: &'static str,
     #[prop(default = ButtonVariant::Ghost)] variant: ButtonVariant,
     on_delete: Callback<()>,
 ) -> impl IntoView {
