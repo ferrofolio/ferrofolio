@@ -412,4 +412,55 @@ async fn a_database_in_memory_has_no_file() {
         db::connect(&config).await.unwrap().close().await;
         assert!(backup::open_source(&config).await.is_err());
     }
+    let named = format!("sqlite://{}/x:memory:mode=memory.db", data.0.display());
+    let config = data.config(&[("DATABASE_URL", &named)]);
+    let file = data.0.join("x:memory:mode=memory.db");
+    assert_eq!(db::file(&config).unwrap(), Some(file));
+}
+
+#[tokio::test]
+async fn servers_that_share_the_data_make_one_scheduled_backup() {
+    let data = Data::new();
+    let config = data.config(&[("BACKUP_KEEP", "1")]);
+    let pool = db::connect(&config).await.unwrap();
+    let day = Duration::from_secs(86_400);
+    let runs = [(); 4].map(|()| {
+        let (pool, config) = (pool.clone(), config.clone());
+        tokio::spawn(async move { backup::run_due(&pool, &config, day).await.unwrap() })
+    });
+    let mut made = 0;
+    for run in runs {
+        made += u32::from(run.await.unwrap() == day);
+    }
+    assert_eq!(made, 1);
+    assert_eq!(backup::list(&config).unwrap().len(), 1);
+    pool.close().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_database_has_one_lock_whatever_path_leads_to_it() {
+    let (data, other) = (Data::new(), Data::new());
+    db::connect(&data.config(&[])).await.unwrap().close().await;
+    std::os::unix::fs::symlink(data.database(), other.database()).unwrap();
+    let lock = db::lock_for_use(&other.config(&[])).unwrap();
+    assert!(db_is_locked(&data));
+    drop(lock);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn backups_do_not_follow_the_link_of_a_stranger() {
+    let (data, disk) = (Data::new(), Data::new());
+    let config = data.config(&[]);
+    let link = backup::dir(&config);
+    let pool = db::connect(&config).await.unwrap();
+    std::os::unix::fs::symlink(&disk.0, &link).unwrap();
+    backup::create(&pool, &config, Kind::Manual).await.unwrap();
+    // Only root can give the link away.
+    if std::os::unix::fs::lchown(&link, Some(12345), None).is_ok() {
+        let error = backup::create(&pool, &config, Kind::Manual).await.unwrap_err();
+        assert!(format!("{error:#}").contains("symbolic link"), "{error:#}");
+    }
+    pool.close().await;
 }

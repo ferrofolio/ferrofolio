@@ -25,11 +25,15 @@ fn options(config: &Config) -> anyhow::Result<SqliteConnectOptions> {
 /// The database file; `None` for a database in memory.
 pub fn file(config: &Config) -> anyhow::Result<Option<PathBuf>> {
     let options = options(config)?;
-    let in_memory = config
-        .database_url
-        .as_deref()
-        .is_some_and(|url| url.contains(":memory:") || url.contains("mode=memory"));
+    let in_memory = config.database_url.as_deref().is_some_and(is_in_memory);
     Ok((!in_memory).then(|| options.get_filename().to_owned()))
+}
+
+/// As SQLx reads the URL. Files may have these words in their names.
+fn is_in_memory(url: &str) -> bool {
+    let url = url.trim_start_matches("sqlite://").trim_start_matches("sqlite:");
+    let (name, params) = url.split_once('?').unwrap_or((url, ""));
+    name == ":memory:" || params.split('&').any(|p| p == "mode=memory")
 }
 
 fn create_parent(file: &Path) -> anyhow::Result<()> {
@@ -223,7 +227,9 @@ fn quote(name: &str) -> String {
 
 fn lock_file(database: &Path) -> anyhow::Result<File> {
     create_parent(database)?;
-    open_lock(&backup::with_suffix(database, ".lock"))
+    // The same lock for whoever reaches the file through a symbolic link.
+    let database = std::fs::canonicalize(database).unwrap_or_else(|_| database.to_owned());
+    open_lock(&backup::with_suffix(&database, ".lock"))
 }
 
 /// Marks the database as in use until the returned file is dropped, so that

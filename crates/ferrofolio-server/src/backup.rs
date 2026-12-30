@@ -291,11 +291,16 @@ fn until_due(backups: &[Backup], now: DateTime<Utc>, every: Duration) -> Duratio
 
 /// Makes the scheduled backup if it is due and returns how long to wait.
 pub async fn run_due(pool: &SqlitePool, config: &Config, every: Duration) -> anyhow::Result<Duration> {
-    let wait = until_due(&list(config)?, Utc::now(), every);
-    if !wait.is_zero() {
-        return Ok(wait);
+    let wait = || anyhow::Ok(until_due(&list(config)?, Utc::now(), every));
+    if !wait()?.is_zero() {
+        return wait();
     }
-    let backup = create(pool, config, Kind::Scheduled).await?;
+    let _lock = lock_directory(config).await?;
+    // Another server on the same data may have been faster.
+    if !wait()?.is_zero() {
+        return wait();
+    }
+    let backup = create_locked(pool, config, Kind::Scheduled).await?;
     info!(backup = backup.name(), bytes = backup.size, "database backed up");
     prune_or_warn(config, &backup);
     Ok(every)
@@ -708,6 +713,19 @@ pub(crate) fn parent(path: &Path) -> &Path {
 }
 
 fn create_private_dir(path: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    if let Ok(link) = fs::symlink_metadata(path)
+        && link.is_symlink()
+    {
+        use std::os::unix::fs::MetadataExt;
+        // Its target's owner gets the files that a command run as root writes.
+        let trusted = link.uid() == 0 || owner(parent(path)).is_some_and(|(uid, _)| uid == link.uid());
+        if !trusted {
+            return Err(std::io::Error::other(
+                "it is a symbolic link of someone who does not own the data directory",
+            ));
+        }
+    }
     if path.is_dir() {
         return Ok(());
     }
