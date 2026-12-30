@@ -27,7 +27,7 @@ use crate::format::{amount, money, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, LongList, Select,
+    CardTitle, DeleteButton, ErrorAlert, Field, Input, LongList, Select,
 };
 
 fn quantity_text(q: Decimal) -> String {
@@ -590,7 +590,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
     ];
     let hid = h.id;
     let delete_error = RwSignal::new(None::<Problem>);
-    let delete = move |_| {
+    let delete = move |()| {
         spawn_local(async move {
             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}")).await {
                 // Only leave if the user is still on this position.
@@ -709,7 +709,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                         </CardHeader>
                         <CardContent class="grid gap-3">
                             <ErrorAlert message=delete_error.into() />
-                            <div><Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(delete)>"Position löschen"</Button></div>
+                            <div><DeleteButton label="Position löschen" variant=ButtonVariant::Outline on_delete=Callback::new(delete) /></div>
                         </CardContent>
                     </Card>
                 </Show>
@@ -789,7 +789,7 @@ fn Transactions(
                         TransactionKind::Sell => BadgeVariant::Outline,
                         TransactionKind::Dividend => BadgeVariant::Default,
                     };
-                    let delete = move |_| {
+                    let delete = move |()| {
                         spawn_local(async move {
                             match api::delete(&format!("/api/v1/portfolios/{pid}/holdings/{hid}/transactions/{tid}")).await {
                                 Ok(()) => { let _ = reload.try_run(()); }
@@ -815,7 +815,7 @@ fn Transactions(
                             <div class="flex shrink-0 items-center gap-1">
                                 <span class=format!("text-sm font-medium tabular-nums {class}")>{format!("{sign}{}", money(&t.amount))}</span>
                                 <Show when=move || can_edit>
-                                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                                    <DeleteButton on_delete=Callback::new(delete) />
                                 </Show>
                             </div>
                         </div>
@@ -1177,7 +1177,7 @@ fn AccountView(
         .collect();
     let balance_row = move |(b, change): (Balance, Option<Decimal>)| {
         let bid = b.id;
-        let delete = move |_| {
+        let delete = move |()| {
             spawn_local(async move {
                 match api::delete(&format!("/api/v1/portfolios/{pid}/accounts/{aid}/balances/{bid}")).await {
                     Ok(()) => {
@@ -1194,16 +1194,16 @@ fn AccountView(
             view! { <span class=format!("text-xs tabular-nums {class}")>{text}</span> }
         });
         view! {
-            <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-2 rounded-md px-2 py-2 sm:gap-3">
+            <div class="hover:bg-muted/50 -mx-2 flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-2 sm:gap-3">
                 <div class="text-sm tabular-nums">{b.as_of.format("%d.%m.%Y").to_string()}</div>
-                <div class="flex shrink-0 items-center gap-1 sm:gap-3">
+                <div class="ml-auto flex shrink-0 items-center gap-1 sm:gap-3">
                     // Change under the balance on a phone, beside it from sm up.
                     <div class="flex flex-col items-end sm:flex-row-reverse sm:items-center sm:gap-3">
                         <span class="font-medium tabular-nums">{money(&b.amount)}</span>
                         {change}
                     </div>
                     <Show when=move || can_edit>
-                        <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(delete)>"Löschen"</Button>
+                        <DeleteButton on_delete=Callback::new(delete) />
                     </Show>
                 </div>
             </div>
