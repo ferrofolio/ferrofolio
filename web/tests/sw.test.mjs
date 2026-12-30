@@ -66,9 +66,10 @@ test("files are left to the browser", () => {
 /** Whether the page shown instead reloads itself once the server gives this answer. */
 async function reloads(serverAnswer) {
   const html = await (await answer(page, { fetch: unreachable })).text();
+  const script = html.slice(html.indexOf("<script>") + "<script>".length, html.indexOf("</script>"));
   let poll;
   let reloaded = false;
-  vm.runInNewContext(html.match(/<script>(.*?)<\/script>/s)[1], {
+  vm.runInNewContext(script, {
     document: { hidden: false, documentElement: { classList: { toggle() {} } } },
     fetch: serverAnswer,
     localStorage: {},
