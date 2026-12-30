@@ -2488,6 +2488,40 @@ async fn a_position_without_a_linked_instrument_still_says_what_it_holds() {
 }
 
 #[tokio::test]
+async fn csv_preview_refuses_positions_that_cannot_be_added() {
+    use base64::Engine;
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let portfolio = s
+        .post("/api/v1/portfolios", Some(&t), json!({"name": "Family"}))
+        .await;
+    let accounts = format!(
+        "/api/v1/portfolios/{}/accounts",
+        portfolio.body["id"].as_str().unwrap()
+    );
+    let depot = s
+        .post(&accounts, Some(&t), json!({"name": "Depot", "kind": "brokerage"}))
+        .await;
+    let uri = format!("{accounts}/{}/import", depot.body["id"].as_str().unwrap());
+    let long = "x".repeat(121);
+    let content = base64::engine::general_purpose::STANDARD.encode(format!(
+        "Datum,Typ,Name,ISIN,Stück,Kurs\n\
+         2026-05-01,Buy,Wrong check digit,US0378331006,1,5\n\
+         2026-05-02,Sell,Wrong check digit,US0378331006,1,5\n\
+         2026-05-03,Buy,{long},,1,5\n\
+         2026-05-04,Buy,Apple,US0378331005,1,5\n\
+         2026-05-05,Buy,{long},US0378331005,1,5\n"
+    ));
+    let import = |dry_run: bool| json!({"target": "transactions", "content": content, "dry_run": dry_run});
+    let preview = s.post(&uri, Some(&t), import(true)).await.body;
+    let done = s.post(&uri, Some(&t), import(false)).await.body;
+    assert_eq!(done["errors"], 3, "{done}");
+    assert_eq!(done["new_positions"], json!(["Apple"]));
+    assert_eq!(preview["rows"], done["rows"]);
+    assert_eq!(preview["new_positions"], done["new_positions"]);
+}
+
+#[tokio::test]
 async fn csv_preview_and_import_refuse_the_same_rows() {
     use base64::Engine;
     let s = TestServer::new(&[]).await;
