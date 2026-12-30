@@ -112,7 +112,7 @@ pub fn signed(m: &Money) -> (String, &'static str) {
 
 pub fn percent(part: Decimal, whole: Decimal) -> Option<String> {
     let p = part
-        .checked_div(whole)?
+        .checked_div(whole.abs())?
         .checked_mul(Decimal::ONE_HUNDRED)?
         .round_dp(1);
     let sign = if p > Decimal::ZERO { "+" } else { "" };
@@ -1187,6 +1187,9 @@ mod tests {
         let pct = |part, whole| percent(Decimal::new(part, 2), Decimal::new(whole, 2));
         assert_eq!(pct(500, 10_000).as_deref(), Some("+5,0 %"));
         assert_eq!(pct(-1_234, 10_000).as_deref(), Some("-12,3 %"));
+        // A credit card from −100 € to −50 € went up.
+        assert_eq!(pct(5_000, -10_000).as_deref(), Some("+50,0 %"));
+        assert_eq!(pct(-5_000, -10_000).as_deref(), Some("-50,0 %"));
         assert_eq!(pct(500, 0), None);
         assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::ONE), None);
         assert_eq!(percent(Decimal::from(10u128.pow(28)), Decimal::new(1, 2)), None);
