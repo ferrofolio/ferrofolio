@@ -391,7 +391,7 @@ async fn bank_errors_are_logged_without_the_banks_words() {
     let s = Server::new(&[("ENABLE_BANKING_URL", &url)]).await;
     let (session, password) = s.sign_up("vera.bank").await;
     let portfolio = s.portfolio(&session).await;
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+    let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
     let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap().to_string();
     let app = json!({"app_id": "geheime-app", "private_key": pem});
     s.ok(Method::PUT, "/api/v1/enable-banking/app", &session, Some(app))
@@ -489,10 +489,10 @@ async fn single_sign_on_is_logged_without_the_providers_words() {
         }
     };
     let nonce = Arc::new(Mutex::new(String::new()));
-    let key = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+    let key = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
     let jwk = json!({"kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
-                     "n": URL_SAFE_NO_PAD.encode(key.n().to_bytes_be()),
-                     "e": URL_SAFE_NO_PAD.encode(key.e().to_bytes_be())});
+                     "n": URL_SAFE_NO_PAD.encode(key.n_bytes()),
+                     "e": URL_SAFE_NO_PAD.encode(key.e_bytes())});
     let key = SigningKey::<Sha256>::new(key);
     let token = {
         let (issuer, nonce) = (issuer.clone(), nonce.clone());
