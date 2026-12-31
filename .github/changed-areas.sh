@@ -18,7 +18,6 @@ while IFS= read -r file; do
   case "$file" in
     */Cargo.toml) backend=true web=true demo=true docker=true ;;
     crates/ferrofolio-server/tests/*) backend=true ;;
-    crates/ferrofolio-server/*) backend=true demo=true ;;
     crates/*) backend=true web=true demo=true ;;
     web/Trunk.toml) web=true demo=true docker=true ;;
     web/*) web=true demo=true ;;
