@@ -71,10 +71,6 @@ fn App() -> impl IntoView {
         language: LanguageChoice::load(),
     };
     provide_context(session);
-    let language_listener = window_event_listener(leptos::ev::languagechange, move |_| {
-        session.language.device_changed()
-    });
-    on_cleanup(move || language_listener.remove());
     let (state, set_state) = signal(Loading::Pending);
 
     spawn_local(async move {

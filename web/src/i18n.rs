@@ -142,14 +142,6 @@ impl LanguageChoice {
         apply(choice);
         self.0.set(choice);
     }
-
-    /// The languages of the device have changed.
-    pub fn device_changed(self) {
-        if self.get_untracked().is_none() {
-            apply(None);
-            self.0.set(None);
-        }
-    }
 }
 
 fn apply(choice: Option<Language>) {
@@ -415,13 +407,26 @@ mod tests {
                     .any(|w| w.get(1..).is_some_and(word));
                 let words = text.trim().contains(' ') && !text.contains([':', '[', '=']);
                 let capital = text.trim_start().starts_with(|c: char| c.is_ascii_uppercase());
-                let prose = capital && has_word && (shown || words);
-                if (umlauts || prose) && !known && text != "Börse Frankfurt" {
+                let prose = has_word && (shown || capital && words);
+                let name = ["Börse Frankfurt", "ferrofolio", "enablebanking.com"].contains(&text.trim());
+                if (umlauts || prose) && !known && !name {
                     found.push(format!("{file}: {text:?}"));
                 }
             }
         }
         assert!(found.is_empty(), "these need t!:\n{found:#?}");
+    }
+
+    /// `view!` shows a macro that is not in braces as text.
+    #[test]
+    fn the_macro_stands_in_braces_in_views() {
+        for (file, code) in code("src") {
+            for (i, _) in code.match_indices("t!(\"") {
+                let before = code[..i].trim_end();
+                let bare = before.ends_with("view! {") || before.ends_with('>') && !before.ends_with("=>");
+                assert!(!bare, "{file}: {}", &code[i..i + 30]);
+            }
+        }
     }
 
     /// Messages only clients of the API can cause, not the web UI.

@@ -40,6 +40,8 @@
 - **Accounts and savings goals.** Keep balances by hand and see what the money
   is for: goals with a target and a priority draw on one or more accounts, and
   goals that share an account split it by target or by your own weights.
+- **Bank sync.** Balances and bookings through
+  [Enable Banking](https://enablebanking.com), with each user's own application.
 - **CSV import and export.** Broker exports (buys, sells, dividends) and bank
   statements, with a preview, column detection in German and English, and no
   duplicates when a file is imported twice. Every account, and the whole
@@ -48,15 +50,18 @@
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
 - **English and German.** The web UI follows the language of the device and falls
   back to English; the settings can fix it to one language.
+- **Automatic backups.** Daily, and before every update that changes the
+  database, with a command to check and restore them.
 - **Demo mode.** A public demo with sample data that resets itself.
 
-Planned: bank sync via [Enable Banking](https://enablebanking.com), plugins
-for extra data sources (e.g. Scalable Capital) as sandboxed WebAssembly
-components or sidecar processes, and optional per-portfolio encryption with
-keys bound to the members' logins.
+Planned, in this order: an admin area in the web UI, plugins for extra data
+sources (e.g. Scalable Capital) as sandboxed WebAssembly components or sidecar
+processes, more analysis (income, spending, taxes), the whole wealth with
+property, loans and budgets, optional per-portfolio encryption with keys bound
+to the members' logins, and finally the mobile apps.
+See the [milestones](https://github.com/ferrofolio/ferrofolio/milestones).
 
-> Status: early development. Milestones M1 and M2 (logins, sharing, accounts,
-> savings goals, investments, automatic prices) are done; expect breaking changes.
+> Status: early development; expect breaking changes.
 
 ## Screenshots
 
@@ -76,6 +81,13 @@ keys bound to the members' logins.
 ```sh
 cp docker-compose.example.yml docker-compose.yml
 mkdir -p secrets && openssl rand -base64 48 > secrets/master_key.txt
+```
+
+In `docker-compose.yml`, replace `https://finanzen.example.org` with your own
+address in all three places: `FERROFOLIO_PUBLIC_URL`, `FERROFOLIO_CORS_ORIGINS`
+and `FERROFOLIO_API_URL`. Then start it:
+
+```sh
 docker compose up -d
 ```
 
@@ -85,10 +97,11 @@ service for a headless install.
 The example uses one host name for both. For that, your reverse proxy has to
 send `/api/` to the backend and everything else to the web UI.
 
-The first account created on an empty server becomes admin. If
-`FERROFOLIO_ADMIN_USERS` is set, only one of those usernames can claim it.
-After that, `FERROFOLIO_SIGNUP` decides who may sign up. With the default
-`invite`, an admin creates invitations in the API or on the command line:
+The first account created on an empty server becomes admin. In the example it
+has to be named `admin`; to use another name, change `FERROFOLIO_ADMIN_USERS`
+first. Without that setting, whoever signs up first becomes admin. After that,
+`FERROFOLIO_SIGNUP` decides who may sign up. With the default `invite`, an admin
+creates invitations in the API or on the command line:
 
 ```sh
 docker compose exec backend ferrofolio invite          # prints a token
@@ -216,11 +229,59 @@ ferrofolio" in the settings warns when the two do not match.
 
 An update may change the database so that older versions cannot read it any more.
 Going back, also from `edge` to `latest`, then takes the older images and a
-backup of the database from before the update; what was entered since is lost. So
-back up the database first, and check the new version before entering new data.
+backup of the database from before the update; what was entered since is lost.
+The backend makes that backup itself before it changes the database, see
+[Backups](#backups), so check the new version before entering new data.
 
 Pull requests are not published as images; they can be tried out in the
 Cloudflare demo preview.
+
+</details>
+
+<details id="backups">
+<summary><b>Backups</b></summary>
+
+The backend backs up its database every day into `backups` in the data
+directory and keeps the last seven (`FERROFOLIO_BACKUP_INTERVAL`,
+`FERROFOLIO_BACKUP_KEEP`). It also makes a backup before an update changes the
+database, even if the schedule is off, and does not touch the database if that
+fails; the last seven of these are kept as well. Each backup is a full copy, so
+plan the disk space for it. Every backup is checked after it is written, and one
+that fails is logged as an error with the cause. The check, also of
+`backup verify`, finds damaged or cut-off files, but not a changed value inside
+an otherwise intact one.
+
+```sh
+docker compose exec backend ferrofolio backup create         # kept until you delete it
+docker compose exec backend ferrofolio backup list
+docker compose exec backend ferrofolio backup verify <name>
+```
+
+To restore one, stop the backend first:
+
+```sh
+docker compose stop backend
+docker compose run --rm backend backup restore <name>
+docker compose start backend
+```
+
+The replaced database stays next to the new one as
+`ferrofolio.db.replaced-<time>`; delete it when you no longer need it. A restore
+also brings back the passwords, passkeys and sessions of that time, including
+any that were removed since. A backup from a newer version needs that version.
+
+The backups are on the same disk as the database, so copy them somewhere else
+regularly, for example with `docker compose cp backend:/data/backups ./backups`.
+Do not copy `ferrofolio.db` of a running server instead: it can miss recent
+changes.
+
+Backups are not encrypted. They hold everything in the database, including the
+keys for bank sync, so keep them as private as the database itself. They do
+**not** hold what is configured outside of it, so keep these separately:
+
+- `docker-compose.yml` with all `FERROFOLIO_*` settings, above all
+  `FERROFOLIO_PUBLIC_URL`, since passkeys only work under the same host name
+- the files in `secrets/`: the OIDC client secret and the master key
 
 </details>
 
