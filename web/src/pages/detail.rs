@@ -1,6 +1,7 @@
 //! Detail pages of one position and one account: value over time, key
 //! figures, metadata and history (transactions or balances).
 
+use crate::t;
 use ferrofolio_types::portfolio::{
     Account, Balance, Booking, CreateTransaction, History, HistorySource, Holding, InterestSummary,
     Portfolio, SavingsPlan, Summary, Transaction, TransactionKind, TransactionLedger,
@@ -23,7 +24,7 @@ use super::performance::EntityPerformance;
 use super::savings_goals::{AccountGoals, Savings};
 use super::shell::{Nav, Page};
 use crate::api;
-use crate::format::{amount, money, parse_amount};
+use crate::format::{self, amount, date_format, example, money, number, parse_amount, symbol, with_unit};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -31,7 +32,7 @@ use crate::ui::{
 };
 
 fn quantity_text(q: Decimal) -> String {
-    q.normalize().to_string().replace('.', ",")
+    number(q)
 }
 
 /// Back link, title, subtitle line and badges.
@@ -61,16 +62,16 @@ fn DetailHeader(
 /// What the back link calls the list a detail page was opened from.
 fn list_label(list: Page) -> &'static str {
     match list {
-        Page::Holdings => "Depot",
-        _ => "Konten",
+        Page::Holdings => t!("Investments"),
+        _ => t!("Accounts"),
     }
 }
 
 /// Title of a missing account, named after the list it was opened from.
 fn account_not_found(list: Page) -> &'static str {
     match list {
-        Page::Holdings => "Depot nicht gefunden",
-        _ => "Konto nicht gefunden",
+        Page::Holdings => t!("Brokerage account not found"),
+        _ => t!("Account not found"),
     }
 }
 
@@ -83,11 +84,11 @@ pub fn UnknownPortfolio(page: Page) -> impl IntoView {
             let back = page.section().home();
             (back, list_label(back), account_not_found(back))
         }
-        _ => (Page::Holdings, "Depot", "Position nicht gefunden"),
+        _ => (Page::Holdings, t!("Investments"), t!("Position not found")),
     };
     view! {
         <DetailHeader back back_label title>
-            "Das Portfolio dazu gibt es nicht mehr oder es ist nicht mehr für dich freigegeben."
+            {t!("Its portfolio no longer exists or is no longer shared with you.")}
         </DetailHeader>
     }
 }
@@ -120,7 +121,7 @@ pub fn ValueCard(
     let range = range.unwrap_or_else(|| RwSignal::new(Range::Year));
     let unit_chart = unit.clone();
     let shown = Signal::derive(move || in_range(&series.get(), range.get()));
-    let change_label = change_label.unwrap_or_else(|| " im Zeitraum".into());
+    let change_label = change_label.unwrap_or_else(|| t!(" in this period").into());
     let change = move || {
         let pts = match change_of {
             Some(c) => in_range(&c.get(), range.get()),
@@ -141,14 +142,14 @@ pub fn ValueCard(
         };
         let sign = if diff.is_sign_negative() { "" } else { "+" };
         let text = if gain_change {
-            format!("{sign}{} {unit}", amount(diff))
+            format!("{sign}{}", with_unit(&amount(diff), &unit))
         } else if change_of.is_some() {
             pct.unwrap_or_else(|| "–".into())
         } else {
             match pct {
-                Some(pct) => format!("{sign}{} {unit} ({pct})", amount(diff)),
+                Some(pct) => format!("{sign}{} ({pct})", with_unit(&amount(diff), &unit)),
                 // From zero there is no percentage; the change alone.
-                None => format!("{sign}{} {unit}", amount(diff)),
+                None => format!("{sign}{}", with_unit(&amount(diff), &unit)),
             }
         };
         Some(view! {
@@ -184,7 +185,7 @@ pub fn segmented<T: Copy + PartialEq + Send + Sync + 'static>(
     selected: RwSignal<T>,
     options: Vec<(T, &'static str)>,
 ) -> AnyView {
-    segmented_with(selected.into(), move |v| selected.set(v), options, "Ansicht")
+    segmented_with(selected.into(), move |v| selected.set(v), options, t!("View"))
 }
 
 /// Like [`segmented`], for a choice that is stored elsewhere.
@@ -234,9 +235,9 @@ pub fn return_series(points: &[Point]) -> Vec<Point> {
 pub fn percent_headline(points: &[Point]) -> String {
     match return_series(&points[points.len().saturating_sub(1)..]).last() {
         Some(p) => format!(
-            "{}{} %",
+            "{}{}",
             if p.1.is_sign_negative() { "" } else { "+" },
-            amount(p.1)
+            format::percent(&amount(p.1))
         ),
         None => "–".into(),
     }
@@ -414,11 +415,11 @@ pub fn HoldingDetail(portfolio: Portfolio, id: Uuid) -> impl IntoView {
     provide_context(InlineForm::new());
     view! {
         {move || match data.get() {
-            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
-                <DetailHeader back=Page::Holdings back_label="Depot" title="Position nicht gefunden">
-                    "Sie wurde gelöscht oder gehört nicht zu diesem Portfolio."
+                <DetailHeader back=Page::Holdings back_label=t!("Investments") title=t!("Position not found")>
+                    {t!("The position was deleted or does not belong to this portfolio.")}
                 </DetailHeader>
             }.into_any(),
             Some(Ok(Some(d))) => view! { <HoldingView pid data=d can_edit reload /> }.into_any(),
@@ -494,9 +495,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
         accounts,
         plans,
     } = data;
-    let unit = crate::format::money(&Money::new(Decimal::ZERO, history.currency))
-        .trim_start_matches("0,00 ")
-        .to_owned();
+    let unit = symbol(history.currency);
     let raw: Vec<_> = history.points.iter().map(|p| (p.day, p.value)).collect();
     let (values, prices) = position_series(
         &raw,
@@ -508,7 +507,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
     let range = RwSignal::new(Range::Year);
     let note = match history.source {
         HistorySource::Manual => {
-            Some("Keine Börsenkurse vorhanden; der Verlauf zeigt nur den manuellen Kurs.".to_owned())
+            Some(t!("No market prices available; the chart only shows the manual price.").to_owned())
         }
         _ => None,
     };
@@ -543,46 +542,49 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
     });
     let price_note = match (&h.price_source, &h.price_time, h.price_as_of) {
         (Some(src), Some(t), _) => format!("{}, {}", source_label(src), local_time(t)),
-        (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format("%d.%m.%Y")),
+        (Some(src), None, Some(d)) => format!("{}, {}", source_label(src), d.format(date_format())),
         _ => String::new(),
     };
     let meta = vec![
-        ("Anlageklasse", asset_class_label(h.asset_class).to_owned()),
+        (t!("Asset class"), asset_class_label(h.asset_class).to_owned()),
         ("ISIN", h.isin.clone().unwrap_or_default()),
-        ("Symbol", h.symbol.clone().unwrap_or_default()),
+        (t!("Symbol"), h.symbol.clone().unwrap_or_default()),
         (
-            "Depot",
+            t!("Brokerage account"),
             account.as_ref().map(|a| a.name.clone()).unwrap_or_default(),
         ),
-        ("Kurs", h.price.as_ref().map(money).unwrap_or_else(|| "–".into())),
         (
-            "Börsenkurs",
+            t!("Price"),
+            h.price.as_ref().map(money).unwrap_or_else(|| "–".into()),
+        ),
+        (
+            t!("Market price"),
             h.quoted_price.as_ref().map(money).unwrap_or_default(),
         ),
-        ("Kursquelle", price_note),
+        (t!("Price source"), price_note),
         (
-            "Kursmodus",
+            t!("Price mode"),
             if h.price_mode == PriceMode::Manual {
-                "manuell"
+                t!("manual")
             } else {
-                "automatisch"
+                t!("automatic")
             }
             .to_owned(),
         ),
         (
-            "Sparplan",
+            t!("Savings plan"),
             plan.as_ref()
                 .map(|p| {
                     let next = p
                         .next_execution
-                        .map(|d| format!(", nächste {}", d.format("%d.%m.%Y")))
+                        .map(|d| t!(", next {day}", day = d.format(date_format())))
                         .unwrap_or_default();
                     format!(
                         "{} {}{}{}",
                         money(&p.amount),
                         interval_label(p.interval),
                         next,
-                        if p.active { "" } else { " (pausiert)" }
+                        if p.active { "" } else { t!(" (paused)") }
                     )
                 })
                 .unwrap_or_default(),
@@ -609,7 +611,7 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
     let has_transactions = !ledger.transactions.is_empty();
 
     view! {
-        <DetailHeader back=Page::Holdings back_label="Depot" title=h.name.clone()>
+        <DetailHeader back=Page::Holdings back_label=t!("Investments") title=h.name.clone()>
             <Badge variant=BadgeVariant::Secondary>{asset_class_label(h.asset_class)}</Badge>
             {h.isin.clone().map(|i| view! { <span>{i}</span> })}
             {account.as_ref().map(|a| {
@@ -620,12 +622,12 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                     </button>
                 }
             })}
-            <Show when=move || stale><Badge variant=BadgeVariant::Outline>"Kurs veraltet"</Badge></Show>
+            <Show when=move || stale><Badge variant=BadgeVariant::Outline>{t!("Price outdated")}</Badge></Show>
         </DetailHeader>
         {move || {
             let toggle = segmented(
                 measure,
-                vec![(Measure::Value, "Wert"), (Measure::Price, "Kurs"), (Measure::Return, "Rendite %")],
+                vec![(Measure::Value, t!("Value")), (Measure::Price, t!("Price")), (Measure::Return, t!("Return %"))],
             );
             match measure.get() {
                 Measure::Return => {
@@ -641,12 +643,12 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                     };
                     view! {
                         <ValueCard
-                            title="Rendite der Position"
+                            title=t!("Return of the position")
                             headline
                             series=Signal::derive(move || pts.clone())
                             unit="%"
-                            note="Kursgewinn im Verhältnis zum Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
-                            change_label=" Prozentpunkte im Zeitraum"
+                            note=t!("Price gain relative to the cost basis on each day. Green above, red below 0%.").to_owned()
+                            change_label=t!(" percentage points in this period")
                             gain_change=true
                             toggle
                             range
@@ -660,14 +662,14 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
                     let price_pts = prices.clone();
                     view! {
                         <ValueCard
-                            title=if is_price { "Kurs je Stück" } else { "Positionswert" }
+                            title=if is_price { t!("Price per unit") } else { t!("Position value") }
                             headline=if is_price { price_headline.clone() } else { headline.clone() }
                             series=Signal::derive(move || pts.clone())
                             unit=unit.clone()
                             note=note.clone().unwrap_or_default()
                             toggle
                             change_of=Signal::derive(move || price_pts.clone())
-                            change_label=" Kursentwicklung im Zeitraum"
+                            change_label=t!(" price change in this period")
                             range
                         />
                     }
@@ -676,15 +678,15 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             }
         }}
         <div class="grid grid-cols-2 gap-3 md:grid-cols-4">
-            {stat("Stück", quantity_text(h.quantity), "")}
-            {stat("Ø Kaufkurs", avg_price, "")}
-            {stat("Einstand", h.cost_basis.as_ref().map(money).unwrap_or_else(|| "–".into()), "")}
-            {stat("Kursgewinn", format!("{gain_text}{gain_pct}"), gain_cls)}
-            {stat("Realisiert", signed(&ledger.realized_gain).0, gain_class(&ledger.realized_gain))}
-            {stat("Dividenden", money(&ledger.dividends), "")}
-            {stat("Gebühren und Steuern", money(&Money::new(ledger.fees.amount + ledger.taxes.amount, ledger.fees.currency)), "")}
+            {stat(t!("Units"), quantity_text(h.quantity), "")}
+            {stat(t!("Avg. purchase price"), avg_price, "")}
+            {stat(t!("Cost basis"), h.cost_basis.as_ref().map(money).unwrap_or_else(|| "–".into()), "")}
+            {stat(t!("Price gain"), format!("{gain_text}{gain_pct}"), gain_cls)}
+            {stat(t!("Realized"), signed(&ledger.realized_gain).0, gain_class(&ledger.realized_gain))}
+            {stat(t!("Dividends"), money(&ledger.dividends), "")}
+            {stat(t!("Fees and taxes"), money(&Money::new(ledger.fees.amount + ledger.taxes.amount, ledger.fees.currency)), "")}
             {stat(
-                "Gesamtrendite",
+                t!("Total return"),
                 total_return.as_ref().map(|m| signed(m).0).unwrap_or_else(|| "–".into()),
                 total_return.as_ref().map(gain_class).unwrap_or(""),
             )}
@@ -696,20 +698,20 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
             </div>
             <div class="flex flex-col gap-6 lg:col-span-2">
                 <Card>
-                    <CardHeader><CardTitle>"Stammdaten"</CardTitle></CardHeader>
+                    <CardHeader><CardTitle>{t!("Details")}</CardTitle></CardHeader>
                     <CardContent>{facts(meta)}</CardContent>
                 </Card>
                 <Show when=move || can_edit>
                     <Card>
                         <CardHeader>
-                            <CardTitle>"Position löschen"</CardTitle>
+                            <CardTitle>{t!("Delete position")}</CardTitle>
                             <CardDescription>
-                                {if has_transactions { "Löscht die Position mit allen Transaktionen." } else { "Löscht die Position." }}
+                                {if has_transactions { t!("Deletes the position and all its transactions.") } else { t!("Deletes the position.") }}
                             </CardDescription>
                         </CardHeader>
                         <CardContent class="grid gap-3">
                             <ErrorAlert message=delete_error.into() />
-                            <div><DeleteButton label="Position löschen" variant=ButtonVariant::Outline on_delete=Callback::new(delete) /></div>
+                            <div><DeleteButton label=t!("Delete position") variant=ButtonVariant::Outline on_delete=Callback::new(delete) /></div>
                         </CardContent>
                     </Card>
                 </Show>
@@ -720,9 +722,9 @@ fn HoldingView(pid: Uuid, data: HoldingData, can_edit: bool, reload: Callback<()
 
 fn kind_label(kind: TransactionKind) -> &'static str {
     match kind {
-        TransactionKind::Buy => "Kauf",
-        TransactionKind::Sell => "Verkauf",
-        TransactionKind::Dividend => "Dividende",
+        TransactionKind::Buy => t!("Buy"),
+        TransactionKind::Sell => t!("Sell"),
+        TransactionKind::Dividend => t!("Dividend"),
     }
 }
 
@@ -745,12 +747,12 @@ fn Transactions(
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Transaktionen"</CardTitle>
-                        <CardDescription>"Käufe, Verkäufe und Dividenden. Stück und Einstand ergeben sich daraus."</CardDescription>
+                        <CardTitle>{t!("Transactions")}</CardTitle>
+                        <CardDescription>{t!("Buys, sells and dividends. Units and cost basis follow from them.")}</CardDescription>
                     </div>
                     <Show when=move || can_edit>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
-                            {move || if adding.get() { "Abbrechen" } else { "Transaktion hinzufügen" }}
+                            {move || if adding.get() { t!("Cancel") } else { t!("Add transaction") }}
                         </Button>
                     </Show>
                 </div>
@@ -762,7 +764,7 @@ fn Transactions(
                 <ErrorAlert message=error.into() />
                 <Show when=move || empty>
                     <p class="text-muted-foreground text-sm">
-                        "Noch keine Transaktionen. Mit der ersten wird der bisherige Bestand als Anfangsbestand übernommen."
+                        {t!("No transactions yet. The first one turns what you hold now into the opening position.")}
                     </p>
                 </Show>
                 {ledger.into_iter().map(|t| {
@@ -772,8 +774,8 @@ fn Transactions(
                         _ => String::new(),
                     };
                     let extras = [
-                        t.fees.map(|f| format!("Gebühren {}", money(&f))),
-                        t.taxes.map(|x| format!("Steuern {}", money(&x))),
+                        t.fees.map(|f| t!("Fees {amount}", amount = money(&f))),
+                        t.taxes.map(|x| t!("Taxes {amount}", amount = money(&x))),
                         t.note.clone(),
                     ]
                     .into_iter()
@@ -800,14 +802,14 @@ fn Transactions(
                     view! {
                         <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5">
                             <div class="flex min-w-0 items-center gap-3">
-                                <div class="text-muted-foreground hidden w-20 shrink-0 text-xs tabular-nums sm:block">{t.day.format("%d.%m.%Y").to_string()}</div>
+                                <div class="text-muted-foreground hidden w-20 shrink-0 text-xs tabular-nums sm:block">{t.day.format(date_format()).to_string()}</div>
                                 <div class="min-w-0">
                                     <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-sm font-medium">
                                         <Badge variant=variant>{kind_label(t.kind)}</Badge>
                                         <span class="text-muted-foreground font-normal tabular-nums">{detail}</span>
                                     </div>
                                     <div class="text-muted-foreground text-xs">
-                                        <span class="sm:hidden">{t.day.format("%d.%m.%Y").to_string()}{if extras.is_empty() { "" } else { " · " }}</span>
+                                        <span class="sm:hidden">{t.day.format(date_format()).to_string()}{if extras.is_empty() { "" } else { " · " }}</span>
                                         {extras.clone()}
                                     </div>
                                 </div>
@@ -877,7 +879,13 @@ fn AddTransaction(
             opt(fees),
             opt(taxes),
         ) else {
-            error.set(Some("Bitte Zahlen eintragen, z. B. 1.234,56".into()));
+            error.set(Some(
+                t!(
+                    "Please enter numbers, e.g. {example}",
+                    example = example("1234.56")
+                )
+                .into(),
+            ));
             return;
         };
         let req = CreateTransaction {
@@ -911,25 +919,25 @@ fn AddTransaction(
     };
     view! {
         <form class="bg-muted/40 mb-2 grid gap-3 rounded-md border p-3 sm:grid-cols-4 sm:items-end" on:submit=submit>
-            <Field label="Art" r#for="tx_kind"><Select id="tx_kind" value=kind options=options /></Field>
-            <Field label="Datum (leer = heute)" r#for="tx_date"><Input id="tx_date" kind="date" value=date /></Field>
+            <Field label=t!("Type") r#for="tx_kind"><Select id="tx_kind" value=kind options=options /></Field>
+            <Field label=t!("Date (empty = today)") r#for="tx_date"><Input id="tx_date" kind="date" value=date /></Field>
             <Show when=is_trade>
-                <Field label="Stück" r#for="tx_qty"><Input id="tx_qty" value=quantity placeholder="10" /></Field>
-                <Field label=format!("Kurs je Stück ({currency})") r#for="tx_price"><Input id="tx_price" value=price placeholder="131,40" /></Field>
+                <Field label=t!("Units") r#for="tx_qty"><Input id="tx_qty" value=quantity placeholder="10" /></Field>
+                <Field label=t!("Price per unit ({currency})", currency) r#for="tx_price"><Input id="tx_price" value=price placeholder=example("131.4") /></Field>
             </Show>
             <Show
                 when=is_trade
                 fallback=move || view! {
-                    <Field label=format!("Dividende brutto ({currency})") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="12,50" /></Field>
+                    <Field label=t!("Gross dividend ({currency})", currency) r#for="tx_amount"><Input id="tx_amount" value=total placeholder=example("12.5") /></Field>
                 }
             >
-                <Field label=format!("Betrag ({currency}, optional)") r#for="tx_amount"><Input id="tx_amount" value=total placeholder="statt Kurs, nicht beides" /></Field>
+                <Field label=t!("Amount ({currency}, optional)", currency) r#for="tx_amount"><Input id="tx_amount" value=total placeholder=t!("instead of the price, not both") /></Field>
             </Show>
-            <Field label="Gebühren" r#for="tx_fees"><Input id="tx_fees" value=fees placeholder="0" /></Field>
-            <Field label="Steuern" r#for="tx_taxes"><Input id="tx_taxes" value=taxes placeholder="0" /></Field>
-            <Field label="Notiz" r#for="tx_note"><Input id="tx_note" value=note /></Field>
+            <Field label=t!("Fees") r#for="tx_fees"><Input id="tx_fees" value=fees placeholder="0" /></Field>
+            <Field label=t!("Taxes") r#for="tx_taxes"><Input id="tx_taxes" value=taxes placeholder="0" /></Field>
+            <Field label=t!("Note") r#for="tx_note"><Input id="tx_note" value=note /></Field>
             <div class="sm:col-span-4"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
+            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Save")}</Button></div>
         </form>
     }
 }
@@ -1001,11 +1009,11 @@ pub fn AccountDetail(
     provide_context(ImportState::new());
     view! {
         {move || match data.get() {
-            None => view! { <p class="text-muted-foreground text-sm">"Lade …"</p> }.into_any(),
+            None => view! { <p class="text-muted-foreground text-sm">{t!("Loading …")}</p> }.into_any(),
             Some(Err(e)) => error_view(e),
             Some(Ok(None)) => view! {
                 <DetailHeader back back_label=list_label(back) title=account_not_found(back)>
-                    "Es wurde gelöscht oder gehört nicht zu diesem Portfolio."
+                    {t!("The account was deleted or does not belong to this portfolio.")}
                 </DetailHeader>
             }.into_any(),
             Some(Ok(Some(d))) => view! { <AccountValue pid data=d back /> }.into_any(),
@@ -1029,9 +1037,7 @@ fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
         holdings,
         ..
     } = data;
-    let unit = money(&Money::new(Decimal::ZERO, a.currency))
-        .trim_start_matches("0,00 ")
-        .to_owned();
+    let unit = symbol(a.currency);
     let series: Vec<Point> = history
         .points
         .iter()
@@ -1039,12 +1045,12 @@ fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
         .collect();
     let note = match history.source {
         HistorySource::Positions => {
-            "Wert der Positionen mit den Börsenkursen und den Stückzahlen laut Transaktionen."
+            t!("Value of the positions from market prices and the units according to the transactions.")
         }
         HistorySource::Balances if balances.iter().any(|b| b.source == "calculated") => {
-            "Aus den Kontoständen. Die Tage vor dem ersten Bankabruf sind aus den Umsätzen berechnet."
+            t!("From the balances. The days before the first bank sync are calculated from the transactions.")
         }
-        HistorySource::Balances => "Aus den eingetragenen Kontoständen.",
+        HistorySource::Balances => t!("From the balances entered."),
         _ => "",
     }
     .to_owned();
@@ -1058,7 +1064,7 @@ fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
             <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
             {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
             {a.institution.clone().map(|i| view! { <span>{i}</span> })}
-            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
+            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>{t!("archived")}</Badge> })}
         </DetailHeader>
         {
             let measure = RwSignal::new(Measure::Value);
@@ -1066,15 +1072,15 @@ fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
             move || {
                 if invested && measure.get() == Measure::Return {
                     let pts = return_series(&series);
-                    let toggle = segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]);
+                    let toggle = segmented(measure, vec![(Measure::Value, t!("Value")), (Measure::Return, t!("Return %"))]);
                     return view! {
                         <ValueCard
-                            title="Rendite des Depots"
+                            title=t!("Return of the account")
                             headline=percent_headline(&series)
                             series=Signal::derive(move || pts.clone())
                             unit="%"
-                            note="Kursgewinn der Positionen im Verhältnis zu ihrem Einstand am jeweiligen Tag. Grün über, rot unter 0 %.".to_owned()
-                            change_label=" Prozentpunkte im Zeitraum"
+                            note=t!("Price gain of the positions relative to their cost basis on each day. Green above, red below 0%.").to_owned()
+                            change_label=t!(" percentage points in this period")
                             gain_change=true
                             toggle
                             range
@@ -1084,17 +1090,17 @@ fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
                 }
                 let pts = series.clone();
                 let toggle = invested
-                    .then(|| segmented(measure, vec![(Measure::Value, "Wert"), (Measure::Return, "Rendite %")]));
+                    .then(|| segmented(measure, vec![(Measure::Value, t!("Value")), (Measure::Return, t!("Return %"))]));
                 view! {
                     <ValueCard
-                        title=if depot { "Depotwert" } else { "Kontostand" }
+                        title=if depot { t!("Investments value") } else { t!("Balance") }
                         headline=headline.clone()
                         series=Signal::derive(move || pts.clone())
                         unit=unit.clone()
                         note=note.clone()
                         toggle=toggle.unwrap_or_else(|| ().into_any())
                         gain_change=invested
-                        change_label=if invested { " Gewinn im Zeitraum (ohne Einzahlungen)" } else { " im Zeitraum" }
+                        change_label=if invested { t!(" gain in this period (without deposits)") } else { t!(" in this period") }
                         range
                     />
                 }
@@ -1135,21 +1141,21 @@ fn AccountView(
     let brokerage = a.kind == AccountKind::Brokerage;
     let depot = is_depot(&a, &holdings);
     let meta = vec![
-        ("Art", account_kind_label(a.kind).to_owned()),
-        ("Bank", a.institution.clone().unwrap_or_default()),
+        (t!("Type"), account_kind_label(a.kind).to_owned()),
+        (t!("Bank"), a.institution.clone().unwrap_or_default()),
         ("IBAN", a.iban.clone().unwrap_or_default()),
-        ("Währung", a.currency.to_string()),
+        (t!("Currency"), a.currency.to_string()),
         (
-            "Letzter Stand",
+            t!("Last balance"),
             a.balance
                 .as_ref()
-                .map(|b| b.as_of.format("%d.%m.%Y").to_string())
+                .map(|b| b.as_of.format(date_format()).to_string())
                 .unwrap_or_default(),
         ),
         (
-            "Status",
+            t!("Status"),
             if a.archived {
-                "archiviert".to_owned()
+                t!("archived").to_owned()
             } else {
                 String::new()
             },
@@ -1195,7 +1201,7 @@ fn AccountView(
         });
         view! {
             <div class="hover:bg-muted/50 -mx-2 flex flex-wrap items-center justify-between gap-2 rounded-md px-2 py-2 sm:gap-3">
-                <div class="text-sm tabular-nums">{b.as_of.format("%d.%m.%Y").to_string()}</div>
+                <div class="text-sm tabular-nums">{b.as_of.format(date_format()).to_string()}</div>
                 <div class="ml-auto flex shrink-0 items-center gap-1 sm:gap-3">
                     // Change under the balance on a phone, beside it from sm up.
                     <div class="flex flex-col items-end sm:flex-row-reverse sm:items-center sm:gap-3">
@@ -1218,11 +1224,11 @@ fn AccountView(
                     view! {
                         <Card>
                             <CardHeader>
-                                <CardTitle>"Positionen"</CardTitle>
-                                <CardDescription>"In diesem Depot"</CardDescription>
+                                <CardTitle>{t!("Positions")}</CardTitle>
+                                <CardDescription>{t!("In this account")}</CardDescription>
                             </CardHeader>
                             <CardContent class="grid gap-1">
-                                <Show when=move || empty><p class="text-muted-foreground text-sm">"Noch keine Positionen."</p></Show>
+                                <Show when=move || empty><p class="text-muted-foreground text-sm">{t!("No positions yet.")}</p></Show>
                                 {holdings.iter().map(|h| {
                                     let id = h.id;
                                     let gain = h.gain.as_ref().map(|g| {
@@ -1234,7 +1240,7 @@ fn AccountView(
                                         <button type="button" class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5 text-left" on:click=move |_| nav.go(Page::Holding { portfolio: pid, id })>
                                             <div class="min-w-0">
                                                 <div class="truncate font-medium">{h.name.clone()}</div>
-                                                <div class="text-muted-foreground text-xs">{format!("{} Stück", quantity_text(h.quantity))}</div>
+                                                <div class="text-muted-foreground text-xs">{t!("{n} units", n = quantity_text(h.quantity))}</div>
                                             </div>
                                             <div class="shrink-0 text-right">
                                                 <div class="font-medium tabular-nums">{h.value.as_ref().map(money).unwrap_or_else(|| "–".into())}</div>
@@ -1251,14 +1257,14 @@ fn AccountView(
                     <CardHeader>
                         <div class="flex flex-wrap items-start justify-between gap-3">
                             <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                                <CardTitle>"Kontostände"</CardTitle>
+                                <CardTitle>{t!("Balances")}</CardTitle>
                                 <CardDescription>
-                                    {if depot { "Für ein Depot mit Positionen zählt deren Wert; Stände sind optional." } else { "Neueste zuerst" }}
+                                    {if depot { t!("A brokerage account with positions counts with their value; balances are optional.") } else { t!("Newest first") }}
                                 </CardDescription>
                             </div>
                             <Show when=move || can_edit>
                                 <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| form.toggle())>
-                                    {move || if adding.get() { "Abbrechen" } else { "Stand eintragen" }}
+                                    {move || if adding.get() { t!("Cancel") } else { t!("Enter balance") }}
                                 </Button>
                             </Show>
                         </div>
@@ -1268,7 +1274,7 @@ fn AccountView(
                             <BalanceForm pid account=account_for_form.clone() done=form.done(reload) draft=(form.field(0), form.field(1)) pending=form.pending error=form.error />
                         })}
                         <ErrorAlert message=error.into() />
-                        <Show when=move || no_balances><p class="text-muted-foreground text-sm">"Noch keine Stände."</p></Show>
+                        <Show when=move || no_balances><p class="text-muted-foreground text-sm">{t!("No balances yet.")}</p></Show>
                         <LongList items=rows shown=balances_shown row=balance_row />
                     </CardContent>
                 </Card>
@@ -1292,7 +1298,7 @@ fn AccountView(
                 />
                 {(!plans.is_empty()).then(|| view! {
                     <Card>
-                        <CardHeader><CardTitle>"Sparpläne"</CardTitle></CardHeader>
+                        <CardHeader><CardTitle>{t!("Savings plans")}</CardTitle></CardHeader>
                         <CardContent class="grid gap-2 text-sm">
                             {plans.iter().map(|p| view! {
                                 <div class="flex items-baseline justify-between gap-2">
@@ -1324,15 +1330,15 @@ fn MasterData(
         form.toggle();
         form.field(0).set(current.clone());
     });
-    let rows = [("Name", name)].into_iter().chain(rows).collect();
+    let rows = [(t!("Name"), name)].into_iter().chain(rows).collect();
     view! {
         <Card>
             <CardHeader>
                 <div class="flex flex-wrap items-center justify-between gap-3">
-                    <CardTitle>"Stammdaten"</CardTitle>
+                    <CardTitle>{t!("Details")}</CardTitle>
                     <Show when=move || can_edit>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm disabled=form.pending on_click=edit>
-                            {move || if open.get() { "Abbrechen" } else { "Umbenennen" }}
+                            {move || if open.get() { t!("Cancel") } else { t!("Rename") }}
                         </Button>
                     </Show>
                 </div>
@@ -1385,9 +1391,9 @@ fn RenameForm(pid: Uuid, aid: Uuid, form: InlineForm, done: Callback<()>) -> imp
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3" on:submit=submit>
-            <Field label="Name" r#for="acc_rename"><Input id="acc_rename" value=name required=true readonly=pending /></Field>
+            <Field label=t!("Name") r#for="acc_rename"><Input id="acc_rename" value=name required=true readonly=pending /></Field>
             <ErrorAlert message=error.into() />
-            <div><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
+            <div><Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Save")}</Button></div>
         </form>
     }
 }
@@ -1396,10 +1402,10 @@ fn RenameForm(pid: Uuid, aid: Uuid, form: InlineForm, done: Callback<()>) -> imp
 fn account_name(input: &str) -> Result<String, &'static str> {
     let name = input.trim();
     if name.is_empty() {
-        return Err("Bitte gib einen Namen ein.");
+        return Err(t!("Please enter a name."));
     }
     if name.chars().count() > 100 {
-        return Err("Der Name darf höchstens 100 Zeichen lang sein.");
+        return Err(t!("The name can have at most 100 characters."));
     }
     Ok(name.to_owned())
 }
@@ -1411,12 +1417,12 @@ mod tests {
     #[test]
     fn an_account_name_is_trimmed_and_must_fit() {
         assert_eq!(account_name("  Haushaltskonto "), Ok("Haushaltskonto".to_owned()));
-        assert_eq!(account_name(" \t "), Err("Bitte gib einen Namen ein."));
+        assert_eq!(account_name(" \t "), Err("Please enter a name."));
         let longest = "ä".repeat(100);
         assert_eq!(account_name(&longest), Ok(longest.clone()));
         assert_eq!(
             account_name(&format!("{longest}ä")),
-            Err("Der Name darf höchstens 100 Zeichen lang sein.")
+            Err("The name can have at most 100 characters.")
         );
     }
 }

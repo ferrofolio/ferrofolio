@@ -2,6 +2,7 @@
 //! strings; `navigator.credentials` wants ArrayBuffers, so a small JS shim
 //! converts in both directions.
 
+use crate::t;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -64,21 +65,26 @@ pub fn supported() -> bool {
     passkeys_supported()
 }
 
-const CANCELLED: &str = "Die Passkey-Abfrage wurde abgebrochen oder ist abgelaufen.";
-const UNKNOWN: &str = "Der Passkey konnte nicht verwendet werden. Bitte versuche es noch einmal.";
+fn cancelled() -> &'static str {
+    t!("The passkey request was cancelled or has expired.")
+}
+
+fn unknown() -> &'static str {
+    t!("The passkey could not be used. Please try again.")
+}
 
 fn describe(name: &str, message: &str) -> &'static str {
     match name {
         // Chromium reports this as NotAllowedError, like a cancelled prompt.
-        _ if message.contains("TLS certificate") => "Passkeys brauchen ein gültiges TLS-Zertifikat.",
-        "NotAllowedError" | "AbortError" => CANCELLED,
+        _ if message.contains("TLS certificate") => t!("Passkeys need a valid TLS certificate."),
+        "NotAllowedError" | "AbortError" => cancelled(),
         // Password manager extensions can lose the error's name on the way
         // to the page, which leaves only the message to go by.
-        _ if message.contains("timed out or was not allowed") => CANCELLED,
-        "InvalidStateError" => "Für dieses Konto ist hier schon ein Passkey eingerichtet.",
-        "SecurityError" => "Unter dieser Adresse funktionieren Passkeys nicht.",
-        "NotSupportedError" => "Dieses Gerät oder dieser Browser unterstützt den Passkey nicht.",
-        _ => UNKNOWN,
+        _ if message.contains("timed out or was not allowed") => cancelled(),
+        "InvalidStateError" => t!("A passkey for this account already exists here."),
+        "SecurityError" => t!("Passkeys do not work at this address."),
+        "NotSupportedError" => t!("This device or browser does not support the passkey."),
+        _ => unknown(),
     }
 }
 
@@ -98,14 +104,14 @@ fn problem(name: &str, message: &str) -> Problem {
     let text = describe(name, message);
     Problem {
         message: text.to_owned(),
-        details: (text == UNKNOWN).then(|| excerpt(&format!("{name}: {message}"))),
+        details: (text == unknown()).then(|| excerpt(&format!("{name}: {message}"))),
     }
 }
 
 async fn run(promise: js_sys_promise::Promise) -> Result<serde_json::Value, Problem> {
     let value = JsFuture::from(promise).await.map_err(|e| failure(&e))?;
     let text = value.as_string().unwrap_or_default();
-    serde_json::from_str(&text).map_err(|_| problem("Passkey", "no usable answer"))
+    serde_json::from_str(&text).map_err(|_| problem(t!("Passkey"), "no usable answer"))
 }
 
 /// Runs `navigator.credentials.create()` with the backend's options.
@@ -129,11 +135,11 @@ mod tests {
                 "NotAllowedError",
                 "The operation either timed out or was not allowed. See: https://www.w3.org/TR/webauthn-2/#sctn-privacy-considerations-client."
             ),
-            CANCELLED
+            cancelled()
         );
         assert_eq!(
             describe("AbortError", "signal is aborted without reason"),
-            CANCELLED
+            cancelled()
         );
     }
 
@@ -141,7 +147,7 @@ mod tests {
     fn a_dismissed_password_manager_prompt_reads_as_cancelled() {
         assert_eq!(
             describe("Error", "The operation either timed out or was not allowed."),
-            CANCELLED
+            cancelled()
         );
     }
 
@@ -152,18 +158,18 @@ mod tests {
                 "InvalidStateError",
                 "The user attempted to register an authenticator"
             ),
-            "Für dieses Konto ist hier schon ein Passkey eingerichtet."
+            "A passkey for this account already exists here."
         );
         assert_eq!(
             describe(
                 "SecurityError",
                 "The relying party ID is not a registrable domain suffix"
             ),
-            "Unter dieser Adresse funktionieren Passkeys nicht."
+            "Passkeys do not work at this address."
         );
         assert_eq!(
             describe("NotSupportedError", "No available authenticator"),
-            "Dieses Gerät oder dieser Browser unterstützt den Passkey nicht."
+            "This device or browser does not support the passkey."
         );
     }
 
@@ -174,7 +180,7 @@ mod tests {
                 "NotAllowedError",
                 "WebAuthn is not supported on sites with TLS certificate errors."
             ),
-            "Passkeys brauchen ein gültiges TLS-Zertifikat."
+            "Passkeys need a valid TLS certificate."
         );
     }
 
@@ -184,7 +190,7 @@ mod tests {
             "TypeError",
             "x is not a function at chrome-extension://abc/page.js:1:2",
         );
-        assert_eq!(p.message, UNKNOWN);
+        assert_eq!(p.message, unknown());
         assert_eq!(
             p.details.unwrap(),
             "TypeError: x is not a function at chrome-extension://abc/page.js:1:2"

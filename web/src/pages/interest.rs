@@ -1,5 +1,6 @@
 //! Interest and bookings on the detail page of a cash account.
 
+use crate::t;
 use ferrofolio_types::portfolio::{
     Account, Booking, BookingKind, CreateBooking, InterestPeriod, InterestSummary, InterestTerms,
     UpdateAccount,
@@ -13,7 +14,7 @@ use uuid::Uuid;
 use super::dashboard::{chrono_date, from_key, key};
 use super::detail::InlineForm;
 use crate::api;
-use crate::format::{edit_amount, money, parse_amount};
+use crate::format::{date_format, day_format, edit_amount, example, money, number, parse_amount, percent};
 use crate::problem::Problem;
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -41,29 +42,33 @@ impl AccountForms {
 
 pub fn interval_label(i: InterestInterval) -> &'static str {
     match i {
-        InterestInterval::Monthly => "monatlich",
-        InterestInterval::Quarterly => "quartalsweise",
-        InterestInterval::HalfYearly => "halbjährlich",
-        InterestInterval::Yearly => "jährlich",
+        InterestInterval::Monthly => t!("monthly"),
+        InterestInterval::Quarterly => t!("quarterly"),
+        InterestInterval::HalfYearly => t!("every six months"),
+        InterestInterval::Yearly => t!("yearly"),
     }
 }
 
 fn booking_label(k: BookingKind) -> &'static str {
     match k {
-        BookingKind::Interest => "Zinsen",
-        BookingKind::Deposit => "Einzahlung",
-        BookingKind::Withdrawal => "Auszahlung",
-        BookingKind::Fee => "Gebühr",
+        BookingKind::Interest => t!("Interest"),
+        BookingKind::Deposit => t!("Deposit"),
+        BookingKind::Withdrawal => t!("Withdrawal"),
+        BookingKind::Fee => t!("Fee"),
     }
 }
 
 /// `2.75` → `2,75 %`.
 pub fn rate_text(rate: Decimal) -> String {
-    format!("{} %", rate.normalize().to_string().replace('.', ","))
+    percent(&number(rate))
 }
 
 fn period_text(p: &InterestPeriod) -> String {
-    format!("{} – {}", p.start.format("%d.%m."), p.end.format("%d.%m.%Y"))
+    format!(
+        "{} – {}",
+        p.start.format(day_format()),
+        p.end.format(date_format())
+    )
 }
 
 /// A checkbox bound to a draft field ("1" = checked).
@@ -120,30 +125,35 @@ pub fn InterestCard(
     };
     let mut rows: Vec<(String, String)> = Vec::new();
     if let Some(t) = terms {
-        rows.push(("Zinssatz".into(), format!("{} p. a.", rate_text(t.rate))));
-        rows.push(("Gutschrift".into(), interval_label(t.interval).into()));
+        rows.push((t!("Interest rate").into(), format!("{} p. a.", rate_text(t.rate))));
+        rows.push((t!("Credited").into(), interval_label(t.interval).into()));
         rows.push((
-            "Buchung".into(),
-            if t.auto_book { "automatisch" } else { "von Hand" }.into(),
+            t!("Booking").into(),
+            if t.auto_book {
+                t!("automatic")
+            } else {
+                t!("by hand")
+            }
+            .into(),
         ));
         if let (Some(a), Some(c)) = (&summary.accrued, &summary.current) {
             rows.push((
-                "Aufgelaufen seit".to_owned() + &c.start.format(" %d.%m.").to_string(),
+                t!("Accrued since {day}", day = c.start.format(day_format())),
                 money(a),
             ));
             rows.push((
-                format!("Voraussichtlich zum {}", c.end.format("%d.%m.")),
+                t!("Expected on {day}", day = c.end.format(day_format())),
                 money(&c.estimate),
             ));
         }
         if let Some(y) = &summary.yearly_estimate {
-            rows.push(("Pro Jahr beim jetzigen Stand".into(), money(y)));
+            rows.push((t!("Per year at the current balance").into(), money(y)));
         }
     }
-    rows.push(("Erhalten, 12 Monate".into(), money(&summary.received_12m)));
-    rows.push(("Erhalten, gesamt".into(), money(&summary.received)));
+    rows.push((t!("Received, 12 months").into(), money(&summary.received_12m)));
+    rows.push((t!("Received, total").into(), money(&summary.received)));
     if !summary.taxes.amount.is_zero() {
-        rows.push(("Davon Steuern".into(), money(&summary.taxes)));
+        rows.push((t!("Taxes included").into(), money(&summary.taxes)));
     }
     let effective = summary.effective_rate.map(rate_text);
     view! {
@@ -151,14 +161,14 @@ pub fn InterestCard(
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-40 gap-1.5">
-                        <CardTitle>"Zinsen"</CardTitle>
+                        <CardTitle>{t!("Interest")}</CardTitle>
                         <CardDescription>
-                            {if terms.is_some() { "Auf den Kontostand, taggenau (act/365)" } else { "Noch kein Zinssatz hinterlegt" }}
+                            {if terms.is_some() { t!("On the balance, to the day (act/365)") } else { t!("No interest rate set yet") }}
                         </CardDescription>
                     </div>
                     <Show when=move || can_edit>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(edit)>
-                            {move || if open.get() { "Abbrechen" } else if terms.is_some() { "Ändern" } else { "Hinterlegen" }}
+                            {move || if open.get() { t!("Cancel") } else if terms.is_some() { t!("Change") } else { t!("Set") }}
                         </Button>
                     </Show>
                 </div>
@@ -169,9 +179,9 @@ pub fn InterestCard(
                 })}
                 {effective.map(|e| view! {
                     <div class="grid gap-1 rounded-lg border p-3">
-                        <div class="text-muted-foreground text-xs">"Effektive Rendite, 12 Monate"</div>
+                        <div class="text-muted-foreground text-xs">{t!("Effective return, 12 months")}</div>
                         <div class="text-xl font-semibold tabular-nums">{format!("{e} p. a.")}</div>
-                        <div class="text-muted-foreground text-xs">"Gebuchte Zinsen im Verhältnis zum durchschnittlichen Kontostand"</div>
+                        <div class="text-muted-foreground text-xs">{t!("Booked interest relative to the average balance")}</div>
                     </div>
                 })}
                 <dl class="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 text-sm">
@@ -227,7 +237,13 @@ fn InterestForm(
             return;
         }
         let Some(r) = parse_amount(&rate.get_untracked()) else {
-            error.set(Some("Bitte einen Zinssatz eingeben, z. B. 2,75".into()));
+            error.set(Some(
+                t!(
+                    "Please enter an interest rate, e.g. {example}",
+                    example = example("2.75")
+                )
+                .into(),
+            ));
             return;
         };
         let Some(i) = from_key::<InterestInterval>(&interval.get_untracked()) else {
@@ -246,19 +262,19 @@ fn InterestForm(
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2 sm:items-end" on:submit=submit>
-            <Field label="Zinssatz (% p. a.)" r#for="int_rate"><Input id="int_rate" value=rate placeholder="2,75" required=true /></Field>
-            <Field label="Gutschrift" r#for="int_interval"><Select id="int_interval" value=interval options=options /></Field>
+            <Field label=t!("Interest rate (% p.a.)") r#for="int_rate"><Input id="int_rate" value=rate placeholder=example("2.75") required=true /></Field>
+            <Field label=t!("Credited") r#for="int_interval"><Select id="int_interval" value=interval options=options /></Field>
             <div class="grid gap-1 sm:col-span-2">
-                {checkbox("int_auto", "Zinsen automatisch buchen", auto)}
+                {checkbox("int_auto", t!("Book interest automatically"), auto)}
                 <p class="text-muted-foreground text-xs">
-                    "Am Ende jeder Periode aus den Kontoständen berechnet; der Kontostand steigt um die Zinsen, solange kein neuerer eingetragen ist. Frühere Perioden werden nicht nachgebucht."
+                    {t!("Calculated from the balances at the end of each period; the balance grows by the interest as long as no newer one is entered. Earlier periods are not booked later.")}
                 </p>
             </div>
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>
             <div class="flex flex-wrap gap-2 sm:col-span-2">
-                <Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button>
+                <Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Save")}</Button>
                 <Show when=move || has_terms>
-                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=pending on_click=Callback::new(remove)>"Zinsen entfernen"</Button>
+                    <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm disabled=pending on_click=Callback::new(remove)>{t!("Remove interest")}</Button>
                 </Show>
             </div>
         </form>
@@ -307,9 +323,9 @@ pub fn Bookings(
         };
         let extras = [
             b.counterparty.clone(),
-            b.taxes.map(|t| format!("Steuern {}", money(&t))),
-            (b.source == "calculated").then(|| "automatisch berechnet".to_owned()),
-            (b.source == "enable_banking").then(|| "von der Bank".to_owned()),
+            b.taxes.map(|t| t!("Taxes {amount}", amount = money(&t))),
+            (b.source == "calculated").then(|| t!("calculated automatically").to_owned()),
+            (b.source == "enable_banking").then(|| t!("from the bank").to_owned()),
             b.note.clone(),
         ]
         .into_iter()
@@ -326,7 +342,7 @@ pub fn Bookings(
             BookingKind::Deposit => BadgeVariant::Secondary,
             _ => BadgeVariant::Outline,
         };
-        let day = b.day.format("%d.%m.%Y").to_string();
+        let day = b.day.format(date_format()).to_string();
         view! {
             <div class="hover:bg-muted/50 -mx-2 flex items-center justify-between gap-3 rounded-md px-2 py-2.5">
                 <div class="flex min-w-0 items-center gap-3">
@@ -353,8 +369,8 @@ pub fn Bookings(
             <CardHeader>
                 <div class="flex flex-wrap items-start justify-between gap-3">
                     <div class="grid min-w-0 flex-1 basis-56 gap-1.5">
-                        <CardTitle>"Buchungen"</CardTitle>
-                        <CardDescription>"Zinsen, Ein- und Auszahlungen, Gebühren"</CardDescription>
+                        <CardTitle>{t!("Bookings")}</CardTitle>
+                        <CardDescription>{t!("Interest, deposits, withdrawals and fees")}</CardDescription>
                     </div>
                     <Show when=move || can_edit>
                         <Button variant=ButtonVariant::Outline size=ButtonSize::Sm on_click=Callback::new(move |_| {
@@ -365,14 +381,14 @@ pub fn Bookings(
                                 form.field(5).set("1".into());
                             }
                         })>
-                            {move || if open.get() { "Abbrechen" } else { "Buchung hinzufügen" }}
+                            {move || if open.get() { t!("Cancel") } else { t!("Add booking") }}
                         </Button>
                     </Show>
                 </div>
             </CardHeader>
             <CardContent class="grid gap-1">
                 {suggestion.filter(|_| can_edit).map(|p| {
-                    let text = format!("Zinsen für {} buchen: etwa {}", period_text(&p), money(&p.estimate));
+                    let text = t!("Book interest for {period}: about {amount}", period = period_text(&p), amount = money(&p.estimate));
                     view! {
                         <Show when=move || !open.get()>
                             <button
@@ -390,7 +406,7 @@ pub fn Bookings(
                     <BookingForm pid aid currency form done=form.done(reload) />
                 })}
                 <ErrorAlert message=error.into() />
-                <Show when=move || empty><p class="text-muted-foreground text-sm">"Noch keine Buchungen."</p></Show>
+                <Show when=move || empty><p class="text-muted-foreground text-sm">{t!("No bookings yet.")}</p></Show>
                 <LongList items=bookings shown row=booking_row />
             </CardContent>
         </Card>
@@ -427,7 +443,13 @@ fn BookingForm(
             return;
         };
         let Some(a) = parse_amount(&total.get_untracked()) else {
-            error.set(Some("Bitte einen Betrag eingeben, z. B. 42,17".into()));
+            error.set(Some(
+                t!(
+                    "Please enter an amount, e.g. {example}",
+                    example = example("42.17")
+                )
+                .into(),
+            ));
             return;
         };
         let t = taxes.get_untracked();
@@ -437,7 +459,7 @@ fn BookingForm(
             match parse_amount(&t) {
                 Some(t) => Some(t),
                 None => {
-                    error.set(Some("Bitte die Steuern als Zahl eintragen".into()));
+                    error.set(Some(t!("Please enter the taxes as a number").into()));
                     return;
                 }
             }
@@ -468,16 +490,16 @@ fn BookingForm(
     };
     view! {
         <form class="bg-muted/40 mb-2 grid gap-3 rounded-md border p-3 sm:grid-cols-4 sm:items-end" on:submit=submit>
-            <Field label="Art" r#for="bk_kind"><Select id="bk_kind" value=kind options=options /></Field>
-            <Field label="Datum (leer = heute)" r#for="bk_date"><Input id="bk_date" kind="date" value=date /></Field>
-            <Field label=format!("Betrag ({currency})") r#for="bk_amount"><Input id="bk_amount" value=total placeholder="42,17" required=true /></Field>
+            <Field label=t!("Type") r#for="bk_kind"><Select id="bk_kind" value=kind options=options /></Field>
+            <Field label=t!("Date (empty = today)") r#for="bk_date"><Input id="bk_date" kind="date" value=date /></Field>
+            <Field label=t!("Amount ({currency})", currency) r#for="bk_amount"><Input id="bk_amount" value=total placeholder=example("42.17") required=true /></Field>
             <Show when=is_interest fallback=|| view! { <div class="hidden sm:block"></div> }>
-                <Field label="Steuern" r#for="bk_taxes"><Input id="bk_taxes" value=taxes placeholder="0" /></Field>
+                <Field label=t!("Taxes") r#for="bk_taxes"><Input id="bk_taxes" value=taxes placeholder="0" /></Field>
             </Show>
-            <div class="sm:col-span-2"><Field label="Notiz" r#for="bk_note"><Input id="bk_note" value=note /></Field></div>
-            <div class="sm:col-span-2">{checkbox("bk_update", "Kontostand anpassen", update)}</div>
+            <div class="sm:col-span-2"><Field label=t!("Note") r#for="bk_note"><Input id="bk_note" value=note /></Field></div>
+            <div class="sm:col-span-2">{checkbox("bk_update", t!("Adjust the balance"), update)}</div>
             <div class="sm:col-span-4"><ErrorAlert message=error.into() /></div>
-            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm disabled=pending>"Speichern"</Button></div>
+            <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Save")}</Button></div>
         </form>
     }
 }

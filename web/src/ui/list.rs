@@ -1,6 +1,7 @@
 use leptos::prelude::*;
 
 use super::{Button, ButtonSize, ButtonVariant};
+use crate::t;
 
 /// How many more rows one click shows.
 const STEP: usize = 50;
@@ -21,7 +22,7 @@ where
             {items.iter().take(count).cloned().map(&row).collect_view()}
             {(rest > 0).then(|| view! {
                 <Button variant=ButtonVariant::Ghost size=ButtonSize::Sm on_click=Callback::new(move |_| shown.update(|n| *n += STEP))>
-                    {format!("Ältere anzeigen (noch {rest})")}
+                    {t!("Show older (another {rest})", rest)}
                 </Button>
             })}
         }

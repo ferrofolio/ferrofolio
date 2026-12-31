@@ -1,5 +1,6 @@
 //! Login and sign-up: passkey, username and password, single sign-on.
 
+use crate::t;
 use ferrofolio_types::SignupMode;
 use ferrofolio_types::auth::{
     LoginRequest, PasskeyChallenge, PasskeyLoginRequest, PasskeyResponse, PasskeySignupRequest,
@@ -40,12 +41,12 @@ pub fn LoginPage() -> impl IntoView {
     });
     let error = RwSignal::new(query_param("login_error").map(|code| {
         let message = match code.as_str() {
-            "expired" => return "Die Anmeldung ist abgelaufen. Bitte noch einmal.".into(),
+            "expired" => return t!("The sign-in has expired. Please try again.").into(),
             "forbidden" => {
-                "Die Anmeldung über Single Sign-on wurde abgelehnt. Den Grund nennt das Log des Backends."
+                t!("Single sign-on was refused. The backend's log gives the reason.")
             }
             _ => {
-                "Die Anmeldung über Single Sign-on ist fehlgeschlagen. Den Grund nennt das Log des Backends."
+                t!("Single sign-on failed. The backend's log gives the reason.")
             }
         };
         Problem::in_log(message, "single sign-on")
@@ -187,12 +188,12 @@ pub fn LoginPage() -> impl IntoView {
                     }
                 }
             >
-                <Field label="Benutzername" r#for="username">
+                <Field label=t!("Username") r#for="username">
                     <Input
                         id="username"
                         value=username
                         autocomplete=if signup { "username" } else { "username webauthn" }
-                        placeholder="z. B. max"
+                        placeholder=t!("e.g. max")
                         required=signup || password_enabled
                         verbatim=true
                         readonly=busy
@@ -200,7 +201,7 @@ pub fn LoginPage() -> impl IntoView {
                     />
                 </Field>
                 {signup.then(|| view! {
-                    <Field label="Anzeigename (optional)" r#for="display_name">
+                    <Field label=t!("Display name (optional)") r#for="display_name">
                         <Input
                             id="display_name"
                             value=display_name
@@ -210,11 +211,11 @@ pub fn LoginPage() -> impl IntoView {
                         />
                     </Field>
                     {needs_invitation.then(|| view! {
-                        <Field label="Einladung" r#for="invitation">
+                        <Field label=t!("Invitation") r#for="invitation">
                             <Input
                                 id="invitation"
                                 value=invite
-                                placeholder="Code aus der Einladung"
+                                placeholder=t!("Code from the invitation")
                                 autocomplete="off"
                                 verbatim=true
                                 readonly=busy
@@ -231,7 +232,7 @@ pub fn LoginPage() -> impl IntoView {
                         disabled=busy
                         on_click=Callback::new(move |_| if password_enabled { use_passkey() })
                     >
-                        {if signup { "Mit Passkey registrieren" } else { "Mit Passkey anmelden" }}
+                        {if signup { t!("Sign up with a passkey") } else { t!("Sign in with a passkey") }}
                     </Button>
                 })}
 
@@ -240,14 +241,14 @@ pub fn LoginPage() -> impl IntoView {
                         href=oidc_href
                         class="border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium"
                     >
-                        {format!("Mit {} anmelden", o.display_name)}
+                        {t!("Sign in with {provider}", provider = o.display_name)}
                     </a>
                 })}
 
                 {password_enabled.then(|| view! {
                     <div class="flex items-center gap-3">
                         <div class="bg-border h-px flex-1"></div>
-                        <span class="text-muted-foreground shrink-0 text-xs">"oder mit Passwort"</span>
+                        <span class="text-muted-foreground shrink-0 text-xs">{t!("or with a password")}</span>
                         <div class="bg-border h-px flex-1"></div>
                     </div>
                     {if signup {
@@ -256,7 +257,7 @@ pub fn LoginPage() -> impl IntoView {
                         }.into_any()
                     } else {
                         view! {
-                            <Field label="Passwort" r#for="password">
+                            <Field label=t!("Password") r#for="password">
                                 <PasswordInput
                                     id="password"
                                     value=new_password.password
@@ -268,7 +269,7 @@ pub fn LoginPage() -> impl IntoView {
                         }.into_any()
                     }}
                     <Button submit=true variant=ButtonVariant::Outline disabled=busy>
-                        {if signup { "Mit Passwort registrieren" } else { "Anmelden" }}
+                        {if signup { t!("Sign up with a password") } else { t!("Sign in") }}
                     </Button>
                 })}
             </form>
@@ -284,13 +285,13 @@ pub fn LoginPage() -> impl IntoView {
             <Card class="w-full max-w-sm">
                 <CardHeader>
                     <CardTitle>
-                        {move || if mode.get() == Mode::Login { "Anmelden" } else { "Konto erstellen" }}
+                        {move || if mode.get() == Mode::Login { t!("Sign in") } else { t!("Create an account") }}
                     </CardTitle>
                     <CardDescription>
                         {move || if mode.get() == Mode::Login {
-                            "Am schnellsten mit einem Passkey."
+                            t!("A passkey is the fastest way.")
                         } else {
-                            "Am sichersten mit einem Passkey, ganz ohne Passwort."
+                            t!("A passkey is the safest way, with no password at all.")
                         }}
                     </CardDescription>
                 </CardHeader>
@@ -298,21 +299,21 @@ pub fn LoginPage() -> impl IntoView {
                     <ErrorAlert message=error.into() />
                     {demo.map(|d| view! {
                         <div class="bg-muted/50 rounded-md border p-3 text-sm">
-                            <p class="font-medium">"Öffentliche Demo"</p>
+                            <p class="font-medium">{t!("Public demo")}</p>
                             <p class="text-muted-foreground mt-1">
-                                "Anmelden mit "
+                                {t!("Sign in with ")}
                                 <code class="font-mono">{d.username}</code>
                                 " / "
                                 <code class="font-mono">{d.password}</code>
                                 ". "
                                 {if d.read_only {
-                                    "Die Beispieldaten sind schreibgeschützt.".to_owned()
+                                    t!("The sample data is read-only.").to_owned()
                                 } else {
                                     let reset = d
                                         .reset_minutes
-                                        .map(|m| format!(", die alle {m} Minuten zurückgesetzt werden"))
+                                        .map(|m| t!(", which is reset every {m} minutes", m))
                                         .unwrap_or_default();
-                                    format!("Alle sehen dieselben Beispieldaten{reset}. Bitte keine echten Daten eingeben.")
+                                    t!("Everyone sees the same sample data{reset}. Please do not enter real data.", reset)
                                 }}
                             </p>
                         </div>
@@ -338,7 +339,7 @@ pub fn LoginPage() -> impl IntoView {
                                 mode.update(|m| *m = if *m == Mode::Login { Mode::Signup } else { Mode::Login });
                             }
                         >
-                            {move || if mode.get() == Mode::Login { "Noch kein Konto? Registrieren" } else { "Schon ein Konto? Anmelden" }}
+                            {move || if mode.get() == Mode::Login { t!("No account yet? Sign up") } else { t!("Already have an account? Sign in") }}
                         </button>
                     </Show>
                 </CardContent>
@@ -414,6 +415,6 @@ pub fn device_label() -> String {
     ]
     .iter()
     .find(|(needle, _)| ua.contains(needle))
-    .map_or("Passkey", |(_, l)| *l);
+    .map_or(t!("Passkey"), |(_, l)| *l);
     label.to_owned()
 }

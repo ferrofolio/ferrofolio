@@ -1,11 +1,13 @@
 //! Which build is running: the footer, the preview badge beside the logo
 //! and the "Über ferrofolio" card in the settings.
 
+use crate::t;
 use ferrofolio_types::SystemInfo;
 use ferrofolio_types::version::{BuildChannel, BuildInfo, LatestRelease, REPOSITORY_URL};
 use leptos::prelude::*;
 
 use crate::Session;
+use crate::format::date_format;
 use crate::ui::{Card, CardContent, CardDescription, CardHeader, CardTitle};
 
 const LINK: &str = "underline decoration-current/30 underline-offset-4 hover:decoration-current";
@@ -25,6 +27,15 @@ fn available_update(web: &BuildInfo, system: &SystemInfo) -> Option<LatestReleas
         .latest_release
         .clone()
         .filter(|r| web.is_outdated_by(&r.version) || system.build.is_outdated_by(&r.version))
+}
+
+fn channel_label(channel: BuildChannel) -> &'static str {
+    match channel {
+        BuildChannel::Release => t!("Release"),
+        BuildChannel::Edge => t!("Edge"),
+        BuildChannel::Preview => t!("Preview"),
+        BuildChannel::Dev => t!("Development"),
+    }
 }
 
 fn external(href: String, class: &'static str, text: String) -> impl IntoView {
@@ -47,7 +58,7 @@ pub fn Footer() -> impl IntoView {
             <span>"ferrofolio " {build_link(&web)}</span>
             {update.map(|r| view! {
                 <span aria-hidden="true">"·"</span>
-                {external(r.url, UPDATE, format!("Update auf v{} verfügbar", r.version))}
+                {external(r.url, UPDATE, t!("Update to v{version} available", version = r.version))}
             })}
         </footer>
     }
@@ -64,7 +75,7 @@ pub fn PreviewBadge() -> impl IntoView {
                 href=format!("{REPOSITORY_URL}/pull/{pr}")
                 target="_blank"
                 rel="noopener"
-                title="Vorschau eines Pull Requests"
+                title=t!("Preview of a pull request")
                 class="rounded-md bg-amber-500 px-1.5 py-0.5 text-xs font-semibold whitespace-nowrap text-white hover:bg-amber-600"
             >
                 {format!("PR {pr}")}
@@ -80,7 +91,7 @@ fn build_date(build: &BuildInfo) -> String {
     chrono::DateTime::parse_from_rfc3339(date)
         .map(|d| {
             d.with_timezone(&chrono::Utc)
-                .format("%d.%m.%Y, %H:%M UTC")
+                .format(&format!("{}, %H:%M UTC", date_format()))
                 .to_string()
         })
         .unwrap_or_else(|_| date.to_owned())
@@ -115,11 +126,11 @@ fn version(build: &BuildInfo) -> AnyView {
 fn channel(build: &BuildInfo) -> AnyView {
     match (build.channel, build.pull_request) {
         (BuildChannel::Preview, Some(pr)) => view! {
-            {BuildChannel::Preview.label()} " · "
+            {channel_label(BuildChannel::Preview)} " · "
             {external(format!("{REPOSITORY_URL}/pull/{pr}"), LINK, format!("PR {pr}"))}
         }
         .into_any(),
-        (c, _) => c.label().into_any(),
+        (c, _) => channel_label(c).into_any(),
     }
 }
 
@@ -133,18 +144,20 @@ fn update_status(web: &BuildInfo, system: &SystemInfo) -> AnyView {
     if !system.update_check {
         return view! {
             <span class="text-muted-foreground">
-                "Ausgeschaltet (" <code class="text-xs">"FERROFOLIO_UPDATE_CHECK"</code> ")"
+                {t!("Switched off (")} <code class="text-xs">"FERROFOLIO_UPDATE_CHECK"</code> ")"
             </span>
         }
         .into_any();
     }
     match (&system.latest_release, available_update(web, system)) {
-        (_, Some(r)) => external(r.url, UPDATE, format!("v{} verfügbar", r.version)).into_any(),
+        (_, Some(r)) => external(r.url, UPDATE, t!("v{version} available", version = r.version)).into_any(),
         (Some(r), None) => view! {
-            "Neueste Version " {external(r.url.clone(), LINK, format!("v{}", r.version))}
+            {t!("Latest version ")} {external(r.url.clone(), LINK, format!("v{}", r.version))}
         }
         .into_any(),
-        (None, None) => view! { <span class="text-muted-foreground">"Noch nicht geprüft"</span> }.into_any(),
+        (None, None) => {
+            view! { <span class="text-muted-foreground">{t!("Not checked yet")}</span> }.into_any()
+        }
     }
 }
 
@@ -156,10 +169,10 @@ pub fn AboutCard() -> impl IntoView {
     let split = backend_build.as_ref().is_some_and(|b| !same_build(&web, b));
     let mismatch = backend_build.as_ref().is_some_and(|b| !web.matches(b));
     let cells: [(&str, Cell); 4] = [
-        ("Version", version),
-        ("Kanal", channel),
-        ("Commit", commit),
-        ("Build-Datum", |b| build_date(b).into_any()),
+        (t!("Version"), version),
+        (t!("Channel"), channel),
+        (t!("Commit"), commit),
+        (t!("Build date"), |b| build_date(b).into_any()),
     ];
     let rows = cells
         .into_iter()
@@ -181,10 +194,10 @@ pub fn AboutCard() -> impl IntoView {
     view! {
         <Card>
             <CardHeader>
-                <CardTitle>"Über ferrofolio"</CardTitle>
+                <CardTitle>{t!("About ferrofolio")}</CardTitle>
                 <CardDescription>
-                    "Selbst gehostetes Finanz-Dashboard, Open Source unter AGPL-3.0. Alle Versionen mit ihren Änderungen findest du "
-                    {external(format!("{REPOSITORY_URL}/releases"), LINK, "auf GitHub".into())}
+                    {t!("Self-hosted finance dashboard, open source under AGPL-3.0. All versions and what changed in them are ")}
+                    {external(format!("{REPOSITORY_URL}/releases"), LINK, t!("on GitHub").into())}
                     "."
                 </CardDescription>
             </CardHeader>
@@ -192,18 +205,18 @@ pub fn AboutCard() -> impl IntoView {
                 <dl class=grid>
                     {split.then(|| view! {
                         <span></span>
-                        <dt class="text-muted-foreground font-medium">"Web-Oberfläche"</dt>
-                        <dt class="text-muted-foreground font-medium">"Backend"</dt>
+                        <dt class="text-muted-foreground font-medium">{t!("Web UI")}</dt>
+                        <dt class="text-muted-foreground font-medium">{t!("Backend")}</dt>
                     })}
                     {rows}
                     {updates.map(|u| view! {
-                        <dt class="text-muted-foreground">"Updates"</dt>
+                        <dt class="text-muted-foreground">{t!("Updates")}</dt>
                         <dd class=if split { "col-span-2" } else { "" }>{u}</dd>
                     })}
                 </dl>
                 {mismatch.then(|| view! {
                     <p class="mt-4 text-sm text-amber-600 dark:text-amber-400">
-                        "Web-Oberfläche und Backend stammen aus verschiedenen Ständen. Verwende für beide Images dasselbe Tag und aktualisiere beide Container."
+                        {t!("The web UI and the backend come from different builds. Use the same tag for both images and update both containers.")}
                     </p>
                 })}
             </CardContent>
