@@ -295,9 +295,27 @@ pub async fn sign_out() -> Result<(), Error> {
         .map(|_| ())
 }
 
-/// Keeps the list as it is after portfolios were added or left.
-pub async fn keep_portfolios() {
-    let _ = get_live::<Vec<Portfolio>>(PORTFOLIOS).await;
+/// Keeps the list as it is after portfolios were added or left. `asked` is the
+/// generation before that change.
+pub fn keep_portfolios(list: &[Portfolio], asked: u32) {
+    if let Ok(text) = serde_json::to_string(list) {
+        offline::keep(PORTFOLIOS, &text, asked);
+    }
+}
+
+/// Who is signed in. Asks again if someone has signed in through another window
+/// in the meantime, because the answer may be about the user before.
+pub async fn me() -> Result<User, Error> {
+    loop {
+        let asked = offline::generation();
+        let result = get(ME).await;
+        let overtaken = asked != offline::generation()
+            // A refusal changes the generation itself, but leaves no owner.
+            && (result.is_ok() || offline::has_owner());
+        if !overtaken {
+            return result;
+        }
+    }
 }
 
 /// Keeps what the app needs to open without a connection. The page loads both

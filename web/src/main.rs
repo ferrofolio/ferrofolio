@@ -90,7 +90,7 @@ fn App() -> impl IntoView {
                 return;
             }
         }
-        match api::get::<User>("/api/v1/auth/me").await {
+        match api::me().await {
             Ok(user) => {
                 offline::claim(user.id).await;
                 session.user.set(Some(user));

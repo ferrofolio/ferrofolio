@@ -144,6 +144,10 @@ fn owner() -> Option<String> {
         .filter(|owner| !owner.is_empty())
 }
 
+pub fn has_owner() -> bool {
+    owner().is_some()
+}
+
 fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
 }

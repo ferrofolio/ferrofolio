@@ -577,12 +577,13 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
             base_currency: None,
         };
         spawn_local(async move {
+            let asked = offline::generation();
             match api::post::<_, Portfolio>("/api/v1/portfolios", &req).await {
                 Ok(p) => {
                     portfolios.selected.set(Some(p.id));
                     portfolios.list.update(|l| l.push(p));
                     name.set(String::new());
-                    api::keep_portfolios().await;
+                    portfolios.list.with_untracked(|l| api::keep_portfolios(l, asked));
                 }
                 Err(e) => error.set(Some(e.into())),
             }
