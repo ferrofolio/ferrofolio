@@ -25,7 +25,7 @@ update="$bump
 +checksum = \"bb\""
 
 expect "" "" README.md docs/api.md docs/images/a.png deploy/cloudflare/README.md
-expect "" "" LICENSE .gitignore docker-compose.example.yml scripts/screenshots.mjs .github/workflows/release.yml
+expect "" "" LICENSE .gitignore docker-compose.example.yml scripts/screenshots.mjs .github/workflows/codeql.yml .github/workflows/release.yml
 expect "backend" "" crates/ferrofolio-server/tests/api.rs
 expect "backend" "" rustfmt.toml
 expect "backend web demo" "" crates/ferrofolio-server/src/main.rs docs/api.md

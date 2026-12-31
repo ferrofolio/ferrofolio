@@ -27,7 +27,7 @@ while IFS= read -r file; do
     rustfmt.toml) backend=true ;;
     docs/* | scripts/screenshots.mjs | LICENSE | .gitignore | docker-compose.example.yml) ;;
     release-please-config.json | .release-please-manifest.json) ;;
-    .github/workflows/pr-title.yml | .github/workflows/release.yml) ;;
+    .github/workflows/codeql.yml | .github/workflows/pr-title.yml | .github/workflows/release.yml) ;;
     */*) backend=true web=true demo=true docker=true ;;
     *.md) ;;
     *) backend=true web=true demo=true docker=true ;;
