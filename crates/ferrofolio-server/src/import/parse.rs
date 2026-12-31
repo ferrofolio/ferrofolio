@@ -30,6 +30,7 @@ fn windows_1252(b: u8) -> char {
 }
 
 /// A parsed table: headers and rows (with their line numbers).
+#[derive(Clone)]
 pub struct Table {
     pub headers: Vec<String>,
     pub rows: Vec<(u32, Vec<String>)>,
@@ -134,33 +135,59 @@ pub fn table(text: &str) -> Result<Table, String> {
         }
         rows.push((line as u32, fields));
     }
-    let decimal_mark = decimal_mark(&rows);
-    let date_order = date_order(&rows);
+    let guess = decimal_mark(
+        rows.iter()
+            .take(500)
+            .flat_map(|(_, f)| f.iter().map(String::as_str)),
+    );
     Ok(Table {
         headers,
         rows,
-        decimal_mark: decimal_mark.unwrap_or(if delimiter == b',' {
+        decimal_mark: guess.unwrap_or(if delimiter == b',' {
             DecimalMark::Point
         } else {
             DecimalMark::Comma
         }),
-        decimal_mark_known: decimal_mark.is_some(),
-        date_order: date_order.unwrap_or(DateOrder::DayFirst),
-        date_order_known: date_order.is_some(),
+        decimal_mark_known: false,
+        date_order: DateOrder::DayFirst,
+        date_order_known: false,
     })
 }
 
 impl Table {
-    /// Reads numbers and dates as the user says, whatever the file looks like.
-    pub fn read_as(&mut self, mark: Option<DecimalMark>, order: Option<DateOrder>) {
-        if let Some(mark) = mark {
-            self.decimal_mark = mark;
-            self.decimal_mark_known = true;
-        }
-        if let Some(order) = order {
-            self.date_order = order;
-            self.date_order_known = true;
-        }
+    /// Settles how numbers and dates are read: as the user says, else as the
+    /// mapped columns show. Other columns, such as notes, only help to guess.
+    pub fn settle(&mut self, mapping: &ColumnMapping, mark: Option<DecimalMark>, order: Option<DateOrder>) {
+        let mark = mark.or_else(|| decimal_mark(self.numbers(mapping)));
+        let order = order.or_else(|| date_order(self.values(&mapping.date)));
+        self.decimal_mark_known = mark.is_some();
+        self.date_order_known = order.is_some();
+        self.decimal_mark = mark.unwrap_or(self.decimal_mark);
+        self.date_order = order.unwrap_or(self.date_order);
+    }
+
+    fn values<'a>(&'a self, column: &Option<String>) -> impl Iterator<Item = &'a str> + use<'a> {
+        let i = column
+            .as_ref()
+            .and_then(|c| self.headers.iter().position(|h| h == c));
+        self.rows
+            .iter()
+            .filter_map(move |(_, fields)| fields.get(i?).map(String::as_str))
+    }
+
+    fn numbers<'a>(&'a self, m: &ColumnMapping) -> impl Iterator<Item = &'a str> + use<'a> {
+        [&m.quantity, &m.price, &m.amount, &m.fees, &m.taxes, &m.balance]
+            .map(|c| self.values(c))
+            .into_iter()
+            .flatten()
+    }
+
+    pub fn has_unclear_numbers(&self, mapping: &ColumnMapping) -> bool {
+        self.numbers(mapping).any(is_unclear_number)
+    }
+
+    pub fn has_unclear_dates(&self, mapping: &ColumnMapping) -> bool {
+        self.values(&mapping.date).any(is_unclear_date)
     }
 }
 
@@ -174,21 +201,21 @@ fn unguard(field: &str) -> &str {
 }
 
 /// The order of day and month, by the dates that only exist in one;
-/// `None` when they don't tell.
-fn date_order(rows: &[(u32, Vec<String>)]) -> Option<DateOrder> {
+/// `None` when they don't tell or contradict each other.
+fn date_order<'a>(fields: impl Iterator<Item = &'a str>) -> Option<DateOrder> {
     let exists = |field: &str, order| slashed_date(field, order).is_some();
-    let (mut day_first, mut month_first) = (0usize, 0usize);
-    for field in rows.iter().flat_map(|(_, f)| f.iter()) {
+    let (mut day_first, mut month_first) = (false, false);
+    for field in fields {
         match (
             exists(field, DateOrder::DayFirst),
             exists(field, DateOrder::MonthFirst),
         ) {
-            (true, false) => day_first += 1,
-            (false, true) => month_first += 1,
+            (true, false) => day_first = true,
+            (false, true) => month_first = true,
             _ => {}
         }
     }
-    (day_first != month_first).then_some(if day_first > month_first {
+    (day_first != month_first).then_some(if day_first {
         DateOrder::DayFirst
     } else {
         DateOrder::MonthFirst
@@ -197,9 +224,9 @@ fn date_order(rows: &[(u32, Vec<String>)]) -> Option<DateOrder> {
 
 /// The decimal mark of the file, by the fields with a separator followed by
 /// other than three digits (`12,50`, `0.5`); `None` when they don't tell.
-fn decimal_mark(rows: &[(u32, Vec<String>)]) -> Option<DecimalMark> {
+fn decimal_mark<'a>(fields: impl Iterator<Item = &'a str>) -> Option<DecimalMark> {
     let (mut comma, mut dot) = (0usize, 0usize);
-    for field in rows.iter().take(500).flat_map(|(_, f)| f.iter()) {
+    for field in fields {
         let digits: String = field
             .chars()
             .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£' | '-' | '+' | '−' | '(' | ')'))
@@ -490,13 +517,18 @@ fn plain_number(s: &str, decimal_comma: bool) -> Option<Decimal> {
     Decimal::from_str(normalized.trim_start_matches('+')).ok()
 }
 
-/// `1.234` or `12.345.678`: groups of three after the first.
+/// `1.234` or `12.345.678`: groups of three after the first. `0.125` is a
+/// decimal.
 fn is_grouped(s: &str, sep: char) -> bool {
     let s = s.trim_start_matches(['-', '+']);
     let mut parts = s.split(sep);
     let Some(first) = parts.next() else { return false };
     let rest: Vec<&str> = parts.collect();
-    !first.is_empty() && first.len() <= 3 && !rest.is_empty() && rest.iter().all(|p| p.len() == 3)
+    !first.is_empty()
+        && first.len() <= 3
+        && !first.starts_with('0')
+        && !rest.is_empty()
+        && rest.iter().all(|p| p.len() == 3)
 }
 
 /// `31.12.2026`, `31.12.26`, `2026-12-31` (also with a time), and with
@@ -525,13 +557,15 @@ fn first_date(s: &str, formats: &[&str]) -> Option<NaiveDate> {
 }
 
 /// Whether the decimal mark decides which number this is.
-pub fn is_unclear_number(s: &str) -> bool {
-    number(s, DecimalMark::Comma) != number(s, DecimalMark::Point)
+fn is_unclear_number(s: &str) -> bool {
+    let comma = number(s, DecimalMark::Comma);
+    comma.is_some() && number(s, DecimalMark::Point).is_some_and(|point| Some(point) != comma)
 }
 
 /// Whether the order of day and month decides which day this is.
-pub fn is_unclear_date(s: &str) -> bool {
-    date(s, DateOrder::DayFirst) != date(s, DateOrder::MonthFirst)
+fn is_unclear_date(s: &str) -> bool {
+    let day_first = date(s, DateOrder::DayFirst);
+    day_first.is_some() && date(s, DateOrder::MonthFirst).is_some_and(|other| Some(other) != day_first)
 }
 
 #[cfg(test)]
@@ -544,6 +578,7 @@ mod tests {
         assert_eq!(number("1.234,56", DecimalMark::Comma), Some(dec!(1234.56)));
         assert_eq!(number("-12,50 €", DecimalMark::Comma), Some(dec!(-12.50)));
         assert_eq!(number("1.234", DecimalMark::Comma), Some(dec!(1234)));
+        assert_eq!(number("0.125", DecimalMark::Comma), Some(dec!(0.125)));
         assert_eq!(number("0,5", DecimalMark::Comma), Some(dec!(0.5)));
         assert_eq!(number("1,234.56", DecimalMark::Point), Some(dec!(1234.56)));
         assert_eq!(number("12.5", DecimalMark::Point), Some(dec!(12.5)));
@@ -619,13 +654,20 @@ mod tests {
 
     #[test]
     fn the_order_of_day_and_month_comes_from_the_dates() {
-        let read = |dates: &str| table(&format!("Date;Amount\n{dates}")).unwrap();
+        let read = |dates: &str| {
+            let mut t = table(&format!("Date;Amount;Note\n{dates}")).unwrap();
+            t.settle(&mapping(&t.headers, None), None, None);
+            t
+        };
         for (dates, order, known) in [
             ("03/05/2026;1\n03/15/2026;1\n", DateOrder::MonthFirst, true),
             ("03/05/2026;1\n15/03/2026;1\n", DateOrder::DayFirst, true),
             ("03/05/26;1\n03/15/26;1\n", DateOrder::MonthFirst, true),
             ("03/05/2026;1\n04/05/2026;1\n", DateOrder::DayFirst, false),
             ("03/15/2026;1\n15/03/2026;1\n", DateOrder::DayFirst, false),
+            // Card statements put the day of the purchase into the text.
+            ("03/05/2026;1;01/25/26 SHOP\n", DateOrder::DayFirst, false),
+            ("15/03/2026;1;01/25/26 SHOP\n", DateOrder::DayFirst, true),
         ] {
             let t = read(dates);
             assert_eq!((t.date_order, t.date_order_known), (order, known), "{dates}");
@@ -643,7 +685,17 @@ mod tests {
         for s in ["1.234", "1,234", "-12.345 €"] {
             assert!(is_unclear_number(s), "{s}");
         }
-        for s in ["1.234,56", "1,234.56", "12,5", "12.50", "1234", "", "n/a"] {
+        for s in [
+            "1.234,56",
+            "1,234.56",
+            "12,5",
+            "12.50",
+            "1234",
+            "",
+            "n/a",
+            "1,234,567",
+            "0.125",
+        ] {
             assert!(!is_unclear_number(s), "{s}");
         }
         assert!(is_unclear_date("03/05/2026"));
@@ -653,9 +705,24 @@ mod tests {
     }
 
     #[test]
+    fn numbers_in_other_columns_settle_nothing() {
+        let mut t = table("Date;Amount;Note\n2026-05-03;1.234;12.50\n").unwrap();
+        t.settle(&mapping(&t.headers, None), None, None);
+        assert_eq!(
+            (t.decimal_mark, t.decimal_mark_known),
+            (DecimalMark::Point, false)
+        );
+        assert!(t.has_unclear_numbers(&mapping(&t.headers, None)));
+    }
+
+    #[test]
     fn what_the_user_says_wins_over_the_file() {
         let mut t = table("Date;Amount\n15/03/2026;1,5\n").unwrap();
-        t.read_as(Some(DecimalMark::Point), Some(DateOrder::MonthFirst));
+        t.settle(
+            &mapping(&t.headers, None),
+            Some(DecimalMark::Point),
+            Some(DateOrder::MonthFirst),
+        );
         assert_eq!(t.decimal_mark, DecimalMark::Point);
         assert_eq!(t.date_order, DateOrder::MonthFirst);
     }

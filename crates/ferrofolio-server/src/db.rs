@@ -380,8 +380,10 @@ mod tests {
              INSERT INTO enable_banking_apps (user_id, app_id, private_key, checked_at) VALUES
                  ('u', 'app', 'key', 1798731298);
              INSERT INTO bank_connections (id, portfolio_id, bank_name, bank_country, status, created_by, created_at,
-                                           valid_until, last_sync_at) VALUES
-                 ('c', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 4070908800, 1798731300);
+                                           valid_until, last_sync_at, paused_until) VALUES
+                 ('c', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 4070908800, 1798731300, NULL),
+                 ('d', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, NULL, NULL, 1798731300),
+                 ('e', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 9223372036854775807, NULL, NULL);
              INSERT INTO bank_accounts (id, connection_id, uid, account_id) VALUES ('b', 'c', 'uid', 'a');
              INSERT INTO instruments (id, key, isin) VALUES
                  ('0123456789abcdef0123456789abcdef', 'IE00B4L5Y983', 'IE00B4L5Y983'),
@@ -422,8 +424,13 @@ mod tests {
             ("SELECT checked_at FROM enable_banking_apps", "2026-12-31T15:34:58.000Z"),
             (
                 "SELECT valid_until || ' ' || last_sync_at || ' ' || COALESCE(paused_until, '-') || ' ' || created_at
-                 FROM bank_connections",
+                 FROM bank_connections WHERE id = 'c'",
                 "2099-01-01T00:00:00.000Z 2026-12-31T15:35:00.000Z - 2026-12-31T15:34:58.000Z",
+            ),
+            (
+                "SELECT group_concat(COALESCE(valid_until, '-') || ' ' || COALESCE(paused_until, '-'), ' ')
+                 FROM bank_connections WHERE id <> 'c'",
+                "- 2026-12-31T15:35:00.000Z 9999-12-31T23:59:59.000Z -",
             ),
             ("SELECT connection_id FROM bank_accounts", "c"),
             (

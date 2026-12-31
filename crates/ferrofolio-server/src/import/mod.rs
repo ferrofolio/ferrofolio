@@ -9,7 +9,7 @@
 
 pub mod parse;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -18,8 +18,8 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::NaiveDate;
 use ferrofolio_core::{AccountKind, Action, AssetClass};
 use ferrofolio_types::portfolio::{
-    BookingKind, ColumnMapping, CreateHolding, CreateTransaction, ImportReport, ImportRequest, ImportRow,
-    ImportStatus, ImportTarget, PriceMode, TransactionKind,
+    BookingKind, ColumnMapping, CreateHolding, CreateTransaction, DateOrder, DecimalMark, ImportReport,
+    ImportRequest, ImportRow, ImportStatus, ImportTarget, PriceMode, TransactionKind,
 };
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
@@ -239,8 +239,8 @@ pub async fn import(
         return Err(AppError::invalid("the file is larger than 5 MB"));
     }
     let mut table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
-    table.read_as(req.decimal_mark, req.date_order);
     let mapping = parse::mapping(&table.headers, req.mapping.as_ref());
+    table.settle(&mapping, req.decimal_mark, req.date_order);
     if req.target == ImportTarget::Transactions
         && kind != AccountKind::Brokerage
         && kind != AccountKind::Other
@@ -255,22 +255,59 @@ pub async fn import(
         preview.problem = Some(problem.to_owned());
         return Ok(Json(preview));
     }
-    let report = match req.target {
-        ImportTarget::Transactions => {
-            transactions(&state, id, account_id, &table, mapping, req.dry_run).await?
+    let run = async |table: &Table, dry_run: bool| {
+        let mapping = mapping.clone();
+        match req.target {
+            ImportTarget::Transactions => transactions(&state, id, account_id, table, mapping, dry_run).await,
+            ImportTarget::Bookings => bookings(&state, account_id, table, mapping, dry_run).await,
         }
-        ImportTarget::Bookings => bookings(&state, account_id, &table, mapping, req.dry_run).await?,
     };
+    let mut report = run(&table, req.dry_run).await?;
+    if req.dry_run {
+        // A row's id comes from its values, so rows imported with another
+        // reading of the file are not recognized as duplicates.
+        let mut otherwise = HashSet::new();
+        for other in other_readings(&table, &mapping) {
+            let lines = run(&other, true).await?.rows;
+            otherwise.extend(
+                lines
+                    .iter()
+                    .filter(|r| r.status == ImportStatus::Duplicate)
+                    .map(|r| r.line),
+            );
+        }
+        report.imported_otherwise = report
+            .rows
+            .iter()
+            .filter(|r| r.status == ImportStatus::New && otherwise.contains(&r.line))
+            .count() as u32;
+    }
     Ok(Json(report))
 }
 
+/// The table with its unclear numbers and dates read in every other way.
+fn other_readings(table: &Table, mapping: &ColumnMapping) -> Vec<Table> {
+    let mut marks = vec![table.decimal_mark];
+    if table.has_unclear_numbers(mapping) {
+        marks = vec![DecimalMark::Comma, DecimalMark::Point];
+    }
+    let mut orders = vec![table.date_order];
+    if table.has_unclear_dates(mapping) {
+        orders = vec![DateOrder::DayFirst, DateOrder::MonthFirst];
+    }
+    marks
+        .into_iter()
+        .flat_map(|mark| orders.iter().map(move |order| (mark, *order)))
+        .filter(|reading| *reading != (table.decimal_mark, table.date_order))
+        .map(|(decimal_mark, date_order)| Table {
+            decimal_mark,
+            date_order,
+            ..table.clone()
+        })
+        .collect()
+}
+
 fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<ImportRow>) -> ImportReport {
-    let any = |column: &Option<String>, unclear: fn(&str) -> bool| {
-        table
-            .rows
-            .iter()
-            .any(|(_, fields)| Row { table, fields }.get(column).is_some_and(unclear))
-    };
     let count = |s: ImportStatus| rows.iter().filter(|r| r.status == s).count() as u32;
     ImportReport {
         dry_run,
@@ -281,18 +318,9 @@ fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<Import
         errors: count(ImportStatus::Error),
         decimal_mark: table.decimal_mark,
         date_order: table.date_order,
-        unclear_numbers: !table.decimal_mark_known
-            && [
-                &mapping.quantity,
-                &mapping.price,
-                &mapping.amount,
-                &mapping.fees,
-                &mapping.taxes,
-                &mapping.balance,
-            ]
-            .into_iter()
-            .any(|c| any(c, parse::is_unclear_number)),
-        unclear_dates: !table.date_order_known && any(&mapping.date, parse::is_unclear_date),
+        unclear_numbers: !table.decimal_mark_known && table.has_unclear_numbers(&mapping),
+        unclear_dates: !table.date_order_known && table.has_unclear_dates(&mapping),
+        imported_otherwise: 0,
         mapping,
         rows,
         new_positions: Vec::new(),

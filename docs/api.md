@@ -108,6 +108,8 @@ Whether `1.234` is a thousand or a decimal, and whether `03/05/2026` is in May
 or March, is read off the other values in the file. If none of them tells, the
 answer sets `unclear_numbers` or `unclear_dates`; `decimal_mark` (`comma`,
 `point`) and `date_order` (`day_first`, `month_first`) in the request decide it.
+A `dry_run` counts in `imported_otherwise` the new rows that were imported before
+in another reading and would count twice.
 Transactions need a date and an ISIN or
 name; positions that do not exist yet are created, and their quotes are
 fetched afterwards. A position kept by hand keeps its units as the opening

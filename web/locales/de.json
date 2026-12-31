@@ -747,6 +747,7 @@
   "{n} fetched just now": "{n} gerade erst abgefragt",
   "{n} imported": "{n} importiert",
   "{n} new": "{n} neu",
+  "{n} of these rows were imported before with another number or date format. Delete those entries first, or they count twice.": "{n} dieser Zeilen wurden schon mit einem anderen Zahlen- oder Datumsformat importiert. Lösche diese Einträge zuerst, sonst zählen sie doppelt.",
   "{n} positions": "{n} Positionen",
   "{n} prices updated": "{n} Kurse aktualisiert",
   "{n} skipped": "{n} übersprungen",

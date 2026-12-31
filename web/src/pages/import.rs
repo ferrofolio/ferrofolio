@@ -534,12 +534,15 @@ fn Preview(
             |s, i| s.date_order.set(Some([DateOrder::DayFirst, DateOrder::MonthFirst][i])),
         )}
     };
-    let unclear = [
+    let warnings = [
+        (report.imported_otherwise > 0).then(|| {
+            t!("{n} of these rows were imported before with another number or date format. Delete those entries first, or they count twice.", n = report.imported_otherwise)
+        }),
         report.unclear_numbers.then(|| {
-            t!("The file does not show whether numbers like 1.234 or 1,234 are thousands or decimals. Check them and choose another number format below if they are wrong.")
+            t!("The file does not show whether numbers like 1.234 or 1,234 are thousands or decimals. Check them and choose another number format below if they are wrong.").to_owned()
         }),
         report.unclear_dates.then(|| {
-            t!("The file does not show whether 03/05 is in March or in May. Check the dates and choose another date format below if they are wrong.")
+            t!("The file does not show whether 03/05 is in March or in May. Check the dates and choose another date format below if they are wrong.").to_owned()
         }),
     ];
     let new_positions = (!report.new_positions.is_empty())
@@ -567,7 +570,7 @@ fn Preview(
             <div class="truncate text-sm font-medium">{name}</div>
             <div class="text-muted-foreground text-sm">{summary}</div>
             {new_positions.map(|t| view! { <div class="text-muted-foreground text-sm">{t}</div> })}
-            {unclear.into_iter().flatten().map(|t| view! { <div role="status" class="text-sm text-amber-700 dark:text-amber-400">{t}</div> }).collect_view()}
+            {warnings.into_iter().flatten().map(|t| view! { <div role="status" class="text-sm text-amber-700 dark:text-amber-400">{t}</div> }).collect_view()}
             {kept_by_hand.map(|t| view! { <div class="text-sm text-amber-700 dark:text-amber-400">{t}</div> })}
         </div>
         <details

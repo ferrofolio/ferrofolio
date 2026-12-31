@@ -2981,6 +2981,24 @@ async fn an_import_says_when_values_have_two_readings_and_takes_the_choice() {
         .await
         .unwrap();
     assert_eq!(stored, ("2026-03-05".to_owned(), "1.234".to_owned()));
+
+    // The same row read in another way is a new one, so the preview warns.
+    let csv = "Date;Amount\n03/05/2026;1.234\n04/05/2026;1.234\n";
+    let again = send(csv, json!({})).await;
+    assert_eq!(
+        (&again["imported"], &again["imported_otherwise"]),
+        (&json!(2), &json!(1))
+    );
+    let same = json!({"decimal_mark": "point", "date_order": "month_first"});
+    let again = send(csv, same).await;
+    assert_eq!(
+        (
+            &again["imported"],
+            &again["duplicates"],
+            &again["imported_otherwise"]
+        ),
+        (&json!(1), &json!(1), &json!(0))
+    );
 }
 
 #[tokio::test]

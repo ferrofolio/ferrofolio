@@ -992,6 +992,10 @@ pub struct ImportReport {
     /// The same for dates.
     #[serde(default)]
     pub unclear_dates: bool,
+    /// Dry run only: new rows that were imported before with their numbers or
+    /// dates read in another way. Importing them again counts them twice.
+    #[serde(default)]
+    pub imported_otherwise: u32,
     pub rows: Vec<ImportRow>,
     pub imported: u32,
     pub duplicates: u32,
