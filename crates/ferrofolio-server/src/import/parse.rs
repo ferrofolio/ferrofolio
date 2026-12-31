@@ -40,6 +40,9 @@ pub struct Table {
     pub date_order: DateOrder,
     /// Whether the file or the user told the order of day and month.
     pub date_order_known: bool,
+    /// Reads `0.125` as 125 where `.` groups thousands, as versions up to
+    /// 0.4.0 did. Only to find rows they imported.
+    pub grouped_zeros: bool,
 }
 
 fn reader(text: &str, delimiter: u8, has_headers: bool) -> csv::Reader<&[u8]> {
@@ -135,7 +138,7 @@ pub fn table(text: &str) -> Result<Table, String> {
         }
         rows.push((line as u32, fields));
     }
-    let guess = decimal_mark(
+    let (guess, _) = decimal_mark(
         rows.iter()
             .take(500)
             .flat_map(|(_, f)| f.iter().map(String::as_str)),
@@ -151,6 +154,7 @@ pub fn table(text: &str) -> Result<Table, String> {
         decimal_mark_known: false,
         date_order: DateOrder::DayFirst,
         date_order_known: false,
+        grouped_zeros: false,
     })
 }
 
@@ -158,9 +162,10 @@ impl Table {
     /// Settles how numbers and dates are read: as the user says, else as the
     /// mapped columns show. Other columns, such as notes, only help to guess.
     pub fn settle(&mut self, mapping: &ColumnMapping, mark: Option<DecimalMark>, order: Option<DateOrder>) {
-        let mark = mark.or_else(|| decimal_mark(self.numbers(mapping)));
+        let (seen, agreed) = decimal_mark(self.numbers(mapping));
+        self.decimal_mark_known = mark.is_some() || seen.is_some() && agreed;
+        let mark = mark.or(seen);
         let order = order.or_else(|| date_order(self.values(&mapping.date)));
-        self.decimal_mark_known = mark.is_some();
         self.date_order_known = order.is_some();
         self.decimal_mark = mark.unwrap_or(self.decimal_mark);
         self.date_order = order.unwrap_or(self.date_order);
@@ -184,6 +189,18 @@ impl Table {
 
     pub fn has_unclear_numbers(&self, mapping: &ColumnMapping) -> bool {
         self.numbers(mapping).any(is_unclear_number)
+    }
+
+    pub fn has_grouped_zeros(&self, mapping: &ColumnMapping) -> bool {
+        self.numbers(mapping).any(|s| without_zero_groups(s).is_some())
+    }
+
+    pub fn number(&self, s: &str) -> Option<Decimal> {
+        let ungrouped = self.grouped_zeros.then(|| without_zero_groups(s)).flatten();
+        match ungrouped {
+            Some((mark, text)) if mark == self.decimal_mark => number(&text, mark),
+            _ => number(s, self.decimal_mark),
+        }
     }
 
     pub fn has_unclear_dates(&self, mapping: &ColumnMapping) -> bool {
@@ -224,7 +241,8 @@ fn date_order<'a>(fields: impl Iterator<Item = &'a str>) -> Option<DateOrder> {
 
 /// The decimal mark of the file, by the fields with a separator followed by
 /// other than three digits (`12,50`, `0.5`); `None` when they don't tell.
-fn decimal_mark<'a>(fields: impl Iterator<Item = &'a str>) -> Option<DecimalMark> {
+/// Also whether they agree.
+fn decimal_mark<'a>(fields: impl Iterator<Item = &'a str>) -> (Option<DecimalMark>, bool) {
     let (mut comma, mut dot) = (0usize, 0usize);
     for field in fields {
         let digits: String = field
@@ -251,11 +269,12 @@ fn decimal_mark<'a>(fields: impl Iterator<Item = &'a str>) -> Option<DecimalMark
             dot += 1;
         }
     }
-    (comma != dot).then_some(if comma > dot {
+    let mark = (comma != dot).then_some(if comma > dot {
         DecimalMark::Comma
     } else {
         DecimalMark::Point
-    })
+    });
+    (mark, comma == 0 || dot == 0)
 }
 
 /// Lower case, umlauts spelled out, only letters, digits and spaces.
@@ -517,6 +536,24 @@ fn plain_number(s: &str, decimal_comma: bool) -> Option<Decimal> {
     Decimal::from_str(normalized.trim_start_matches('+')).ok()
 }
 
+/// `0.125` without its separator, and the decimal mark under which older
+/// versions read it so.
+fn without_zero_groups(s: &str) -> Option<(DecimalMark, String)> {
+    let digits: String = s
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .collect();
+    let (separator, mark) = match (digits.contains('.'), digits.contains(',')) {
+        (true, false) => ('.', DecimalMark::Comma),
+        (false, true) => (',', DecimalMark::Point),
+        _ => return None,
+    };
+    let mut parts = digits.split(separator);
+    let first = parts.next()?;
+    let grouped = first.starts_with('0') && first.len() <= 3 && parts.all(|p| p.len() == 3);
+    grouped.then(|| (mark, s.replace(separator, "")))
+}
+
 /// `1.234` or `12.345.678`: groups of three after the first. `0.125` is a
 /// decimal.
 fn is_grouped(s: &str, sep: char) -> bool {
@@ -713,6 +750,20 @@ mod tests {
             (DecimalMark::Point, false)
         );
         assert!(t.has_unclear_numbers(&mapping(&t.headers, None)));
+    }
+
+    #[test]
+    fn numbers_that_contradict_each_other_settle_nothing() {
+        let mut t =
+            table("Date;Amount\n2026-05-03;1.234\n2026-05-03;12,50\n2026-05-03;12.50\n2026-05-03;12.50\n")
+                .unwrap();
+        t.settle(&mapping(&t.headers, None), None, None);
+        assert_eq!(
+            (t.decimal_mark, t.decimal_mark_known),
+            (DecimalMark::Point, false)
+        );
+        t.settle(&mapping(&t.headers, None), Some(DecimalMark::Comma), None);
+        assert_eq!((t.decimal_mark, t.decimal_mark_known), (DecimalMark::Comma, true));
     }
 
     #[test]

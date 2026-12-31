@@ -154,11 +154,7 @@ pub fn example(value: &str) -> String {
 /// can only be read one way is read that way in every language; `1.234` and
 /// `1,234` depend on the language.
 pub fn parse_amount(input: &str) -> Option<Decimal> {
-    let text: String = input
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£'))
-        .map(|c| if c == '−' { '-' } else { c })
-        .collect();
+    let text = without_symbols(input);
     let (sign, digits) = text.split_at(usize::from(text.starts_with(['+', '-'])));
     let last = digits.rfind(['.', ',']).and_then(|i| digits[i..].chars().next());
     let plain = match last {
@@ -182,6 +178,14 @@ pub fn parse_amount(input: &str) -> Option<Decimal> {
     format!("{sign}{plain}").parse().ok()
 }
 
+fn without_symbols(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£'))
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect()
+}
+
 /// How an amount was read that would be another one in the other language.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Unclear {
@@ -194,23 +198,18 @@ pub enum Unclear {
 /// `None` if the input is no amount or can only be read one way.
 pub fn unclear_amount(input: &str) -> Option<Unclear> {
     let value = parse_amount(input)?;
-    let thousand = Decimal::ONE_THOUSAND;
-    let one_separator = input.matches(['.', ',']).count() == 1;
-    let digits: String = input
-        .chars()
-        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
-        .collect();
-    if !one_separator
-        || !['.', ',']
-            .iter()
-            .any(|s| ungrouped(&digits, *s).is_some_and(|d| d != digits))
-    {
+    let text = without_symbols(input);
+    let digits = text.trim_start_matches(['+', '-']);
+    let separator = digits.chars().find(|c| matches!(c, '.' | ','))?;
+    if digits.matches(separator).count() > 1 {
         return None;
     }
-    Some(if input.contains(separators().group) {
+    ungrouped(digits, separator)?;
+    let thousand = Decimal::ONE_THOUSAND;
+    Some(if separator == separators().group {
         Unclear::Thousands(value, number(value / thousand))
     } else {
-        Unclear::Decimals(value, number(value * thousand))
+        Unclear::Decimals(value, number(value.checked_mul(thousand)?))
     })
 }
 
@@ -341,6 +340,9 @@ mod tests {
                 "1.234,56",
                 "1,234,567",
                 "1234.567",
+                "1.0e28",
+                "1,0e28",
+                "1.2e03",
             ] {
                 assert_eq!(unclear_amount(clear), None, "{clear}");
             }

@@ -85,7 +85,7 @@ impl Row<'_> {
     fn number(&self, column: &Option<String>) -> Result<Option<Decimal>, String> {
         match self.get(column) {
             None => Ok(None),
-            Some(s) => match parse::number(s, self.table.decimal_mark) {
+            Some(s) => match self.table.number(s) {
                 None => Err(format!("{s:?} is not a number")),
                 Some(n) if n.abs() > MAX_FIGURE => Err(format!("{s:?} is too large")),
                 Some(n) => Ok(Some(n)),
@@ -285,26 +285,38 @@ pub async fn import(
     Ok(Json(report))
 }
 
-/// The table with its unclear numbers and dates read in every other way.
+/// The table with its unclear numbers and dates read in every other way, also
+/// as older versions did.
 fn other_readings(table: &Table, mapping: &ColumnMapping) -> Vec<Table> {
     let mut marks = vec![table.decimal_mark];
-    if table.has_unclear_numbers(mapping) {
+    let mut zeros = vec![false];
+    if table.has_grouped_zeros(mapping) {
+        zeros.push(true);
+    }
+    if table.has_unclear_numbers(mapping) || zeros.len() > 1 {
         marks = vec![DecimalMark::Comma, DecimalMark::Point];
     }
     let mut orders = vec![table.date_order];
     if table.has_unclear_dates(mapping) {
         orders = vec![DateOrder::DayFirst, DateOrder::MonthFirst];
     }
-    marks
-        .into_iter()
-        .flat_map(|mark| orders.iter().map(move |order| (mark, *order)))
-        .filter(|reading| *reading != (table.decimal_mark, table.date_order))
-        .map(|(decimal_mark, date_order)| Table {
-            decimal_mark,
-            date_order,
-            ..table.clone()
-        })
-        .collect()
+    let mut readings = Vec::new();
+    for &decimal_mark in &marks {
+        for &date_order in &orders {
+            for &grouped_zeros in &zeros {
+                if (decimal_mark, date_order, grouped_zeros) != (table.decimal_mark, table.date_order, false)
+                {
+                    readings.push(Table {
+                        decimal_mark,
+                        date_order,
+                        grouped_zeros,
+                        ..table.clone()
+                    });
+                }
+            }
+        }
+    }
+    readings
 }
 
 fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<ImportRow>) -> ImportReport {

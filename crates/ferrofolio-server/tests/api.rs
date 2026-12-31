@@ -2982,6 +2982,20 @@ async fn an_import_says_when_values_have_two_readings_and_takes_the_choice() {
         .unwrap();
     assert_eq!(stored, ("2026-03-05".to_owned(), "1.234".to_owned()));
 
+    // Older versions read 0.125 as 125, so the row had the id of that amount.
+    let csv = "Date;Amount\n2026-03-07;0.125\n";
+    let zero = json!({"dry_run": false});
+    assert_eq!(
+        send(csv.replace("0.125", "125").as_str(), zero).await["imported"],
+        1
+    );
+    let again = send(csv, json!({})).await;
+    assert_eq!(again["rows"][0]["amount"], "0.125");
+    assert_eq!(
+        (&again["imported"], &again["imported_otherwise"]),
+        (&json!(1), &json!(1))
+    );
+
     // The same row read in another way is a new one, so the preview warns.
     let csv = "Date;Amount\n03/05/2026;1.234\n04/05/2026;1.234\n";
     let again = send(csv, json!({})).await;
