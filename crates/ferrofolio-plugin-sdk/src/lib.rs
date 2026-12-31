@@ -6,7 +6,7 @@
 //! (`kind = "sidecar"`), e.g. a wrapper around the Scalable Capital CLI.
 //!
 //! This first version defines the manifest and the data shapes. The WIT
-//! interface for WASM plugins and the sidecar protocol follow in milestone M4.
+//! interface for WASM plugins and the sidecar protocol are still to come.
 
 use std::collections::BTreeMap;
 
