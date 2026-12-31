@@ -12,7 +12,7 @@ use leptos::task::spawn_local;
 
 use super::login::{device_label, focus};
 use super::new_password::{NewPassword, NewPasswordFields};
-use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
+use super::shell::{CreatePortfolioCard, Portfolios, SettingsDrafts, role_badge};
 use crate::format::{date_format, date_text};
 use crate::i18n::Language;
 use crate::problem::Problem;
@@ -672,8 +672,11 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
             Err(e) => error.set(Some(e.into())),
         }
     });
-    let username = RwSignal::new(String::new());
-    let role = RwSignal::new("viewer".to_owned());
+    let SettingsDrafts {
+        share_with: username,
+        share_role: role,
+        ..
+    } = expect_context();
     let share = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let req = ShareRequest {
@@ -761,7 +764,7 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
 #[component]
 fn Invitations() -> impl IntoView {
     let list = RwSignal::new(Vec::<Invitation>::new());
-    let created = RwSignal::new(None::<String>);
+    let created = expect_context::<SettingsDrafts>().invitation_link;
     let error = RwSignal::new(None::<Problem>);
     let admin = RwSignal::new("no".to_owned());
     let refresh = move || {
