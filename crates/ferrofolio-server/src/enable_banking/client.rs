@@ -7,7 +7,7 @@
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use reqwest::{Method, StatusCode};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use rsa::pkcs1::DecodeRsaPrivateKey;
 use rsa::pkcs1v15::SigningKey;
 use rsa::pkcs8::DecodePrivateKey;
@@ -30,8 +30,8 @@ pub fn signing_key(pem: &str) -> anyhow::Result<SigningKey<Sha256>> {
     if pem.contains("ENCRYPTED") {
         anyhow::bail!("the key is encrypted with a passphrase; remove it first");
     }
-    let key = RsaPrivateKey::from_pkcs8_pem(pem.trim())
-        .or_else(|_| RsaPrivateKey::from_pkcs1_pem(pem.trim()))
+    let key = PrivateKey::from_pkcs8_pem(pem.trim())
+        .or_else(|_| PrivateKey::from_pkcs1_pem(pem.trim()))
         .map_err(|_| anyhow::anyhow!("not an RSA private key in PEM format"))?;
     let key = SigningKey::<Sha256>::new(key);
     key.try_sign(b"ferrofolio")
@@ -540,6 +540,7 @@ pub struct EbTransaction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsa::pkcs1::EncodeRsaPrivateKey;
     use rsa::pkcs8::EncodePrivateKey;
 
     #[tokio::test]
@@ -592,8 +593,20 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_key_in_either_pem_format() {
+        let key = PrivateKey::new(&mut rand::rng(), 2048).unwrap();
+        let pkcs8 = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
+        let pkcs1 = key.to_pkcs1_pem(rsa::pkcs8::LineEnding::LF).unwrap();
+        assert!(pkcs1.starts_with("-----BEGIN RSA PRIVATE KEY-----"));
+        let expected = SigningKey::<Sha256>::new(key).sign(b"message");
+        for pem in [pkcs8, pkcs1] {
+            assert_eq!(signing_key(&pem).unwrap().sign(b"message"), expected);
+        }
+    }
+
+    #[test]
     fn signs_a_jwt_with_the_app_id_as_kid() {
-        let key = RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+        let key = PrivateKey::new(&mut rand::rng(), 2048).unwrap();
         let pem = key.to_pkcs8_pem(rsa::pkcs8::LineEnding::LF).unwrap();
         let config = EnableBankingConfig {
             api_url: "http://localhost".into(),
