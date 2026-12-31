@@ -152,7 +152,7 @@ fn update_status(web: &BuildInfo, system: &SystemInfo) -> AnyView {
     match (&system.latest_release, available_update(web, system)) {
         (_, Some(r)) => external(r.url, UPDATE, t!("v{version} available", version = r.version)).into_any(),
         (Some(r), None) => view! {
-            t!("Latest version ") {external(r.url.clone(), LINK, format!("v{}", r.version))}
+            {t!("Latest version ")} {external(r.url.clone(), LINK, format!("v{}", r.version))}
         }
         .into_any(),
         (None, None) => {

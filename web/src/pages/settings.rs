@@ -12,7 +12,7 @@ use leptos::task::spawn_local;
 
 use super::login::{device_label, focus};
 use super::new_password::{NewPassword, NewPasswordFields};
-use super::shell::{CreatePortfolioCard, Portfolios, role_badge};
+use super::shell::{CreatePortfolioCard, Portfolios, SettingsDrafts, role_badge};
 use crate::format::{date_format, date_text};
 use crate::i18n::Language;
 use crate::problem::Problem;
@@ -614,7 +614,19 @@ fn ChangePassword() -> impl IntoView {
 fn ExportCard(portfolio: Portfolio) -> impl IntoView {
     let pid = portfolio.id;
     let name = portfolio.name.clone();
-    let locale = RwSignal::new(Language::current().code().to_owned());
+    let picked = expect_context::<SettingsDrafts>().export_locale;
+    let locale = RwSignal::new(
+        picked
+            .get_untracked()
+            .unwrap_or_else(|| Language::current().code().to_owned()),
+    );
+    Effect::new(move |before: Option<String>| {
+        let now = locale.get();
+        if before.is_some_and(|b| b != now) {
+            picked.set(Some(now.clone()));
+        }
+        now
+    });
     let error = RwSignal::new(None::<Problem>);
     let pending = RwSignal::new(false);
     let run = move |view: &'static str, suffix: &'static str| {
@@ -677,8 +689,11 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
             Err(e) => error.set(Some(e.into())),
         }
     });
-    let username = RwSignal::new(String::new());
-    let role = RwSignal::new("viewer".to_owned());
+    let SettingsDrafts {
+        share_with: username,
+        share_role: role,
+        ..
+    } = expect_context();
     let share = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();
         let req = ShareRequest {
@@ -766,9 +781,12 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
 #[component]
 fn Invitations() -> impl IntoView {
     let list = RwSignal::new(Vec::<Invitation>::new());
-    let created = RwSignal::new(None::<String>);
+    let SettingsDrafts {
+        invitation_link: created,
+        invitation_admin: admin,
+        ..
+    } = expect_context();
     let error = RwSignal::new(None::<Problem>);
-    let admin = RwSignal::new("no".to_owned());
     let refresh = move || {
         spawn_local(async move {
             if let Ok(l) = api::get("/api/v1/admin/invitations").await {
