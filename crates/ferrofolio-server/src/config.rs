@@ -46,6 +46,8 @@ pub struct Config {
     /// Bank sync through Enable Banking; `None` when not configured.
     pub enable_banking: EnableBankingConfig,
 
+    pub backup: BackupConfig,
+
     /// Public demo: seeds a sample portfolio, shows the demo login on the
     /// login screen and turns off sign-up and password changes.
     pub demo: bool,
@@ -89,6 +91,17 @@ pub struct EnableBankingConfig {
     /// often allow only four background reads a day.
     #[serde(with = "duration_secs_opt")]
     pub sync_interval: Option<Duration>,
+}
+
+/// Backups of the database into `backups` inside the data directory.
+#[derive(Debug, Clone, Serialize)]
+pub struct BackupConfig {
+    /// `None` turns the schedule off, but not the backup before a migration.
+    #[serde(with = "duration_secs_opt")]
+    pub interval: Option<Duration>,
+    /// How many scheduled backups are kept, and how many from before
+    /// migrations (at least two).
+    pub keep: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -273,6 +286,7 @@ impl Config {
             master_key: env.string("MASTER_KEY")?.map(Secret),
             quotes: quotes_config(&env)?,
             enable_banking: enable_banking_config(&env)?,
+            backup: backup_config(&env)?,
             demo,
             demo_reset,
             update_check: env.bool("UPDATE_CHECK", true)?,
@@ -338,6 +352,7 @@ impl Config {
         self.auth_password = true;
         self.admin_dashboard = false;
         self.update_check = false;
+        self.backup.interval = None;
     }
 
     /// Whether `FERROFOLIO_ADMIN_USERS` names this user.
@@ -459,6 +474,30 @@ fn enable_banking_config(env: &Env) -> Result<EnableBankingConfig, ConfigError> 
         api_url,
         sync_interval,
     })
+}
+
+fn backup_config(env: &Env) -> Result<BackupConfig, ConfigError> {
+    let interval = match env.string("BACKUP_INTERVAL")? {
+        None => Some(Duration::from_secs(86_400)),
+        Some(s) if matches!(s.to_ascii_lowercase().as_str(), "off" | "0") => None,
+        Some(s) => {
+            let d = parse_duration(&s).ok_or_else(|| {
+                invalid(
+                    "BACKUP_INTERVAL",
+                    format!("expected e.g. 1d, 12h or off, got {s:?}"),
+                )
+            })?;
+            if d < Duration::from_secs(3600) {
+                return Err(invalid("BACKUP_INTERVAL", "must be at least 1h"));
+            }
+            Some(d)
+        }
+    };
+    let keep = env.parse("BACKUP_KEEP", 7)?;
+    if keep == 0 {
+        return Err(invalid("BACKUP_KEEP", "must be at least 1"));
+    }
+    Ok(BackupConfig { interval, keep })
 }
 
 struct Env<'a> {
@@ -609,6 +648,22 @@ mod tests {
         assert!(config(&[]).unwrap().update_check);
         assert!(!config(&[("UPDATE_CHECK", "false")]).unwrap().update_check);
         assert!(!config(&[("DEMO", "true")]).unwrap().update_check);
+    }
+
+    #[test]
+    fn backups_are_daily_unless_configured() {
+        let c = config(&[]).unwrap().backup;
+        assert_eq!((c.interval, c.keep), (Some(Duration::from_secs(86_400)), 7));
+        let c = config(&[("BACKUP_INTERVAL", "12h"), ("BACKUP_KEEP", "30")])
+            .unwrap()
+            .backup;
+        assert_eq!((c.interval, c.keep), (Some(Duration::from_secs(43_200)), 30));
+        for off in [("BACKUP_INTERVAL", "off"), ("DEMO", "true")] {
+            assert_eq!(config(&[off]).unwrap().backup.interval, None);
+        }
+        assert!(config(&[("BACKUP_INTERVAL", "5m")]).is_err());
+        assert!(config(&[("BACKUP_INTERVAL", "daily")]).is_err());
+        assert!(config(&[("BACKUP_KEEP", "0")]).is_err());
     }
 
     #[test]
