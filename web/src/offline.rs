@@ -18,8 +18,8 @@ use crate::ui::{
 use crate::{Session, api, t};
 
 // Runs one after the other, so an answer that arrives after signing out is not
-// written behind the deletion. The generation is in localStorage because the
-// user may sign out in another window.
+// written behind the deletion. The user may also sign out in another window:
+// hence the lock, and the generation in localStorage.
 #[wasm_bindgen(inline_js = r#"
 const NAME = "ferrofolio-data";
 const TIME = "x-kept-at";
@@ -30,11 +30,12 @@ const currentGeneration = () => {
 };
 let queue = Promise.resolve();
 const enqueue = (run) => (queue = queue.then(run).catch((e) => console.warn("offline data", e)));
+const enqueueLocked = (run) => enqueue(() => (navigator.locks ? navigator.locks.request(NAME, run) : run()));
 export function offline_supported() { return "caches" in window; }
 export function offline_installed() { return navigator.standalone === true || matchMedia("(display-mode: standalone)").matches; }
 export function offline_generation() { return currentGeneration(); }
 export function offline_keep(path, text, asked) {
-  enqueue(async () => {
+  enqueueLocked(async () => {
     if (asked !== currentGeneration()) return;
     const cache = await caches.open(NAME);
     await cache.put(path, new Response(text, { headers: { [TIME]: new Date().toISOString() } }));
@@ -47,12 +48,12 @@ export function offline_find(path) {
   });
 }
 export function offline_drop(path) {
-  enqueue(async () => { if (await caches.has(NAME)) await (await caches.open(NAME)).delete(path); });
+  enqueueLocked(async () => { if (await caches.has(NAME)) await (await caches.open(NAME)).delete(path); });
 }
 export function offline_forget() {
   ownGeneration = currentGeneration() + 1;
   try { localStorage[GENERATION] = ownGeneration; } catch {}
-  return enqueue(async () => { if ("caches" in window) await caches.delete(NAME); return true; });
+  return enqueueLocked(async () => { if ("caches" in window) await caches.delete(NAME); return true; });
 }
 export function offline_local_time(iso) {
   const time = new Date(iso);
@@ -100,6 +101,15 @@ fn state() -> State {
 pub struct Kept {
     pub time: String,
     pub text: String,
+    generation: u32,
+}
+
+impl Kept {
+    /// Not once someone has signed out or in since it was read, also in
+    /// another window.
+    pub fn is_current(&self) -> bool {
+        self.generation == generation()
+    }
 }
 
 /// Figures and what is needed to show them. Not the members of a portfolio,
@@ -185,6 +195,7 @@ pub fn keep(path: &str, text: &str, asked: u32) {
 }
 
 pub async fn find(path: &str) -> Option<Kept> {
+    let generation = generation();
     if !is_enabled() || owner().is_none() {
         return None;
     }
@@ -192,6 +203,7 @@ pub async fn find(path: &str) -> Option<Kept> {
     Some(Kept {
         time: found.get(0).as_string()?,
         text: found.get(1).as_string()?,
+        generation,
     })
 }
 

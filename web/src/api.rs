@@ -225,7 +225,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
         None
     };
     let usable = || {
-        let kept = kept.as_ref()?;
+        let kept = kept.as_ref().filter(|kept| kept.is_current())?;
         let value = serde_json::from_str(&kept.text).ok()?;
         offline::shown(kept);
         Some(value)

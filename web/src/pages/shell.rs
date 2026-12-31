@@ -384,10 +384,10 @@ pub fn Shell() -> impl IntoView {
                 // Only show the login page once the server has ended the session
                 // (or it had already expired); otherwise the cookie still works.
                 // What is kept goes first: without a connection the rest fails.
-                let deleted = offline::forget().await;
+                offline::forget().await;
                 let result = api::sign_out().await;
                 // Answers that arrived in between.
-                offline::forget().await;
+                let deleted = offline::forget().await;
                 match result {
                     Err(e) if !e.is_unauthorized() => {
                         let prefix = if deleted {
