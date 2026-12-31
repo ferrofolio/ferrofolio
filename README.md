@@ -46,6 +46,8 @@
   portfolio, can be exported as CSV for Excel, and imported again.
 - **Multi-user.** Many users, many portfolios, each with one owner who can
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
+- **Automatic backups.** Daily, and before every update that changes the
+  database, with a command to check and restore them.
 - **Demo mode.** A public demo with sample data that resets itself.
 
 Planned: bank sync via [Enable Banking](https://enablebanking.com), plugins
@@ -214,11 +216,59 @@ ferrofolio" in the settings warns when the two do not match.
 
 An update may change the database so that older versions cannot read it any more.
 Going back, also from `edge` to `latest`, then takes the older images and a
-backup of the database from before the update; what was entered since is lost. So
-back up the database first, and check the new version before entering new data.
+backup of the database from before the update; what was entered since is lost.
+The backend makes that backup itself before it changes the database, see
+[Backups](#backups), so check the new version before entering new data.
 
 Pull requests are not published as images; they can be tried out in the
 Cloudflare demo preview.
+
+</details>
+
+<details id="backups">
+<summary><b>Backups</b></summary>
+
+The backend backs up its database every day into `backups` in the data
+directory and keeps the last seven (`FERROFOLIO_BACKUP_INTERVAL`,
+`FERROFOLIO_BACKUP_KEEP`). It also makes a backup before an update changes the
+database, even if the schedule is off, and does not touch the database if that
+fails; the last seven of these are kept as well. Each backup is a full copy, so
+plan the disk space for it. Every backup is checked after it is written, and one
+that fails is logged as an error with the cause. The check, also of
+`backup verify`, finds damaged or cut-off files, but not a changed value inside
+an otherwise intact one.
+
+```sh
+docker compose exec backend ferrofolio backup create         # kept until you delete it
+docker compose exec backend ferrofolio backup list
+docker compose exec backend ferrofolio backup verify <name>
+```
+
+To restore one, stop the backend first:
+
+```sh
+docker compose stop backend
+docker compose run --rm backend backup restore <name>
+docker compose start backend
+```
+
+The replaced database stays next to the new one as
+`ferrofolio.db.replaced-<time>`; delete it when you no longer need it. A restore
+also brings back the passwords, passkeys and sessions of that time, including
+any that were removed since. A backup from a newer version needs that version.
+
+The backups are on the same disk as the database, so copy them somewhere else
+regularly, for example with `docker compose cp backend:/data/backups ./backups`.
+Do not copy `ferrofolio.db` of a running server instead: it can miss recent
+changes.
+
+Backups are not encrypted. They hold everything in the database, including the
+keys for bank sync, so keep them as private as the database itself. They do
+**not** hold what is configured outside of it, so keep these separately:
+
+- `docker-compose.yml` with all `FERROFOLIO_*` settings, above all
+  `FERROFOLIO_PUBLIC_URL`, since passkeys only work under the same host name
+- the files in `secrets/`: the OIDC client secret and the master key
 
 </details>
 
