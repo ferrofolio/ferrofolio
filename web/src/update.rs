@@ -49,14 +49,28 @@ async fn served_page() -> Option<String> {
     response.text().await.ok()
 }
 
-fn check(replaced: RwSignal<bool>, retries: u8) {
+fn check(replaced: RwSignal<bool>, latest: RwSignal<u32>, retries: u8) {
     if document().hidden() {
         return;
     }
+    latest.update_untracked(|n| *n += 1);
+    let own = latest.get_untracked();
     spawn_local(async move {
-        match served_page().await {
+        let page = served_page().await;
+        // A later check knows better.
+        if latest.try_get_untracked() != Some(own) {
+            return;
+        }
+        match page {
             Some(page) => replaced.set(is_replaced(&running_files(), &page)),
-            None if retries > 0 => set_timeout(move || check(replaced, retries - 1), RETRY_AFTER),
+            None if retries > 0 => set_timeout(
+                move || {
+                    if latest.try_get_untracked() == Some(own) {
+                        check(replaced, latest, retries - 1);
+                    }
+                },
+                RETRY_AFTER,
+            ),
             None => {}
         }
     });
@@ -65,12 +79,15 @@ fn check(replaced: RwSignal<bool>, retries: u8) {
 #[component]
 pub fn UpdateNotice() -> impl IntoView {
     let replaced = RwSignal::new(false);
+    let latest = RwSignal::new(0);
     let language = Session::get().language;
-    let listener = window_event_listener(leptos::ev::visibilitychange, move |_| check(replaced, RETRIES));
+    let listener = window_event_listener(leptos::ev::visibilitychange, move |_| {
+        check(replaced, latest, RETRIES)
+    });
     on_cleanup(move || listener.remove());
     // Opened without an answer in time, the app is the kept build.
-    check(replaced, RETRIES);
-    if let Ok(interval) = set_interval_with_handle(move || check(replaced, RETRIES), CHECK_EVERY) {
+    check(replaced, latest, RETRIES);
+    if let Ok(interval) = set_interval_with_handle(move || check(replaced, latest, RETRIES), CHECK_EVERY) {
         on_cleanup(move || interval.clear());
     }
     view! {

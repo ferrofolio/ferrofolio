@@ -10,8 +10,10 @@ use uuid::Uuid;
 use wasm_bindgen::prelude::*;
 
 use crate::format::date_text;
+use crate::problem::Problem;
 use crate::ui::{
-    Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, Switch,
+    Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorAlert,
+    Switch,
 };
 use crate::{Session, api, t};
 
@@ -50,7 +52,7 @@ export function offline_drop(path) {
 export function offline_forget() {
   ownGeneration = currentGeneration() + 1;
   try { localStorage[GENERATION] = ownGeneration; } catch {}
-  return enqueue(async () => { if ("caches" in window) await caches.delete(NAME); });
+  return enqueue(async () => { if ("caches" in window) await caches.delete(NAME); return true; });
 }
 export function offline_local_time(iso) {
   const time = new Date(iso);
@@ -65,13 +67,15 @@ extern "C" {
     fn offline_keep(path: &str, text: &str, asked: u32);
     fn offline_drop(path: &str);
     async fn offline_find(path: &str) -> JsValue;
-    async fn offline_forget();
+    /// `true` once it is deleted.
+    async fn offline_forget() -> JsValue;
     /// `2026-12-31 14:05`
     fn offline_local_time(iso: &str) -> String;
 }
 
 const SETTING: &str = "offlineData";
-/// Whose data is kept.
+/// Whose data is kept; empty while the deletion is not done. Without an owner
+/// nothing is kept or shown, so what could not be deleted stays hidden.
 const OWNER: &str = "offlineOwner";
 const CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -122,6 +126,14 @@ pub fn is_kept(path: &str) -> bool {
     }
 }
 
+fn owner() -> Option<String> {
+    storage()?
+        .get_item(OWNER)
+        .ok()
+        .flatten()
+        .filter(|owner| !owner.is_empty())
+}
+
 fn storage() -> Option<web_sys::Storage> {
     window().local_storage().ok().flatten()
 }
@@ -143,14 +155,21 @@ pub fn is_enabled() -> bool {
     }
 }
 
-fn set_enabled(on: bool) {
+fn choose(on: bool) {
     let saved = storage().is_some_and(|s| s.set_item(SETTING, if on { "on" } else { "off" }).is_ok());
     CHOICE.set((!saved).then_some(on));
-    if on {
-        spawn_local(api::keep_session());
-    } else {
-        spawn_local(forget());
+}
+
+async fn set_enabled(on: bool, user: Uuid) -> Result<(), &'static str> {
+    choose(on);
+    if !on {
+        return forget().await.then_some(()).ok_or_else(not_deleted);
     }
+    if claim(user).await {
+        return Ok(());
+    }
+    choose(false);
+    Err(t!("This browser does not allow ferrofolio to store the data."))
 }
 
 /// Taken before a request, so its answer is not kept if the user signs out in
@@ -160,13 +179,13 @@ pub fn generation() -> u32 {
 }
 
 pub fn keep(path: &str, text: &str, asked: u32) {
-    if is_enabled() {
+    if is_enabled() && owner().is_some() {
         offline_keep(path, text, asked);
     }
 }
 
 pub async fn find(path: &str) -> Option<Kept> {
-    if !is_enabled() {
+    if !is_enabled() || owner().is_none() {
         return None;
     }
     let found: js_sys::Array = offline_find(path).await.dyn_into().ok()?;
@@ -183,25 +202,67 @@ pub fn drop_kept(path: &str) {
     }
 }
 
-pub async fn forget() {
-    if let Some(storage) = storage() {
+async fn delete() -> bool {
+    let storage = storage();
+    if let Some(storage) = &storage {
+        let _ = storage.set_item(OWNER, "");
+    }
+    let deleted = offline_forget().await.is_truthy();
+    // Another window may have claimed it in the meantime.
+    if deleted
+        && owner().is_none()
+        && let Some(storage) = &storage
+    {
         let _ = storage.remove_item(OWNER);
     }
-    offline_forget().await;
+    deleted
 }
 
-/// Deletes what is kept for someone else. The login may have changed in
-/// another window, also one that keeps nothing itself.
-pub async fn claim(user: Uuid) {
-    let Some(storage) = storage() else { return };
+/// `false` if something was kept and could not be deleted.
+pub async fn forget() -> bool {
+    let kept = storage().is_some_and(|s| s.get_item(OWNER).is_ok_and(|owner| owner.is_some()));
+    // Browsers that refuse storage fail here, but have kept nothing either.
+    delete().await || !kept
+}
+
+/// Keeps data for this user from now on, if that is switched on. Deletes what
+/// is there for someone else or for an unknown user: the login may have
+/// changed in another window, also one that keeps nothing itself. `false` if
+/// nothing will be kept.
+pub async fn claim(user: Uuid) -> bool {
     let user = user.to_string();
-    let owner = storage.get_item(OWNER).ok().flatten();
-    if owner.as_ref().is_some_and(|owner| *owner != user) {
-        forget().await;
-        api::keep_session().await;
+    if owner().as_ref() == Some(&user) {
+        return is_enabled();
     }
-    if is_enabled() {
-        let _ = storage.set_item(OWNER, &user);
+    let claimed = delete().await
+        && is_enabled()
+        && storage().is_some_and(|storage| storage.set_item(OWNER, &user).is_ok());
+    if claimed {
+        spawn_local(api::keep_session());
+    }
+    claimed
+}
+
+const SIGNING_IN: &str = "signingIn";
+
+fn tab_storage() -> Option<web_sys::Storage> {
+    window().session_storage().ok().flatten()
+}
+
+/// Single sign-on leaves the page and may come back as someone else.
+pub fn leave_to_sign_in() {
+    if let Some(storage) = tab_storage() {
+        let _ = storage.set_item(SIGNING_IN, "1");
+    }
+}
+
+/// Deletes what is kept after [`leave_to_sign_in`], so that only the server
+/// can say who has signed in.
+pub async fn return_from_sign_in() {
+    let Some(storage) = tab_storage() else { return };
+    if storage.get_item(SIGNING_IN).ok().flatten().is_some() {
+        let _ = storage.remove_item(SIGNING_IN);
+        forget().await;
     }
 }
 
@@ -287,14 +348,32 @@ pub fn OfflineNotice() -> impl IntoView {
     }
 }
 
+pub fn not_deleted() -> &'static str {
+    t!(
+        "The data stored on this device could not be deleted. Please delete the data of this website in the browser."
+    )
+}
+
 #[component]
 pub fn OfflineCard() -> impl IntoView {
+    let user = Session::get().user;
     let enabled = RwSignal::new(is_enabled());
+    let failed = RwSignal::new(None::<Problem>);
     let toggle = Callback::new(move |()| {
+        let Some(user) = user.get_untracked() else { return };
         let on = !enabled.get_untracked();
-        set_enabled(on);
         enabled.set(on);
+        failed.set(None);
+        spawn_local(async move {
+            if let Err(message) = set_enabled(on, user.id).await {
+                let _ = enabled.try_set(is_enabled());
+                let _ = failed.try_set(Some(message.into()));
+            }
+        });
     });
+    // Another window may have changed it.
+    let listener = window_event_listener(leptos::ev::storage, move |_| enabled.set(is_enabled()));
+    on_cleanup(move || listener.remove());
     offline_supported().then(|| {
         view! {
             <Card>
@@ -304,9 +383,12 @@ pub fn OfflineCard() -> impl IntoView {
                         {t!("Keeps the most recently loaded balances, holdings and bookings on this device, unencrypted. You can then see them even when the server cannot be reached. Signing out deletes them.")}
                     </CardDescription>
                 </CardHeader>
-                <CardContent class="flex items-center justify-between gap-4 text-sm">
-                    <span>{t!("Store data on this device")}</span>
-                    <Switch checked=enabled on_toggle=toggle label=t!("Store data on this device") />
+                <CardContent class="grid gap-3 text-sm">
+                    <div class="flex items-center justify-between gap-4">
+                        <span>{t!("Store data on this device")}</span>
+                        <Switch checked=enabled on_toggle=toggle label=t!("Store data on this device") />
+                    </div>
+                    <ErrorAlert message=failed.into() />
                 </CardContent>
             </Card>
         }

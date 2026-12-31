@@ -51,6 +51,9 @@ pub fn LoginPage() -> impl IntoView {
         };
         Problem::in_log(message, "single sign-on")
     }));
+    if let Some(farewell) = session.farewell.try_update_untracked(Option::take).flatten() {
+        error.set(Some(farewell));
+    }
     let busy = RwSignal::new(false);
 
     // A demo server tells its shared login, so it is filled in already.
@@ -76,7 +79,6 @@ pub fn LoginPage() -> impl IntoView {
                 offline::forget().await;
                 offline::claim(s.user.id).await;
                 session.user.set(Some(s.user));
-                api::keep_session().await;
             });
         }
         Err(e) => {
@@ -244,6 +246,7 @@ pub fn LoginPage() -> impl IntoView {
                 {oidc.get_value().map(|o| view! {
                     <a
                         href=oidc_href
+                        on:click=|_| offline::leave_to_sign_in()
                         class="border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground dark:bg-input/30 dark:border-input inline-flex h-9 items-center justify-center rounded-md px-4 text-sm font-medium"
                     >
                         {t!("Sign in with {provider}", provider = o.display_name)}

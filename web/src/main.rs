@@ -33,6 +33,8 @@ pub struct Session {
     pub user: RwSignal<Option<User>>,
     pub system: RwSignal<Option<(String, SystemInfo)>>,
     pub language: LanguageChoice,
+    /// Shown on the login page after signing out.
+    pub farewell: RwSignal<Option<Problem>>,
 }
 
 impl Session {
@@ -71,11 +73,13 @@ fn App() -> impl IntoView {
         user: RwSignal::new(None),
         system: RwSignal::new(None),
         language: LanguageChoice::load(),
+        farewell: RwSignal::new(None),
     };
     provide_context(session);
     let (state, set_state) = signal(Loading::Pending);
 
     spawn_local(async move {
+        offline::return_from_sign_in().await;
         let system: Result<SystemInfo, api::Error> = api::get("/api/v1/system").await;
         let base = api::base().await;
         match (system, base) {

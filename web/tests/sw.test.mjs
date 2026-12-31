@@ -10,7 +10,7 @@ const origin = "https://ferrofolio.example";
 /** The parts of the Cache API that the worker uses. */
 function cacheStorage() {
   const stores = new Map();
-  const key = (request) => new URL(request.url ?? request, origin).pathname;
+  const key = (request) => new URL(request.url ?? request, origin).href;
   return {
     keys: async () => [...stores.keys()],
     delete: async (name) => stores.delete(name),
@@ -21,6 +21,18 @@ function cacheStorage() {
         match: async (request) => entries.get(key(request))?.clone(),
         put: async (request, response) => void entries.set(key(request), response),
       };
+    },
+  };
+}
+
+/** The part of the Web Locks API that the worker uses. */
+function lockManager() {
+  let last = Promise.resolve();
+  return {
+    request: (_name, run) => {
+      const result = last.then(run);
+      last = result.catch(() => {});
+      return result;
     },
   };
 }
@@ -49,7 +61,7 @@ const unreachable = async () => {
 };
 
 /** A worker whose server can be swapped through `server.fetch`. */
-function worker(fetch, caches = cacheStorage()) {
+function worker(fetch, { caches, locks } = { caches: cacheStorage(), locks: lockManager() }) {
   const server = { fetch, requests: 0, hangs: false };
   const listeners = {};
   const timers = [];
@@ -62,6 +74,9 @@ function worker(fetch, caches = cacheStorage()) {
     },
     caches,
     crypto,
+    navigator: { locks },
+    Headers,
+    AbortSignal,
     TextEncoder,
     fetch: (request) => {
       server.requests += 1;
@@ -93,6 +108,7 @@ function worker(fetch, caches = cacheStorage()) {
   return {
     server,
     caches,
+    storage: { caches, locks },
     timeOut: () => timers.splice(0).forEach((callback) => callback()),
     install: () => run("install", {}),
     get: (path, mode = "cors") =>
@@ -294,4 +310,50 @@ test("data that the app keeps is not touched", async () => {
   w.server.fetch = build("2b");
   await w.open();
   assert.ok((await w.caches.keys()).includes("ferrofolio-data"));
+});
+
+test("a page opened from the device starts although a newer build has replaced it", async () => {
+  const w = worker(build("1a"));
+  await w.install();
+  w.server.hangs = true;
+  let arrive;
+  const late = build("2b");
+  w.server.fetch = (request) =>
+    request.mode === "navigate" ? new Promise((resolve) => (arrive = async () => resolve(await late("/")))) : late(request);
+  const opened = w.open();
+  await new Promise(setImmediate);
+  w.timeOut();
+  assert.match(await read(opened), /ferrofolio-web-1a/);
+  await arrive();
+  await setTimeout(20);
+  assert.equal(await read(w.get("/ferrofolio-web-1a.js")), "js 1a");
+  assert.equal(await read(w.get("/input-1a.css")), "css 1a");
+});
+
+test("two workers do not delete each other's build", async () => {
+  const one = worker(build("1a"));
+  const other = worker(build("2b"), one.storage);
+  const { keys } = one.caches;
+  one.caches.keys = () => setTimeout(5).then(keys);
+  await Promise.all([one.install(), other.install()]);
+  one.server.fetch = unreachable;
+  assert.match(await read(one.open()), /ferrofolio-web-/);
+});
+
+test("an answer to an older request does not replace a newer build", async () => {
+  const old = worker(build("1a"));
+  await old.install();
+  await setTimeout(5);
+  let arrive;
+  const before = build("2b");
+  old.server.fetch = (request) =>
+    request.mode === "navigate" ? new Promise((resolve) => (arrive = async () => resolve(await before("/")))) : before(request);
+  const opened = old.open();
+  await setTimeout(5);
+  const next = worker(build("3c"), old.storage);
+  await next.install();
+  await arrive();
+  await opened;
+  next.server.fetch = unreachable;
+  assert.match(await read(next.open()), /ferrofolio-web-3c/);
 });
