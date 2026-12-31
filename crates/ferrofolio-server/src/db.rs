@@ -1,39 +1,205 @@
+use std::fs::{File, OpenOptions, TryLockError};
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Duration;
 
-use anyhow::Context;
-use sqlx::SqlitePool;
+use anyhow::{Context, bail, ensure};
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode};
+use sqlx::{Connection, SqlitePool};
 
-use crate::Config;
+use crate::{Config, backup};
 
 static MIGRATIONS: Migrator = sqlx::migrate!("./migrations");
 
-/// Opens the database (creating it and its directory if needed) and applies
-/// migrations.
-pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
-    let options = match &config.database_url {
+fn options(config: &Config) -> anyhow::Result<SqliteConnectOptions> {
+    Ok(match &config.database_url {
         Some(url) => {
             SqliteConnectOptions::from_str(url).with_context(|| format!("invalid database URL {url}"))?
         }
         // Set the path directly so directory names need no URL encoding.
         None => SqliteConnectOptions::new().filename(config.data_dir.join("ferrofolio.db")),
-    };
-    // Use the decoded filename; in-memory databases have no parent directory.
-    if let Some(dir) = options.get_filename().parent()
+    })
+}
+
+/// The database file; `None` for a database in memory.
+pub fn file(config: &Config) -> anyhow::Result<Option<PathBuf>> {
+    let options = options(config)?;
+    let in_memory = config.database_url.as_deref().is_some_and(is_in_memory);
+    Ok((!in_memory).then(|| options.get_filename().to_owned()))
+}
+
+/// As SQLx reads the URL. Files may have these words in their names.
+fn is_in_memory(url: &str) -> bool {
+    let url = url.trim_start_matches("sqlite://").trim_start_matches("sqlite:");
+    let (name, params) = url.split_once('?').unwrap_or((url, ""));
+    name == ":memory:" || params.split('&').any(|p| p == "mode=memory")
+}
+
+fn create_parent(file: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = file.parent()
         && !dir.as_os_str().is_empty()
     {
         std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
-    let options = options
+    Ok(())
+}
+
+/// Opens the database (creating it and its directory if needed) and applies
+/// migrations, after a backup if there is something to lose.
+pub async fn connect(config: &Config) -> anyhow::Result<SqlitePool> {
+    let file = file(config)?;
+    if let Some(file) = &file {
+        create_parent(file)?;
+    }
+    let options = options(config)?
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
         .foreign_keys(true);
     let pool = SqlitePool::connect_with(options)
         .await
         .context("cannot open database")?;
+    let backup = if file.is_some() && migration_pending(&pool).await? {
+        let backup = backup::before_migration(&pool, config)
+            .await
+            .context("the database needs a migration, but backing it up first failed; nothing was changed")?;
+        Some(backup)
+    } else {
+        None
+    };
     MIGRATIONS.run(&pool).await.context("database migration failed")?;
+    if let Some(backup) = backup {
+        backup::after_migration(config, &backup);
+    }
     Ok(pool)
+}
+
+/// Version and checksum of the migrations a database has, oldest first.
+pub(crate) async fn applied(conn: &mut SqliteConnection) -> anyhow::Result<Vec<(i64, Vec<u8>)>> {
+    let known: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = '_sqlx_migrations')",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if !known {
+        return Ok(Vec::new());
+    }
+    Ok(
+        sqlx::query_as("SELECT version, checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(conn)
+            .await?,
+    )
+}
+
+/// Whether migrations are about to change a database that is already in use.
+async fn migration_pending(pool: &SqlitePool) -> anyhow::Result<bool> {
+    let mut conn = pool.acquire().await?;
+    let applied = applied(&mut conn).await?;
+    Ok(!applied.is_empty()
+        && MIGRATIONS
+            .iter()
+            .any(|m| applied.iter().all(|(version, _)| *version != m.version)))
+}
+
+/// Refuses a database that this version could not open after a restore.
+pub(crate) async fn ensure_known_schema(conn: &mut SqliteConnection) -> anyhow::Result<()> {
+    for (version, checksum) in applied(conn).await? {
+        ensure!(
+            MIGRATIONS
+                .iter()
+                .any(|m| m.version == version && *m.checksum == *checksum),
+            "it comes from another version of ferrofolio (database version {version}); restore it with that version"
+        );
+    }
+    Ok(())
+}
+
+/// Opens a lock file, without write access if it exists: another user may
+/// own it. A new one is never created through a symbolic link, which could
+/// make a command run as root write anywhere.
+pub(crate) fn open_lock(path: &Path) -> anyhow::Result<File> {
+    match OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(file) => {
+            backup::share_owner(&file, backup::parent(path));
+            Ok(file)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => File::open(path),
+        Err(e) => Err(e),
+    }
+    .with_context(|| format!("cannot open {}", path.display()))
+}
+
+fn lock_file(database: &Path) -> anyhow::Result<File> {
+    create_parent(database)?;
+    // The same lock for whoever reaches the file through a symbolic link.
+    let database = std::fs::canonicalize(database).unwrap_or_else(|_| database.to_owned());
+    open_lock(&backup::with_suffix(&database, ".lock"))
+}
+
+/// Marks the database as in use until the returned file is dropped, so that
+/// no backup is restored under a running server or command.
+pub fn lock_for_use(config: &Config) -> anyhow::Result<Option<File>> {
+    let Some(database) = file(config)? else {
+        return Ok(None);
+    };
+    let lock = lock_file(&database)?;
+    match lock.try_lock_shared() {
+        Ok(()) => {
+            // Of a restore that was killed: none is running now.
+            let database = std::fs::canonicalize(&database).unwrap_or(database);
+            let _ = std::fs::remove_file(backup::with_suffix(&database, backup::RESTORING));
+            Ok(Some(lock))
+        }
+        Err(TryLockError::WouldBlock) => bail!("a backup is being restored; try again afterwards"),
+        Err(TryLockError::Error(e)) => {
+            tracing::warn!(error = %e, "cannot lock the database; stop the server before restoring a backup");
+            Ok(None)
+        }
+    }
+}
+
+pub(crate) fn lock_for_restore(database: &Path) -> anyhow::Result<File> {
+    let lock = lock_file(database)?;
+    match lock.try_lock() {
+        Ok(()) => Ok(lock),
+        Err(TryLockError::WouldBlock) => bail!(IN_USE),
+        Err(TryLockError::Error(e)) => Err(e).context("cannot tell whether the server is running"),
+    }
+}
+
+const IN_USE: &str = "the database is in use; stop the server before restoring a backup";
+
+/// Moves what is still in the write-ahead log into the database file. Fails
+/// if anyone has the database open; one that cannot be read is left as it is.
+pub(crate) async fn fold_wal(database: &Path) -> anyhow::Result<()> {
+    let options = SqliteConnectOptions::new()
+        .filename(database)
+        .busy_timeout(Duration::from_secs(2));
+    let folded = async {
+        let mut conn = SqliteConnection::connect_with(&options).await?;
+        let mode = sqlx::query_scalar::<_, String>("PRAGMA journal_mode = DELETE")
+            .fetch_one(&mut conn)
+            .await;
+        let _ = conn.close().await;
+        mode
+    }
+    .await;
+    match folded {
+        Ok(mode) => ensure!(mode == "delete", IN_USE),
+        Err(e) if is_busy(&e) => bail!(IN_USE),
+        Err(e) => tracing::warn!(error = %e, "the database to be replaced could not be closed cleanly"),
+    }
+    Ok(())
+}
+
+fn is_busy(error: &sqlx::Error) -> bool {
+    const BUSY: i32 = 5;
+    const LOCKED: i32 = 6;
+    error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .and_then(|code| code.parse::<i32>().ok())
+        .is_some_and(|code| matches!(code & 0xff, BUSY | LOCKED))
 }
 
 #[cfg(test)]
@@ -48,6 +214,111 @@ mod tests {
         let config = Config::from_lookup(|k| (k == "FERROFOLIO_DATA_DIR").then(|| dir_str.clone())).unwrap();
         connect(&config).await.unwrap();
         assert!(dir.join("ferrofolio.db").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    async fn at_version_13(name: &str) -> (PathBuf, Config, SqlitePool) {
+        let base = std::env::temp_dir().join(format!("ferrofolio-{name}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.to_str().unwrap().to_owned();
+        let config = Config::from_lookup(|k| match k {
+            "FERROFOLIO_DATA_DIR" => Some(dir.clone()),
+            "FERROFOLIO_BACKUP_KEEP" => Some("1".into()),
+            _ => None,
+        })
+        .unwrap();
+        let pool = SqlitePool::connect_with(
+            options(&config)
+                .unwrap()
+                .create_if_missing(true)
+                .journal_mode(SqliteJournalMode::Wal),
+        )
+        .await
+        .unwrap();
+        MIGRATIONS.run_to(13, &pool).await.unwrap();
+        (base, config, pool)
+    }
+
+    #[tokio::test]
+    async fn a_new_database_needs_no_backup_and_an_old_one_gets_one_before_its_migration() {
+        let (base, config, pool) = at_version_13("migration").await;
+        sqlx::query("INSERT INTO portfolios (id, name) VALUES ('p', 'Mine')")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        connect(&config).await.unwrap().close().await;
+        let backups = backup::list(&config).unwrap();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(backups[0].kind, backup::Kind::Migration);
+        assert_eq!(backup::verify(&backups[0].path).await.unwrap(), 13);
+
+        connect(&config).await.unwrap().close().await;
+        assert_eq!(backup::list(&config).unwrap(), backups);
+
+        let fresh = base.join("fresh");
+        let dir = fresh.to_str().unwrap().to_owned();
+        let config = Config::from_lookup(|k| (k == "FERROFOLIO_DATA_DIR").then(|| dir.clone())).unwrap();
+        connect(&config).await.unwrap().close().await;
+        assert!(backup::list(&config).unwrap().is_empty());
+        pool.close().await;
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_a_backup_nothing_is_migrated() {
+        let (base, config, pool) = at_version_13("no-backup").await;
+        std::fs::write(base.join("backups"), "in the way").unwrap();
+
+        let error = format!("{:#}", connect(&config).await.unwrap_err());
+        assert!(
+            error.contains("nothing was changed") && error.contains("backups"),
+            "{error}"
+        );
+        let applied = applied(&mut pool.acquire().await.unwrap()).await.unwrap();
+        assert_eq!(applied.last().unwrap().0, 13);
+        pool.close().await;
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_migration_that_keeps_failing_does_not_pile_up_backups() {
+        let (base, config, pool) = at_version_13("failing").await;
+        // In the way of 0014.
+        sqlx::query("CREATE TABLE savings_goals (id TEXT)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        connect(&config).await.unwrap_err();
+        let first = backup::list(&config).unwrap();
+        assert_eq!(first.len(), 1);
+        for _ in 0..2 {
+            connect(&config).await.unwrap_err();
+        }
+        assert_eq!(backup::list(&config).unwrap(), first);
+
+        // Made while the clock was wrong.
+        let future = backup::dir(&config).join("ferrofolio-20990101T000000.000Z-migration.db");
+        std::fs::write(&future, "").unwrap();
+        connect(&config).await.unwrap_err();
+        assert_eq!(backup::list(&config).unwrap().len(), 2);
+        std::fs::remove_file(future).unwrap();
+
+        // Changed data gets a backup of its own, and the old one stays until
+        // the migration goes through.
+        sqlx::query("INSERT INTO portfolios (id, name) VALUES ('p', 'Mine')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        connect(&config).await.unwrap_err();
+        assert_eq!(backup::list(&config).unwrap().len(), 2);
+        sqlx::query("DROP TABLE savings_goals")
+            .execute(&pool)
+            .await
+            .unwrap();
+        connect(&config).await.unwrap().close().await;
+        assert_eq!(backup::list(&config).unwrap().len(), 2);
+        pool.close().await;
         std::fs::remove_dir_all(base).unwrap();
     }
 
