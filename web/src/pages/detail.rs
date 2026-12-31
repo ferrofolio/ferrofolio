@@ -1064,7 +1064,7 @@ fn AccountValue(pid: Uuid, data: AccountData, back: Page) -> impl IntoView {
             <Badge variant=BadgeVariant::Secondary>{account_kind_label(a.kind)}</Badge>
             {a.interest.map(|t| view! { <Badge variant=BadgeVariant::Outline>{badge_text(&t)}</Badge> })}
             {a.institution.clone().map(|i| view! { <span>{i}</span> })}
-            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>"archiviert"</Badge> })}
+            {a.archived.then(|| view! { <Badge variant=BadgeVariant::Outline>{t!("archived")}</Badge> })}
         </DetailHeader>
         {
             let measure = RwSignal::new(Measure::Value);
@@ -1155,7 +1155,7 @@ fn AccountView(
         (
             t!("Status"),
             if a.archived {
-                "archiviert".to_owned()
+                t!("archived").to_owned()
             } else {
                 String::new()
             },
