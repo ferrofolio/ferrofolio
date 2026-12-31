@@ -255,7 +255,10 @@ pub struct SettingsDrafts {
     pub share_with: RwSignal<String>,
     pub share_role: RwSignal<String>,
     pub portfolio_name: RwSignal<String>,
+    pub invitation_admin: RwSignal<String>,
     pub invitation_link: RwSignal<Option<String>>,
+    /// `None` follows the language.
+    pub export_locale: RwSignal<Option<String>>,
 }
 
 impl SettingsDrafts {
@@ -264,7 +267,9 @@ impl SettingsDrafts {
             share_with: RwSignal::new(String::new()),
             share_role: RwSignal::new("viewer".to_owned()),
             portfolio_name: RwSignal::new(String::new()),
+            invitation_admin: RwSignal::new("no".to_owned()),
             invitation_link: RwSignal::new(None),
+            export_locale: RwSignal::new(None),
         }
     }
 
@@ -272,7 +277,9 @@ impl SettingsDrafts {
         self.share_with.set(String::new());
         self.share_role.set("viewer".to_owned());
         self.portfolio_name.set(String::new());
+        self.invitation_admin.set("no".to_owned());
         self.invitation_link.set(None);
+        self.export_locale.set(None);
     }
 }
 
