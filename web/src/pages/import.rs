@@ -10,7 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use ferrofolio_types::Currency;
 use ferrofolio_types::Money;
 use ferrofolio_types::portfolio::{
-    ColumnMapping, ImportReport, ImportRequest, ImportRow, ImportStatus, ImportTarget,
+    ColumnMapping, DateOrder, DecimalMark, ImportReport, ImportRequest, ImportRow, ImportStatus, ImportTarget,
 };
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -35,6 +35,9 @@ const PREVIEW_ROWS: usize = 50;
 pub struct ImportState {
     file: RwSignal<Option<(String, String)>>,
     mapping: RwSignal<Option<ColumnMapping>>,
+    /// How to read the file; `None` leaves it to the server.
+    decimal_mark: RwSignal<Option<DecimalMark>>,
+    date_order: RwSignal<Option<DateOrder>>,
     report: RwSignal<Option<ImportReport>>,
     /// Whether the column choices are unfolded; every choice draws them anew.
     columns_open: RwSignal<bool>,
@@ -52,6 +55,8 @@ impl ImportState {
         Self {
             file: RwSignal::new(None),
             mapping: RwSignal::new(None),
+            decimal_mark: RwSignal::new(None),
+            date_order: RwSignal::new(None),
             report: RwSignal::new(None),
             columns_open: RwSignal::new(false),
             done: RwSignal::new(None),
@@ -65,6 +70,8 @@ impl ImportState {
     fn reset(&self) {
         self.file.set(None);
         self.mapping.set(None);
+        self.decimal_mark.set(None);
+        self.date_order.set(None);
         self.report.set(None);
         self.columns_open.set(false);
         self.error.set(None);
@@ -228,6 +235,8 @@ async fn run(
         content,
         dry_run,
         mapping: state.mapping.get_untracked(),
+        decimal_mark: state.decimal_mark.get_untracked(),
+        date_order: state.date_order.get_untracked(),
     };
     state.generation.update(|g| *g += 1);
     let generation = state.generation.get_untracked();
@@ -264,7 +273,7 @@ fn preview(pid: Uuid, aid: Uuid, target: ImportTarget, state: ImportState) {
         if let Some(r) = &r {
             let _ = state.mapping.try_set(Some(r.mapping.clone()));
             let problem = r.problem.clone().map(|p| backend_message(&p));
-            if problem.is_some() {
+            if problem.is_some() || r.unclear_numbers || r.unclear_dates {
                 let _ = state.columns_open.try_set(true);
             }
             let _ = state.error.try_set(problem);
@@ -485,6 +494,54 @@ fn Preview(
             }
         })
         .collect_view();
+    let format_select = |id: &'static str,
+                         label: &'static str,
+                         options: [(&'static str, bool); 2],
+                         choose: fn(ImportState, usize)| {
+        view! {
+            <label for=id class="grid gap-1 text-xs">
+                <span class="text-muted-foreground">{label}</span>
+                <select
+                    id=id
+                    class="border-input bg-background h-8 rounded-md border px-2 text-sm"
+                    on:change=move |ev| {
+                        choose(state, usize::from(event_target_value(&ev) == "1"));
+                        preview(pid, aid, target, state);
+                    }
+                >
+                    {options.into_iter().enumerate().map(|(i, (text, selected))| {
+                        view! { <option value=i.to_string() selected=selected>{text}</option> }
+                    }).collect_view()}
+                </select>
+            </label>
+        }
+    };
+    let (mark, order) = (report.decimal_mark, report.date_order);
+    let formats = view! {
+        {format_select(
+            "import-decimal-mark",
+            t!("Numbers"),
+            [("1.234,56", mark == DecimalMark::Comma), ("1,234.56", mark == DecimalMark::Point)],
+            |s, i| s.decimal_mark.set(Some([DecimalMark::Comma, DecimalMark::Point][i])),
+        )}
+        {format_select(
+            "import-date-order",
+            t!("Dates with slashes"),
+            [
+                (t!("Day/month/year"), order == DateOrder::DayFirst),
+                (t!("Month/day/year"), order == DateOrder::MonthFirst),
+            ],
+            |s, i| s.date_order.set(Some([DateOrder::DayFirst, DateOrder::MonthFirst][i])),
+        )}
+    };
+    let unclear = [
+        report.unclear_numbers.then(|| {
+            t!("The file does not show whether numbers like 1.234 or 1,234 are thousands or decimals. Check them and choose another number format below if they are wrong.")
+        }),
+        report.unclear_dates.then(|| {
+            t!("The file does not show whether 03/05 is in March or in May. Check the dates and choose another date format below if they are wrong.")
+        }),
+    ];
     let new_positions = (!report.new_positions.is_empty())
         .then(|| t!("New positions: {names}", names = report.new_positions.join(", ")));
     let kept_by_hand = (!report.kept_by_hand.is_empty()).then(|| {
@@ -510,6 +567,7 @@ fn Preview(
             <div class="truncate text-sm font-medium">{name}</div>
             <div class="text-muted-foreground text-sm">{summary}</div>
             {new_positions.map(|t| view! { <div class="text-muted-foreground text-sm">{t}</div> })}
+            {unclear.into_iter().flatten().map(|t| view! { <div role="status" class="text-sm text-amber-700 dark:text-amber-400">{t}</div> }).collect_view()}
             {kept_by_hand.map(|t| view! { <div class="text-sm text-amber-700 dark:text-amber-400">{t}</div> })}
         </div>
         <details
@@ -517,8 +575,8 @@ fn Preview(
             open=state.columns_open.get_untracked()
             on:toggle=move |ev| state.columns_open.set(event_target::<web_sys::HtmlDetailsElement>(&ev).open())
         >
-            <summary class="cursor-pointer text-sm">{t!("Columns")}</summary>
-            <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{selects}</div>
+            <summary class="cursor-pointer text-sm">{t!("Columns and formats")}</summary>
+            <div class="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">{selects}{formats}</div>
         </details>
         <div class="-mx-2 grid gap-0.5">
             {rows}

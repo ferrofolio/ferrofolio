@@ -23,7 +23,10 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{MAX_FIGURE, check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
+use crate::util::{
+    MAX_FIGURE, check_figure, clean_optional, day_or_today, day_to_db, decimal_to_db, from_db, parse_uuid,
+    to_db,
+};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -42,10 +45,6 @@ fn dec_opt(s: Option<String>) -> ApiResult<Option<Decimal>> {
 pub(crate) fn day(s: &str) -> ApiResult<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d")
         .map_err(|e| AppError::Internal(anyhow::anyhow!("bad date in database: {e}")))
-}
-
-fn ymd(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
 }
 
 /// The position's quantity, cost basis, creation day and account currency,
@@ -204,8 +203,8 @@ async fn sync_position(db: &mut sqlx::SqliteConnection, holding: Uuid, currency:
         ("0".to_owned(), None)
     } else {
         (
-            t.quantity.normalize().to_string(),
-            (!t.quantity.is_zero()).then(|| t.cost.normalize().to_string()),
+            decimal_to_db(t.quantity),
+            (!t.quantity.is_zero()).then(|| decimal_to_db(t.cost)),
         )
     };
     sqlx::query("UPDATE holdings SET quantity = ?, cost_basis = ? WHERE id = ?")
@@ -415,15 +414,15 @@ pub(crate) async fn record(
         // it was created or before the new one, whichever is earlier.
         let (opening_cost, opening_price) = opening(held, cost)?;
         sqlx::query(
-            "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, source, note)
-             VALUES (?, ?, 'buy', ?, ?, ?, ?, 'opening', 'Anfangsbestand')",
+            "INSERT INTO transactions (id, holding_id, kind, day, quantity, price, amount, source)
+             VALUES (?, ?, 'buy', ?, ?, ?, ?, 'opening')",
         )
         .bind(Uuid::now_v7().to_string())
         .bind(holding_id.to_string())
-        .bind(ymd(created.min(d)))
-        .bind(held.normalize().to_string())
-        .bind(opening_price.normalize().to_string())
-        .bind(opening_cost.normalize().to_string())
+        .bind(day_to_db(created.min(d)))
+        .bind(decimal_to_db(held))
+        .bind(decimal_to_db(opening_price))
+        .bind(decimal_to_db(opening_cost))
         .execute(&mut *tx)
         .await?;
     }
@@ -436,12 +435,12 @@ pub(crate) async fn record(
     .bind(tid.to_string())
     .bind(holding_id.to_string())
     .bind(to_db(&req.kind))
-    .bind(ymd(d))
-    .bind(quantity.map(|q| q.to_string()))
-    .bind(price.map(|p| p.to_string()))
-    .bind(amount.to_string())
-    .bind(fees.map(|f| f.to_string()))
-    .bind(taxes.map(|t| t.to_string()))
+    .bind(day_to_db(d))
+    .bind(quantity.map(decimal_to_db))
+    .bind(price.map(decimal_to_db))
+    .bind(decimal_to_db(amount))
+    .bind(fees.map(decimal_to_db))
+    .bind(taxes.map(decimal_to_db))
     .bind(&note)
     .bind(source)
     .bind(external_id)

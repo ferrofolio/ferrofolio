@@ -104,6 +104,10 @@ separated by `;`, `,` or tabs, up to 5 MB). Columns are recognised by their
 German or English headers; `mapping` corrects single columns by header name,
 and an empty name drops a column. If a needed column is not recognised, a
 `dry_run` names it in `problem` and lists the file's `columns` to choose from.
+Whether `1.234` is a thousand or a decimal, and whether `03/05/2026` is in May
+or March, is read off the other values in the file. If none of them tells, the
+answer sets `unclear_numbers` or `unclear_dates`; `decimal_mark` (`comma`,
+`point`) and `date_order` (`day_first`, `month_first`) in the request decide it.
 Transactions need a date and an ISIN or
 name; positions that do not exist yet are created, and their quotes are
 fetched afterwards. A position kept by hand keeps its units as the opening
@@ -125,7 +129,10 @@ row of its own. `locale=en` (default) writes `,`, decimal point and ISO dates;
 BOM) and has German headers. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
 
-Amounts are decimal strings. The `summary` adds them up per currency. Two things
+Values look the same whatever the language of the user, in the API and in the
+database: amounts are decimal strings with a point and no grouping (`1234.5`),
+days are `YYYY-MM-DD`, times are ISO 8601 in UTC (`2026-12-31T15:34:58.823Z`)
+and currencies are ISO 4217 codes. The `summary` adds them up per currency. Two things
 are converted with stored ECB reference rates. Current figures use the latest
 rate, whatever the day of the quote. The histories and `performance` convert a
 quote with the last rate up to its own day, also where its price still counts on

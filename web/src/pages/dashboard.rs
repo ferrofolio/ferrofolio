@@ -22,8 +22,8 @@ use crate::api;
 use crate::format::{date_format, day_format, example, money, parse_amount, symbol, totals};
 use crate::problem::Problem;
 use crate::ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, ErrorAlert, Field, Input, Select,
+    AmountInput, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription,
+    CardHeader, CardTitle, ErrorAlert, Field, Input, Select,
 };
 
 #[derive(Clone)]
@@ -541,7 +541,7 @@ pub fn BalanceForm(
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" on:submit=submit>
             <Field label=t!("Balance ({currency})", currency = account.currency) r#for=format!("amount-{aid}")>
-                <Input id=format!("amount-{aid}") value=amount placeholder=example("1234.56") required=true />
+                <AmountInput id=format!("amount-{aid}") value=amount placeholder=example("1234.56") required=true />
             </Field>
             <Field label=t!("Date (empty = today)") r#for=format!("date-{aid}")>
                 <Input id=format!("date-{aid}") kind="date" value=date />

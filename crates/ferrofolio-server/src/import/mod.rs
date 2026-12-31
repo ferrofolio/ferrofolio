@@ -32,7 +32,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{MAX_FIGURE, from_db, to_db};
+use crate::util::{MAX_FIGURE, day_to_db, decimal_to_db, from_db, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -85,7 +85,7 @@ impl Row<'_> {
     fn number(&self, column: &Option<String>) -> Result<Option<Decimal>, String> {
         match self.get(column) {
             None => Ok(None),
-            Some(s) => match parse::number(s, self.table.decimal_comma) {
+            Some(s) => match parse::number(s, self.table.decimal_mark) {
                 None => Err(format!("{s:?} is not a number")),
                 Some(n) if n.abs() > MAX_FIGURE => Err(format!("{s:?} is too large")),
                 Some(n) => Ok(Some(n)),
@@ -238,7 +238,8 @@ pub async fn import(
     if bytes.len() > MAX_BYTES {
         return Err(AppError::invalid("the file is larger than 5 MB"));
     }
-    let table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
+    let mut table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
+    table.read_as(req.decimal_mark, req.date_order);
     let mapping = parse::mapping(&table.headers, req.mapping.as_ref());
     if req.target == ImportTarget::Transactions
         && kind != AccountKind::Brokerage
@@ -264,6 +265,12 @@ pub async fn import(
 }
 
 fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<ImportRow>) -> ImportReport {
+    let any = |column: &Option<String>, unclear: fn(&str) -> bool| {
+        table
+            .rows
+            .iter()
+            .any(|(_, fields)| Row { table, fields }.get(column).is_some_and(unclear))
+    };
     let count = |s: ImportStatus| rows.iter().filter(|r| r.status == s).count() as u32;
     ImportReport {
         dry_run,
@@ -272,6 +279,20 @@ fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<Import
         duplicates: count(ImportStatus::Duplicate),
         skipped: count(ImportStatus::Skipped),
         errors: count(ImportStatus::Error),
+        decimal_mark: table.decimal_mark,
+        date_order: table.date_order,
+        unclear_numbers: !table.decimal_mark_known
+            && [
+                &mapping.quantity,
+                &mapping.price,
+                &mapping.amount,
+                &mapping.fees,
+                &mapping.taxes,
+                &mapping.balance,
+            ]
+            .into_iter()
+            .any(|c| any(c, parse::is_unclear_number)),
+        unclear_dates: !table.date_order_known && any(&mapping.date, parse::is_unclear_date),
         mapping,
         rows,
         new_positions: Vec::new(),
@@ -323,7 +344,7 @@ fn read_trade(
     }
     let day = r
         .get(&m.date)
-        .and_then(parse::date)
+        .and_then(|d| parse::date(d, table.date_order))
         .ok_or_else(|| format!("no valid date in {:?}", r.get(&m.date).unwrap_or_default()))?;
     let quantity = r.number(&m.quantity)?;
     let amount = r.number(&m.amount)?;
@@ -370,11 +391,8 @@ fn read_trade(
         &to_db(&t.kind),
         t.isin.as_deref().unwrap_or_default(),
         t.name.as_deref().unwrap_or_default(),
-        &t.quantity.map(|q| q.normalize().to_string()).unwrap_or_default(),
-        &t.amount
-            .or(t.price)
-            .map(|a| a.normalize().to_string())
-            .unwrap_or_default(),
+        &t.quantity.map(decimal_to_db).unwrap_or_default(),
+        &t.amount.or(t.price).map(decimal_to_db).unwrap_or_default(),
     ]);
     Ok(Some(Trade {
         id: ids.next(base),
@@ -719,7 +737,10 @@ async fn bookings(
     for (line, fields) in &table.rows {
         let r = Row { table, fields };
         let mut item = row(*line);
-        let Some(day) = r.get(&mapping.date).and_then(parse::date) else {
+        let Some(day) = r
+            .get(&mapping.date)
+            .and_then(|d| parse::date(d, table.date_order))
+        else {
             out.push(error(item, "no valid date"));
             continue;
         };
@@ -781,14 +802,14 @@ async fn bookings(
         // From the whole texts, before they are shortened for storage.
         let id = ids.next(hash(&[
             &day.to_string(),
-            &amount.normalize().to_string(),
+            &decimal_to_db(amount),
             &r.get(&mapping.note)
                 .unwrap_or_default()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
             r.get(&mapping.counterparty).unwrap_or_default(),
-            &taxes.map(|t| t.normalize().to_string()).unwrap_or_default(),
+            &taxes.map(decimal_to_db).unwrap_or_default(),
         ]));
         let seen =
             sqlx::query("SELECT 1 FROM bookings WHERE account_id = ? AND source = 'csv' AND external_id = ?")
@@ -827,9 +848,9 @@ async fn bookings(
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
             .bind(to_db(&kind))
-            .bind(day.format("%Y-%m-%d").to_string())
-            .bind(amount.abs().normalize().to_string())
-            .bind(taxes.map(|t| t.normalize().to_string()))
+            .bind(day_to_db(day))
+            .bind(decimal_to_db(amount.abs()))
+            .bind(taxes.map(decimal_to_db))
             .bind(&note)
             .bind(&id)
             .bind(&counterparty)
@@ -867,8 +888,8 @@ async fn bookings(
             )
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
-            .bind(day.format("%Y-%m-%d").to_string())
-            .bind(b.normalize().to_string())
+            .bind(day_to_db(*day))
+            .bind(decimal_to_db(*b))
             .execute(&state.db)
             .await?;
             recorded += done.rows_affected() as u32;
@@ -880,7 +901,7 @@ async fn bookings(
                  WHERE account_id = ? AND as_of = ? AND source NOT IN ('csv', 'calculated')",
             )
             .bind(account.to_string())
-            .bind(day.format("%Y-%m-%d").to_string())
+            .bind(day_to_db(*day))
             .fetch_optional(&state.db)
             .await?;
             recorded += u32::from(kept.is_none());

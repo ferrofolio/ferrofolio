@@ -862,6 +862,29 @@ pub enum ImportTarget {
     Bookings,
 }
 
+/// What separates the decimals in a CSV file. The other sign groups
+/// thousands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DecimalMark {
+    /// `1.234,56`
+    Comma,
+    /// `1,234.56`
+    Point,
+}
+
+/// How a CSV file writes dates with slashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum DateOrder {
+    /// `31/12/2026`
+    DayFirst,
+    /// `12/31/2026`
+    MonthFirst,
+}
+
 /// Which column holds what, by header. Detected from the headers when
 /// left out; set one to correct the detection, or to an empty string for
 /// "no such column".
@@ -908,6 +931,12 @@ pub struct ImportRequest {
     pub dry_run: bool,
     #[serde(default)]
     pub mapping: Option<ColumnMapping>,
+    /// How to read `1.234` and `1,234`. Detected from the file when left out.
+    #[serde(default)]
+    pub decimal_mark: Option<DecimalMark>,
+    /// How to read `03/05/2026`. Detected from the file when left out.
+    #[serde(default)]
+    pub date_order: Option<DateOrder>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -952,6 +981,17 @@ pub struct ImportReport {
     pub columns: Vec<String>,
     /// The mapping used.
     pub mapping: ColumnMapping,
+    /// The decimal mark used.
+    pub decimal_mark: DecimalMark,
+    /// The order of day and month used.
+    pub date_order: DateOrder,
+    /// Some numbers can be read in two ways, and neither the file nor the
+    /// request says which one is right.
+    #[serde(default)]
+    pub unclear_numbers: bool,
+    /// The same for dates.
+    #[serde(default)]
+    pub unclear_dates: bool,
     pub rows: Vec<ImportRow>,
     pub imported: u32,
     pub duplicates: u32,

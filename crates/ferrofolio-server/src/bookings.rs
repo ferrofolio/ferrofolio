@@ -24,7 +24,9 @@ use crate::app::AppState;
 use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{check_figure, clean_optional, day_or_today, from_db, parse_uuid, to_db};
+use crate::util::{
+    check_figure, clean_optional, day_or_today, day_to_db, decimal_to_db, from_db, parse_uuid, to_db,
+};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -43,10 +45,6 @@ fn decimal(s: &str) -> ApiResult<Decimal> {
 
 fn date(s: &str) -> ApiResult<NaiveDate> {
     NaiveDate::parse_from_str(s, "%Y-%m-%d").map_err(|e| bad_db("date", e))
-}
-
-fn day_text(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
 }
 
 /// The account's currency and interest terms; 404 unless it belongs to the
@@ -144,7 +142,7 @@ async fn shift_balance(
 ) -> ApiResult<bool> {
     let later = sqlx::query("SELECT 1 FROM balances WHERE account_id = ? AND as_of > ? LIMIT 1")
         .bind(account_id.to_string())
-        .bind(day_text(day))
+        .bind(day_to_db(day))
         .fetch_optional(&mut *db)
         .await?;
     if later.is_some() {
@@ -161,8 +159,8 @@ async fn shift_balance(
     )
     .bind(Uuid::now_v7().to_string())
     .bind(account_id.to_string())
-    .bind(day_text(day))
-    .bind(amount.normalize().to_string())
+    .bind(day_to_db(day))
+    .bind(decimal_to_db(amount))
     .execute(&mut *db)
     .await?;
     Ok(true)
@@ -256,9 +254,9 @@ pub async fn create_booking(
     .bind(booking_id.to_string())
     .bind(account_id.to_string())
     .bind(to_db(&req.kind))
-    .bind(day_text(day))
-    .bind(amount.to_string())
-    .bind(taxes.map(|t| t.to_string()))
+    .bind(day_to_db(day))
+    .bind(decimal_to_db(amount))
+    .bind(taxes.map(decimal_to_db))
     .bind(&note)
     .bind(req.update_balance)
     .execute(&mut *tx)
@@ -390,8 +388,8 @@ pub(crate) async fn calculated_for(
          LIMIT 1",
     )
     .bind(account_id.to_string())
-    .bind(day_text(day))
-    .bind(day_text(day))
+    .bind(day_to_db(day))
+    .bind(day_to_db(day))
     .fetch_optional(&mut *db)
     .await?)
 }
@@ -556,8 +554,8 @@ pub(crate) async fn book_account(db: &mut SqliteConnection, id: &str, today: Nai
             "SELECT COUNT(*) FROM bookings WHERE account_id = ? AND kind = 'interest' AND day >= ? AND day <= ?",
         )
         .bind(id)
-        .bind(day_text(from))
-        .bind(day_text(to))
+        .bind(day_to_db(from))
+        .bind(day_to_db(to))
         .fetch_one(&mut *db)
         .await?;
         if amount > Decimal::ZERO && already == 0 {
@@ -572,11 +570,11 @@ pub(crate) async fn book_account(db: &mut SqliteConnection, id: &str, today: Nai
             )
             .bind(Uuid::now_v7().to_string())
             .bind(id)
-            .bind(day_text(end))
-            .bind(amount.normalize().to_string())
+            .bind(day_to_db(end))
+            .bind(decimal_to_db(amount))
             .bind(applied)
-            .bind(day_text(start))
-            .bind(day_text(end))
+            .bind(day_to_db(start))
+            .bind(day_to_db(end))
             .execute(&mut *db)
             .await?;
             booked += 1;
@@ -584,7 +582,7 @@ pub(crate) async fn book_account(db: &mut SqliteConnection, id: &str, today: Nai
         until = end;
     }
     sqlx::query("UPDATE accounts SET interest_booked_until = ? WHERE id = ?")
-        .bind(day_text(until))
+        .bind(day_to_db(until))
         .bind(id)
         .execute(&mut *db)
         .await?;

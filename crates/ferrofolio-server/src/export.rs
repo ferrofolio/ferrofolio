@@ -306,7 +306,9 @@ async fn movements(
     let p = portfolio.to_string();
     let a = only.map(|u| u.to_string());
     let trades: Vec<TradeRow> = sqlx::query_as(
-        "SELECT h.account_id, t.day, t.kind, h.isin, h.name, t.quantity, t.price, t.amount, t.fees, t.taxes, t.note
+        "SELECT h.account_id, t.day, t.kind, h.isin, h.name, t.quantity, t.price, t.amount, t.fees, t.taxes,
+                -- Part of the id an import gives the row, so it must stay the same.
+                COALESCE(t.note, CASE t.source WHEN 'opening' THEN 'Anfangsbestand' END)
          FROM transactions t JOIN holdings h ON h.id = t.holding_id JOIN accounts a ON a.id = h.account_id
          WHERE a.portfolio_id = ?1 AND (?2 IS NULL OR a.id = ?2)
          ORDER BY t.day, t.created_at, t.id",

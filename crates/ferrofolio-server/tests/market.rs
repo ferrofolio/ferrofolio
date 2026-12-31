@@ -16,6 +16,8 @@ use ferrofolio_server::config::QuotesConfig;
 use ferrofolio_server::market::{Market, refresh_all};
 use ferrofolio_server::{Config, app, db};
 
+mod stored;
+
 const WORLD: &str = "IE00BK5BQT80";
 const APPLE: &str = "US0378331005";
 const UNKNOWN: &str = "DE000BASF111";
@@ -361,6 +363,7 @@ async fn prices_come_from_providers_with_fallback_fx_and_manual_mode() {
     assert_eq!(info["providers"][1]["name"], "Yahoo Finance");
     assert_eq!(info["interval_minutes"], 240);
     assert_eq!(info["fx_rates"], true);
+    stored::assert_uniform(&s.db, &["quotes", "quote_sync_state", "fx_rates"]).await;
 }
 
 #[tokio::test]

@@ -27,8 +27,8 @@ use crate::api;
 use crate::format::{self, amount, date_format, example, money, number, parse_amount, symbol, with_unit};
 use crate::problem::Problem;
 use crate::ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, DeleteButton, ErrorAlert, Field, Input, LongList, Select,
+    AmountInput, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription,
+    CardHeader, CardTitle, DeleteButton, ErrorAlert, Field, Input, LongList, Select,
 };
 
 fn quantity_text(q: Decimal) -> String {
@@ -776,6 +776,7 @@ fn Transactions(
                     let extras = [
                         t.fees.map(|f| t!("Fees {amount}", amount = money(&f))),
                         t.taxes.map(|x| t!("Taxes {amount}", amount = money(&x))),
+                        (t.source == "opening").then(|| t!("Opening position").to_owned()),
                         t.note.clone(),
                     ]
                     .into_iter()
@@ -922,19 +923,19 @@ fn AddTransaction(
             <Field label=t!("Type") r#for="tx_kind"><Select id="tx_kind" value=kind options=options /></Field>
             <Field label=t!("Date (empty = today)") r#for="tx_date"><Input id="tx_date" kind="date" value=date /></Field>
             <Show when=is_trade>
-                <Field label=t!("Units") r#for="tx_qty"><Input id="tx_qty" value=quantity placeholder="10" /></Field>
-                <Field label=t!("Price per unit ({currency})", currency) r#for="tx_price"><Input id="tx_price" value=price placeholder=example("131.4") /></Field>
+                <Field label=t!("Units") r#for="tx_qty"><AmountInput id="tx_qty" value=quantity placeholder="10" /></Field>
+                <Field label=t!("Price per unit ({currency})", currency) r#for="tx_price"><AmountInput id="tx_price" value=price placeholder=example("131.4") /></Field>
             </Show>
             <Show
                 when=is_trade
                 fallback=move || view! {
-                    <Field label=t!("Gross dividend ({currency})", currency) r#for="tx_amount"><Input id="tx_amount" value=total placeholder=example("12.5") /></Field>
+                    <Field label=t!("Gross dividend ({currency})", currency) r#for="tx_amount"><AmountInput id="tx_amount" value=total placeholder=example("12.5") /></Field>
                 }
             >
-                <Field label=t!("Amount ({currency}, optional)", currency) r#for="tx_amount"><Input id="tx_amount" value=total placeholder=t!("instead of the price, not both") /></Field>
+                <Field label=t!("Amount ({currency}, optional)", currency) r#for="tx_amount"><AmountInput id="tx_amount" value=total placeholder=t!("instead of the price, not both") /></Field>
             </Show>
-            <Field label=t!("Fees") r#for="tx_fees"><Input id="tx_fees" value=fees placeholder="0" /></Field>
-            <Field label=t!("Taxes") r#for="tx_taxes"><Input id="tx_taxes" value=taxes placeholder="0" /></Field>
+            <Field label=t!("Fees") r#for="tx_fees"><AmountInput id="tx_fees" value=fees placeholder="0" /></Field>
+            <Field label=t!("Taxes") r#for="tx_taxes"><AmountInput id="tx_taxes" value=taxes placeholder="0" /></Field>
             <Field label=t!("Note") r#for="tx_note"><Input id="tx_note" value=note /></Field>
             <div class="sm:col-span-4"><ErrorAlert message=error.into() /></div>
             <div class="sm:col-span-4"><Button submit=true size=ButtonSize::Sm disabled=pending>{t!("Save")}</Button></div>

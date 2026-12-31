@@ -182,6 +182,38 @@ pub fn parse_amount(input: &str) -> Option<Decimal> {
     format!("{sign}{plain}").parse().ok()
 }
 
+/// How an amount was read that would be another one in the other language.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unclear {
+    /// `15,000` in English. Holds how to type the decimal number.
+    Thousands(Decimal, String),
+    /// `15.000` in English. Holds how to type the thousands.
+    Decimals(Decimal, String),
+}
+
+/// `None` if the input is no amount or can only be read one way.
+pub fn unclear_amount(input: &str) -> Option<Unclear> {
+    let value = parse_amount(input)?;
+    let thousand = Decimal::ONE_THOUSAND;
+    let one_separator = input.matches(['.', ',']).count() == 1;
+    let digits: String = input
+        .chars()
+        .filter(|c| c.is_ascii_digit() || matches!(c, '.' | ','))
+        .collect();
+    if !one_separator
+        || !['.', ',']
+            .iter()
+            .any(|s| ungrouped(&digits, *s).is_some_and(|d| d != digits))
+    {
+        return None;
+    }
+    Some(if input.contains(separators().group) {
+        Unclear::Thousands(value, number(value / thousand))
+    } else {
+        Unclear::Decimals(value, number(value * thousand))
+    })
+}
+
 /// `15.000` or `1.250.000` without the separators, if they can only be
 /// thousands separators.
 fn ungrouped(digits: &str, separator: char) -> Option<String> {
@@ -283,6 +315,36 @@ mod tests {
         assert_eq!(parse_amount("15.000"), Some(d("15000")));
         assert_eq!(parse_amount("+15.000"), Some(d("15000")));
         assert_eq!(parse_amount("15,000"), Some(d("15")));
+    }
+
+    #[test]
+    fn amounts_with_two_readings_say_how_to_type_the_other() {
+        let thousands = |v, other: &str| Some(Unclear::Thousands(d(v), other.to_owned()));
+        let decimals = |v, other: &str| Some(Unclear::Decimals(d(v), other.to_owned()));
+        Language::English.make_current();
+        assert_eq!(unclear_amount("15,000"), thousands("15000", "15"));
+        assert_eq!(unclear_amount("€ 1,234"), thousands("1234", "1.234"));
+        assert_eq!(unclear_amount("-15.000"), decimals("-15.000", "-15000"));
+        Language::German.make_current();
+        assert_eq!(unclear_amount("15.000"), thousands("15000", "15"));
+        assert_eq!(unclear_amount("1,234"), decimals("1.234", "1234"));
+        for language in Language::ALL {
+            language.make_current();
+            for clear in [
+                "",
+                "x",
+                "15000",
+                "12,5",
+                "12.50",
+                "0.125",
+                "0,125",
+                "1.234,56",
+                "1,234,567",
+                "1234.567",
+            ] {
+                assert_eq!(unclear_amount(clear), None, "{clear}");
+            }
+        }
     }
 
     #[test]

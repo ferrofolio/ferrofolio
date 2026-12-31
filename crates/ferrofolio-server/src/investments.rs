@@ -25,7 +25,10 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{check_figure, clean_name, clean_optional, day_or_today, from_db, parse_uuid, to_db};
+use crate::util::{
+    check_figure, clean_name, clean_optional, day_or_today, day_to_db, decimal_to_db, from_db, parse_uuid,
+    to_db,
+};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -348,10 +351,10 @@ pub(crate) async fn insert_holding(
     .bind(&new.isin)
     .bind(&new.symbol)
     .bind(to_db(&new.asset_class))
-    .bind(new.quantity.to_string())
-    .bind(new.cost_basis.map(|c| c.to_string()))
-    .bind(new.price.map(|p| p.to_string()))
-    .bind(new.price_as_of.map(|d| d.format("%Y-%m-%d").to_string()))
+    .bind(decimal_to_db(new.quantity))
+    .bind(new.cost_basis.map(decimal_to_db))
+    .bind(new.price.map(decimal_to_db))
+    .bind(new.price_as_of.map(day_to_db))
     .bind(instrument.map(|i| i.to_string()))
     .bind(to_db(&mode))
     .execute(&state.db)
@@ -431,10 +434,10 @@ pub async fn update_holding(
     .bind(rebound.map(|i| i.to_string()))
     .bind(name)
     .bind(req.asset_class.map(|c| to_db(&c)))
-    .bind(quantity.map(|q| q.to_string()))
-    .bind(cost.map(|c| c.to_string()))
-    .bind(price.map(|p| p.to_string()))
-    .bind(as_of.map(|d| d.format("%Y-%m-%d").to_string()))
+    .bind(quantity.map(decimal_to_db))
+    .bind(cost.map(decimal_to_db))
+    .bind(price.map(decimal_to_db))
+    .bind(as_of.map(day_to_db))
     .bind(req.price_mode.map(|m| to_db(&m)))
     .bind(holding_id.to_string())
     .bind(ledger_fields)
@@ -674,10 +677,10 @@ pub async fn create_plan(
     .bind(holding.map(|h| h.id.to_string()))
     .bind(name)
     .bind(isin)
-    .bind(amount.to_string())
+    .bind(decimal_to_db(amount))
     .bind(to_db(&req.interval))
     .bind(i64::from(day))
-    .bind(today().format("%Y-%m-%d").to_string())
+    .bind(day_to_db(today()))
     .execute(&state.db)
     .await?;
     let plan = load_plans(&state.db, id, Some(plan_id))
@@ -727,7 +730,7 @@ pub async fn update_plan(
          WHERE id = ?",
     )
     .bind(name)
-    .bind(amount.map(|a| a.to_string()))
+    .bind(amount.map(decimal_to_db))
     .bind(req.interval.map(|i| to_db(&i)))
     .bind(day.map(i64::from))
     .bind(req.active)
