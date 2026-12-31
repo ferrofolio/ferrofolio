@@ -159,10 +159,7 @@ pub fn parse_amount(input: &str) -> Option<Decimal> {
         .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£'))
         .map(|c| if c == '−' { '-' } else { c })
         .collect();
-    let (sign, digits) = match text.strip_prefix('-') {
-        Some(digits) => ("-", digits),
-        None => ("", text.as_str()),
-    };
+    let (sign, digits) = text.split_at(usize::from(text.starts_with(['+', '-'])));
     let last = digits.rfind(['.', ',']).and_then(|i| digits[i..].chars().next());
     let plain = match last {
         None => digits.to_owned(),
@@ -264,10 +261,14 @@ mod tests {
                 ("0,125", "0.125"),
                 ("−50 €", "-50"),
                 ("-€1,234.56", "-1234.56"),
+                ("+1.234,56", "1234.56"),
+                ("+1,250,000", "1250000"),
             ] {
                 assert_eq!(parse_amount(text), Some(d(value)), "{language:?}: {text}");
             }
-            for text in ["abc", "", "1.2.3", "1,2,3", "12.34,5", "1,23,4.5"] {
+            for text in [
+                "abc", "", "1.2.3", "1,2,3", "12.34,5", "1,23,4.5", "+-1", "-+1", "+",
+            ] {
                 assert_eq!(parse_amount(text), None, "{language:?}: {text}");
             }
         }
@@ -276,9 +277,11 @@ mod tests {
     #[test]
     fn thousands_depend_on_the_language() {
         assert_eq!(parse_amount("15,000"), Some(d("15000")));
+        assert_eq!(parse_amount("+15,000"), Some(d("15000")));
         assert_eq!(parse_amount("15.000"), Some(d("15")));
         Language::German.make_current();
         assert_eq!(parse_amount("15.000"), Some(d("15000")));
+        assert_eq!(parse_amount("+15.000"), Some(d("15000")));
         assert_eq!(parse_amount("15,000"), Some(d("15")));
     }
 
