@@ -26,6 +26,7 @@ use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
 
 const SYSTEM: &str = "/api/v1/system";
 const ME: &str = "/api/v1/auth/me";
+const PORTFOLIOS: &str = "/api/v1/portfolios";
 /// Without a VPN, requests to a server at home often get no answer at all.
 const REACH_TIMEOUT_MS: u32 = 4_000;
 /// Only used where a kept answer can take over.
@@ -164,9 +165,10 @@ async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent,
     send_within(method, path, body, None).await
 }
 
-/// Deletes what is kept if the session has ended.
-async fn refused(error: Error) -> Error {
-    if error.is_unauthorized() && error.code == "unauthorized" {
+/// Deletes what is kept if the session has ended, unless someone has signed in
+/// since the request was sent.
+async fn refused(error: Error, asked: u32) -> Error {
+    if error.is_unauthorized() && error.code == "unauthorized" && asked == offline::generation() {
         offline::forget().await;
     }
     error
@@ -180,6 +182,7 @@ async fn send_within(
 ) -> Result<(Sent, Answer), Error> {
     let url = format!("{}{path}", base().await?);
     let sent = sent(method.as_ref(), &url);
+    let asked = offline::generation();
     let timeout = timeout_ms.map(AbortSignal::timeout_with_u32);
     let builder = RequestBuilder::new(&url)
         .method(method)
@@ -203,7 +206,7 @@ async fn send_within(
         offline::set_unreachable(false);
         Ok((sent, answer))
     } else {
-        Err(refused(sent.failure(&answer)).await)
+        Err(refused(sent.failure(&answer), asked).await)
     }
 }
 
@@ -248,14 +251,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
         result = send(Method::GET, path, None).await;
     }
     match result {
-        Ok((sent, answer)) => {
-            let text = answer.body.clone();
-            let value = decode((sent, answer))?;
-            if offline::is_kept(path) {
-                offline::keep(path, &text, asked);
-            }
-            Ok(value)
-        }
+        Ok(answered) => decode_and_keep(path, asked, answered),
         Err(e) if e.is_down() => match usable() {
             Some(value) => {
                 offline::set_unreachable(true);
@@ -264,7 +260,7 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
             None => Err(e),
         },
         Err(e) => {
-            if e.is_out_of_reach() {
+            if e.is_out_of_reach() && asked == offline::generation() {
                 offline::drop_kept(path);
             }
             Err(e)
@@ -274,7 +270,21 @@ pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
 
 /// Never answers with what was kept, for decisions that need the present state.
 pub async fn get_live<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
-    decode(send(Method::GET, path, None).await?)
+    let asked = offline::generation();
+    decode_and_keep(path, asked, send(Method::GET, path, None).await?)
+}
+
+fn decode_and_keep<T: DeserializeOwned>(
+    path: &str,
+    asked: u32,
+    answered: (Sent, Answer),
+) -> Result<T, Error> {
+    let text = answered.1.body.clone();
+    let value = decode(answered)?;
+    if offline::is_kept(path) {
+        offline::keep(path, &text, asked);
+    }
+    Ok(value)
 }
 
 /// Ends the session. Never waits long, so it says soon if that failed.
@@ -285,12 +295,17 @@ pub async fn sign_out() -> Result<(), Error> {
         .map(|_| ())
 }
 
+/// Keeps the list as it is after portfolios were added or left.
+pub async fn keep_portfolios() {
+    let _ = get_live::<Vec<Portfolio>>(PORTFOLIOS).await;
+}
+
 /// Keeps what the app needs to open without a connection. The page loads both
 /// before a login, when nothing is kept yet.
 pub async fn keep_session() {
     let _ = get::<SystemInfo>(SYSTEM).await;
     let _ = get::<User>(ME).await;
-    let _ = get::<Vec<Portfolio>>("/api/v1/portfolios").await;
+    let _ = get::<Vec<Portfolio>>(PORTFOLIOS).await;
 }
 
 pub async fn is_reachable() -> bool {
@@ -333,6 +348,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
     use wasm_bindgen::JsCast;
     let url = format!("{}{path}", base().await?);
     let sent = sent("GET", &url);
+    let asked = offline::generation();
     let res = RequestBuilder::new(&url)
         .method(Method::GET)
         .cache(RequestCache::NoStore)
@@ -347,7 +363,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
         .get("content-type")
         .is_some_and(|t| t.starts_with("text/html"));
     if !res.ok() || is_page {
-        return Err(refused(sent.failure(&answer(&sent, res).await?)).await);
+        return Err(refused(sent.failure(&answer(&sent, res).await?), asked).await);
     }
     let bytes = res
         .binary()

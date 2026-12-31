@@ -45,6 +45,7 @@ impl Session {
     /// Called when the backend says the session is gone.
     pub fn signed_out(&self) {
         self.user.set(None);
+        offline::reset_shown();
     }
 }
 

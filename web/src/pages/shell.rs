@@ -582,6 +582,7 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
                     portfolios.selected.set(Some(p.id));
                     portfolios.list.update(|l| l.push(p));
                     name.set(String::new());
+                    api::keep_portfolios().await;
                 }
                 Err(e) => error.set(Some(e.into())),
             }

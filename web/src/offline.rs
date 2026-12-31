@@ -302,6 +302,11 @@ pub fn shown(kept: &Kept) {
     }
 }
 
+/// The next user must not see how old the last one's figures were.
+pub fn reset_shown() {
+    state().shown_since.set(None);
+}
+
 /// `2026-12-31 14:05` as `31 Dec 2026, 14:05` or `31.12.2026, 14:05`.
 fn time_text(local: &str) -> String {
     match local.split_once(' ') {

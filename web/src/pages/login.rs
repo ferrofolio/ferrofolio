@@ -78,6 +78,7 @@ pub fn LoginPage() -> impl IntoView {
             spawn_local(async move {
                 offline::forget().await;
                 offline::claim(s.user.id).await;
+                offline::reset_shown();
                 session.user.set(Some(s.user));
             });
         }

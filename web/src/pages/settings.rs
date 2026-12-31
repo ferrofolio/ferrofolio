@@ -724,6 +724,7 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
                     portfolios.list.update(|l| l.retain(|p| p.id != pid));
                     let next = portfolios.list.with_untracked(|l| l.first().map(|p| p.id));
                     portfolios.selected.set(next);
+                    api::keep_portfolios().await;
                 }
                 Ok(()) => members.update(|m| m.retain(|x| x.user.id != uid)),
                 Err(e) => error.set(Some(e.into())),
