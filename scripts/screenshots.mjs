@@ -35,7 +35,7 @@ async function shot(page, name, hash) {
   // Hide the demo banner: the screenshots should look like a normal install.
   await page.evaluate(() => {
     for (const el of document.querySelectorAll("div")) {
-      if (el.children.length === 0 && /Demo with sample data/.test(el.textContent)) el.style.display = "none";
+      if (el.children.length === 0 && /demo with sample data/i.test(el.textContent)) el.style.display = "none";
     }
   });
   await page.screenshot({ path: join(tmp, `${name}.png`) });

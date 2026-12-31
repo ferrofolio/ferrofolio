@@ -248,6 +248,41 @@ impl Portfolios {
     }
 }
 
+/// What is typed or shown once on the settings page, kept while a new language
+/// rebuilds the page.
+#[derive(Clone, Copy)]
+pub struct SettingsDrafts {
+    pub share_with: RwSignal<String>,
+    pub share_role: RwSignal<String>,
+    pub portfolio_name: RwSignal<String>,
+    pub invitation_admin: RwSignal<String>,
+    pub invitation_link: RwSignal<Option<String>>,
+    /// `None` follows the language.
+    pub export_locale: RwSignal<Option<String>>,
+}
+
+impl SettingsDrafts {
+    fn new() -> Self {
+        Self {
+            share_with: RwSignal::new(String::new()),
+            share_role: RwSignal::new("viewer".to_owned()),
+            portfolio_name: RwSignal::new(String::new()),
+            invitation_admin: RwSignal::new("no".to_owned()),
+            invitation_link: RwSignal::new(None),
+            export_locale: RwSignal::new(None),
+        }
+    }
+
+    fn clear(self) {
+        self.share_with.set(String::new());
+        self.share_role.set("viewer".to_owned());
+        self.portfolio_name.set(String::new());
+        self.invitation_admin.set("no".to_owned());
+        self.invitation_link.set(None);
+        self.export_locale.set(None);
+    }
+}
+
 fn stored_selection() -> Option<Uuid> {
     let storage = window().local_storage().ok()??;
     storage
@@ -269,6 +304,8 @@ pub fn Shell() -> impl IntoView {
     };
     provide_context(portfolios);
     super::depots::DepotView::provide();
+    let drafts = SettingsDrafts::new();
+    provide_context(drafts);
     let savings = SavingsStores::new();
     let savings_error = savings.error;
     provide_context(savings.clone());
@@ -285,6 +322,7 @@ pub fn Shell() -> impl IntoView {
         page.track();
         portfolios.selected.track();
         savings_error.set(None);
+        drafts.clear();
     });
     let refused = Signal::derive(move || {
         let (pid, problem) = savings_error.get()?;
@@ -332,6 +370,10 @@ pub fn Shell() -> impl IntoView {
     });
 
     let logout_error = RwSignal::new(None::<Problem>);
+    Effect::new(move |_| {
+        session.language.track();
+        logout_error.set(None);
+    });
     let logout = Callback::new(move |_| {
         let ask = t!("Some changes are not saved yet. Sign out anyway?");
         if savings.unsaved() && !window().confirm_with_message(ask).unwrap_or(true) {
@@ -513,11 +555,11 @@ fn PortfolioSwitcher() -> impl IntoView {
 #[component]
 pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
     let portfolios = expect_context::<Portfolios>();
-    let name = RwSignal::new(if first {
-        t!("My portfolio").to_owned()
+    let name = if first {
+        RwSignal::new(t!("My portfolio").to_owned())
     } else {
-        String::new()
-    });
+        expect_context::<SettingsDrafts>().portfolio_name
+    };
     let error = RwSignal::new(None::<Problem>);
     let submit = move |ev: leptos::ev::SubmitEvent| {
         ev.prevent_default();

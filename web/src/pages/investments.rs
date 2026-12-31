@@ -254,14 +254,14 @@ fn AllocationSplit(slices: Vec<AllocationSlice>, several: bool) -> impl IntoView
 thread_local! {
     /// The last refresh report per portfolio. A refresh reloads the
     /// dashboard, which rebuilds [`Holdings`]; the new one picks it up once.
-    static LAST_REPORT: std::cell::RefCell<Option<(Uuid, String)>> = const { std::cell::RefCell::new(None) };
+    static LAST_REPORT: std::cell::RefCell<Option<(Uuid, RefreshReport)>> = const { std::cell::RefCell::new(None) };
 }
 
-fn take_report(pid: Uuid) -> Option<String> {
+fn take_report(pid: Uuid) -> Option<RefreshReport> {
     LAST_REPORT.with(|r| {
         let mut r = r.borrow_mut();
         match r.take() {
-            Some((p, text)) if p == pid => Some(text),
+            Some((p, report)) if p == pid => Some(report),
             other => {
                 *r = other;
                 None
@@ -335,9 +335,8 @@ pub fn Holdings(
             let _ = refreshing.try_set(false);
             match res {
                 Ok(r) => {
-                    let text = report_text(&r);
-                    let _ = report.try_set(Some(text.clone()));
-                    LAST_REPORT.with(|last| *last.borrow_mut() = Some((pid, text)));
+                    let _ = report.try_set(Some(r.clone()));
+                    LAST_REPORT.with(|last| *last.borrow_mut() = Some((pid, r)));
                     let _ = reload.try_run(());
                 }
                 Err(e) => {
@@ -376,7 +375,7 @@ pub fn Holdings(
                 </div>
             </CardHeader>
             <CardContent class="grid gap-3">
-                {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{r}</p> })}
+                {move || report.get().map(|r| view! { <p class="text-muted-foreground text-sm" role="status">{report_text(&r)}</p> })}
                 <ErrorAlert message=refresh_failed.into() />
                 {move || adding.get().then(|| {
                     let depots = for_form.with_value(|(accounts, holdings)| draft_depots(form, accounts, holdings, shown));
