@@ -20,8 +20,6 @@ jobs:
   changes:
     name: Detect changed areas
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
     outputs:
       backend: ${{ steps.areas.outputs.backend }}
       web: ${{ steps.areas.outputs.web }}
@@ -84,8 +82,6 @@ jobs:
     name: Cloudflare demo
     needs: changes
     if: needs.changes.outputs.demo == 'true'
-    permissions:
-      contents: read
     uses: ./.github/workflows/demo.yml
 
   docker:
