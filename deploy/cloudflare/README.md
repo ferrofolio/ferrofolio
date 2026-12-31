@@ -73,8 +73,9 @@ skipped, so use another branch name to get a preview. `main` is never skipped
 this way.
 
 The GitHub workflow `.github/workflows/demo.yml` only checks that the demo
-still builds; it does not deploy. It ignores the same paths as the watch
-paths above, except for changes to the workflow itself.
+still builds; it does not deploy. On `main` it ignores the same paths as the
+watch paths above, except for changes to the workflow itself. For pull requests
+`ci.yml` starts it, for the areas listed in `.github/changed-areas.sh`.
 
 ## By hand
 

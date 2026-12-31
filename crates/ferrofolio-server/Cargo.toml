@@ -25,12 +25,12 @@ sha2.workspace = true
 utoipa-axum.workspace = true
 webauthn-rs = { version = "0.6", features = ["conditional-ui"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-openidconnect = { version = "4.1", default-features = false, features = ["reqwest", "rustls-tls"] }
+openidconnect = { version = "4.1.1", default-features = false, features = ["reqwest", "rustls-tls"] }
 url = "2"
 csv = "1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 # Signs the requests to Enable Banking (JWT, RS256).
-rsa = { version = "0.9", features = ["sha2", "pem"] }
+rsa = { version = "0.10", features = ["pkcs1v15"] }
 uuid = { workspace = true, features = ["v4", "v7"] }
 axum.workspace = true
 clap.workspace = true
@@ -51,6 +51,6 @@ tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
 http-body-util = "0.1"
 rust_decimal = { workspace = true, features = ["macros"] }
-# Mock OIDC provider in tests.
-rsa = { version = "0.9", features = ["sha2"] }
+# Generates the RSA keys in tests.
+rand = "0.10"
 url = "2"
