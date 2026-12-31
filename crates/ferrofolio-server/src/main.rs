@@ -2,7 +2,7 @@ use anyhow::Context;
 use clap::{Parser, Subcommand};
 use tracing_subscriber::util::SubscriberInitExt;
 
-use ferrofolio_server::{Config, app, db, logging};
+use ferrofolio_server::{Config, app, backup, db, logging};
 
 /// ferrofolio backend. Configured through FERROFOLIO_* environment variables.
 #[derive(Parser)]
@@ -22,6 +22,11 @@ enum Command {
     Config,
     /// Exit 0 if the local server answers /healthz (for Docker HEALTHCHECK).
     Healthcheck,
+    /// Back up the database, and check or restore backups.
+    Backup {
+        #[command(subcommand)]
+        command: BackupCommand,
+    },
     /// Seed the demo into a fresh database and write the API answers the web
     /// UI needs as JSON, for the static Cloudflare demo
     /// (deploy/cloudflare). Uses FERROFOLIO_DATABASE_URL, by default an
@@ -46,13 +51,43 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum BackupCommand {
+    /// Back up the database now, also while the server runs. These backups
+    /// are never deleted automatically.
+    Create,
+    /// List the backups, newest first.
+    List,
+    /// Check that a backup is intact.
+    Verify {
+        /// A name from `backup list`, or the path of a file.
+        backup: String,
+    },
+    /// Replace the database with a backup. The server must be stopped; the
+    /// replaced database is kept.
+    Restore {
+        /// A name from `backup list`, or the path of a file.
+        backup: String,
+    },
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     let config = Config::from_env().context("invalid configuration")?;
     logging::subscriber(&config, std::io::stdout).init();
 
-    match cli.command.unwrap_or(Command::Serve) {
+    let command = cli.command.unwrap_or(Command::Serve);
+    let _lock = match &command {
+        Command::Serve | Command::Migrate | Command::Invite { .. } => db::lock_for_use(&config)?,
+        Command::DemoSnapshot { .. } if std::env::var_os("FERROFOLIO_DATABASE_URL").is_some() => {
+            db::lock_for_use(&config)?
+        }
+        Command::DemoSnapshot { .. } | Command::Backup { .. } | Command::Config | Command::Healthcheck => {
+            None
+        }
+    };
+    match command {
         Command::Serve => serve(config).await,
         Command::Migrate => {
             db::connect(&config).await?;
@@ -63,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&config.redacted())?);
             Ok(())
         }
+        Command::Backup { command } => run_backup(command, &config).await,
         Command::DemoSnapshot { out } => {
             let mut config = config;
             config.enable_demo();
@@ -104,6 +140,47 @@ async fn main() -> anyhow::Result<()> {
     }
 }
 
+async fn run_backup(command: BackupCommand, config: &Config) -> anyhow::Result<()> {
+    match command {
+        BackupCommand::Create => {
+            let (pool, _lock) = backup::open_source(config).await?;
+            let created = backup::create(&pool, config, backup::Kind::Manual).await;
+            pool.close().await;
+            println!("{}", created?.name());
+        }
+        BackupCommand::List => {
+            let backups = backup::list(config)?;
+            if backups.is_empty() {
+                eprintln!("No backups in {}.", backup::dir(config).display());
+            }
+            for b in backups {
+                println!(
+                    "{}  {:>9.1} MiB  {}",
+                    b.created.format("%Y-%m-%d %H:%M UTC"),
+                    b.size as f64 / f64::from(1 << 20),
+                    b.name()
+                );
+            }
+        }
+        BackupCommand::Verify { backup } => {
+            let path = backup::find(config, &backup);
+            let version = backup::verify(&path)
+                .await
+                .with_context(|| format!("{} is not a usable backup", path.display()))?;
+            println!("{} is intact (database version {version}).", path.display());
+        }
+        BackupCommand::Restore { backup } => {
+            let path = backup::find(config, &backup);
+            let replaced = backup::restore(config, &path).await?;
+            println!("Restored {}.", path.display());
+            if let Some(replaced) = replaced {
+                println!("The replaced database is kept as {}.", replaced.display());
+            }
+        }
+    }
+    Ok(())
+}
+
 async fn serve(config: Config) -> anyhow::Result<()> {
     let pool = db::connect(&config).await?;
     let listener = tokio::net::TcpListener::bind(config.listen)
@@ -124,6 +201,7 @@ async fn serve(config: Config) -> anyhow::Result<()> {
         tracing::error!(error = %e, "working out earlier bank balances failed");
     }
     ferrofolio_server::market::spawn_scheduler(state.clone());
+    backup::spawn_scheduler(state.clone());
     ferrofolio_server::update::spawn_checker(state.clone());
     ferrofolio_server::bookings::spawn_scheduler(state.clone());
     ferrofolio_server::enable_banking::spawn_scheduler(state.clone());
