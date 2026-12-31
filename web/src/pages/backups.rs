@@ -66,14 +66,13 @@ fn schedule(interval_seconds: Option<u64>, keep: u32) -> String {
 }
 
 #[component]
-pub fn BackupsCard() -> impl IntoView {
+pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
     let state = RwSignal::new(None::<Backups>);
     let error = RwSignal::new(None::<Problem>);
     let busy = RwSignal::new(false);
     let done = RwSignal::new(false);
     let shown = RwSignal::new(FIRST_ROWS);
     let chosen = RwSignal::new(None::<Backup>);
-    let restoring = RwSignal::new(false);
     let restored = RwSignal::new(false);
     let load = move || async move {
         match api::get::<Backups>(PATH).await {

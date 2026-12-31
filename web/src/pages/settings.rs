@@ -35,6 +35,8 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
         .get_untracked()
         .is_some_and(|(_, info)| info.auth.passkeys)
         && passkey::supported();
+    // A new language rebuilds the page, which would lose the result.
+    let restoring = RwSignal::new(false);
     view! {
         <h1 class="text-2xl font-semibold tracking-tight">{t!("Settings")}</h1>
         <div class="grid gap-6 lg:grid-cols-2">
@@ -44,11 +46,11 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 {portfolio.map(|p| view! { <ExportCard portfolio=p /> })}
             </div>
             <div class="grid content-start gap-6">
-                <LanguageCard />
+                <LanguageCard disabled=restoring />
                 <CreatePortfolioCard />
                 <Show when=move || is_admin>
                     <Invitations />
-                    {(!demo).then(|| view! { <super::backups::BackupsCard /> })}
+                    {(!demo).then(|| view! { <super::backups::BackupsCard restoring /> })}
                 </Show>
                 <super::about::AboutCard />
             </div>
@@ -59,7 +61,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
 const LANGUAGE: &str = "language";
 
 #[component]
-fn LanguageCard() -> impl IntoView {
+fn LanguageCard(#[prop(into)] disabled: Signal<bool>) -> impl IntoView {
     let language = Session::get().language;
     let code = |l: Language| l.code().to_owned();
     let value = RwSignal::new(language.get_untracked().map_or_else(String::new, code));
@@ -84,7 +86,7 @@ fn LanguageCard() -> impl IntoView {
             </CardHeader>
             <CardContent>
                 <Field label=t!("Language of the web UI") r#for=LANGUAGE>
-                    <Select id=LANGUAGE value options />
+                    <Select id=LANGUAGE value options disabled />
                 </Field>
             </CardContent>
         </Card>
