@@ -4,8 +4,9 @@ name: Docker images
 #   push to main   -> :sha-<commit>, and :edge if it is still the head of main
 #   release 0.3.0  -> :0.3.0, and :0.3, :0 and :latest unless a newer release
 #                     exists
-#   pull request   -> build only, nothing is published; and only when the
-#                     Dockerfiles or the dependencies change. Changes are
+#   pull request   -> build only, nothing is published; called by ci.yml when
+#                     .github/changed-areas.sh selects them, mainly for the
+#                     Dockerfiles and the dependencies. Other changes are
 #                     tried out in the Cloudflare Workers preview instead.
 # Releases are made by release.yml (release-please), which calls this
 # workflow with the version and the tagged commit, so each release has one
@@ -16,13 +17,13 @@ on:
   workflow_call:
     inputs:
       version:
-        description: Release version without the leading v, e.g. 0.3.0
+        description: Release version without the leading v, e.g. 0.3.0; empty for a pull request
         type: string
-        required: true
+        required: false
       sha:
         description: Commit the release tag points at
         type: string
-        required: true
+        required: false
   workflow_dispatch:
     inputs:
       version:
@@ -31,15 +32,6 @@ on:
         required: true
   push:
     branches: [main]
-  pull_request:
-    paths:
-      - docker/**
-      - .dockerignore
-      - Cargo.lock
-      - "**/Cargo.toml"
-      - rust-toolchain.toml
-      - web/Trunk.toml
-      - .github/workflows/docker.yml
 
 permissions:
   contents: read
