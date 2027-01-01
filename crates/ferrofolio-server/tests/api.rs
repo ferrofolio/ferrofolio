@@ -3539,9 +3539,11 @@ async fn admins_list_and_make_backups() {
     assert_eq!(list["last_failure"], Value::Null);
     let file = s.dir.join("backups").join(made.body["name"].as_str().unwrap());
     assert_eq!(
-        std::fs::metadata(file).unwrap().len(),
+        std::fs::metadata(&file).unwrap().len(),
         made.body["size_bytes"].as_u64().unwrap()
     );
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(s.get(PATH, &admin).await.body["last_failure"], Value::Null);
 }
 
 #[tokio::test]

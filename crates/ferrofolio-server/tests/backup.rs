@@ -147,7 +147,12 @@ async fn scheduled_backups_keep_to_the_interval_and_the_number() {
         std::fs::write(dir.join(name), "").unwrap();
     }
 
-    assert_eq!(backup::run_due(&pool, &config, day).await.unwrap(), day);
+    assert_eq!(
+        backup::run_due(&pool, &config, &backup::Status::default(), day)
+            .await
+            .unwrap(),
+        day
+    );
     let left: Vec<String> = backup::list(&config)
         .unwrap()
         .iter()
@@ -159,7 +164,9 @@ async fn scheduled_backups_keep_to_the_interval_and_the_number() {
     assert!(left.contains(&old[3].to_owned()) && left.contains(&old[4].to_owned()));
     assert!(dir.join("notes.txt").exists());
 
-    let wait = backup::run_due(&pool, &config, day).await.unwrap();
+    let wait = backup::run_due(&pool, &config, &backup::Status::default(), day)
+        .await
+        .unwrap();
     assert!(!wait.is_zero() && wait < day);
     assert_eq!(backup::list(&config).unwrap().len(), 4);
     pool.close().await;
@@ -393,9 +400,14 @@ async fn backups_from_the_future_do_not_push_out_the_others() {
     ] {
         std::fs::write(dir.join(name), "").unwrap();
     }
-    backup::run_due(&pool, &config, Duration::from_secs(3600))
-        .await
-        .unwrap();
+    backup::run_due(
+        &pool,
+        &config,
+        &backup::Status::default(),
+        Duration::from_secs(3600),
+    )
+    .await
+    .unwrap();
     let left = backup::list(&config).unwrap();
     assert_eq!(left.len(), 2);
     assert_eq!(left[1].name(), yesterday);
@@ -429,7 +441,11 @@ async fn servers_that_share_the_data_make_one_scheduled_backup() {
     let day = Duration::from_secs(86_400);
     let runs = [(); 4].map(|()| {
         let (pool, config) = (pool.clone(), config.clone());
-        tokio::spawn(async move { backup::run_due(&pool, &config, day).await.unwrap() })
+        tokio::spawn(async move {
+            backup::run_due(&pool, &config, &backup::Status::default(), day)
+                .await
+                .unwrap()
+        })
     });
     let mut made = 0;
     for run in runs {

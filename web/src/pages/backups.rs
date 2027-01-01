@@ -88,12 +88,10 @@ pub fn BackupsCard() -> impl IntoView {
             if busy.is_disposed() {
                 return;
             }
+            load().await;
             match res {
-                Ok(_) => {
-                    load().await;
-                    let _ = done.try_set(true);
-                }
-                Err(e) => error.set(Some(e.into())),
+                Ok(_) => drop(done.try_set(true)),
+                Err(e) => drop(error.try_set(Some(e.into()))),
             }
             let _ = busy.try_set(false);
         });
