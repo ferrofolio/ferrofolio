@@ -6,18 +6,31 @@
 //! for writes.
 //!
 //! No request uses the browser's cache: a page that a proxy sent in place of
-//! an answer while the backend was starting would otherwise stay there.
+//! an answer while the backend was starting would otherwise stay there. What
+//! can be read without a connection is kept by [`crate::offline`].
 
 use crate::t;
 use std::cell::{Cell, RefCell};
 
+use ferrofolio_types::SystemInfo;
+use ferrofolio_types::auth::User;
+use ferrofolio_types::portfolio::Portfolio;
 use ferrofolio_types::version::BuildInfo;
 use gloo_net::http::{Method, Request, RequestBuilder, Response};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use web_sys::{RequestCache, RequestCredentials};
+use web_sys::{AbortSignal, RequestCache, RequestCredentials};
 
+use crate::offline;
 use crate::problem::{Answer, Sent, api_base, bad_config, excerpt, position};
+
+const SYSTEM: &str = "/api/v1/system";
+const ME: &str = "/api/v1/auth/me";
+const PORTFOLIOS: &str = "/api/v1/portfolios";
+/// Without a VPN, requests to a server at home often get no answer at all.
+const REACH_TIMEOUT_MS: u32 = 4_000;
+/// Only used where a kept answer can take over.
+const TIMEOUT_MS: u32 = 6_000;
 
 /// `code` of answers that did not come from the backend.
 pub const FOREIGN: &str = "foreign";
@@ -81,6 +94,19 @@ impl Error {
         }
     }
 
+    fn not_kept() -> Self {
+        Self {
+            status: 0,
+            code: "network".into(),
+            title: t!("No connection to the server"),
+            message: t!(
+                "This has not been loaded on this device yet and is not available without a connection."
+            )
+            .into(),
+            details: None,
+        }
+    }
+
     /// The backend knows no session, as opposed to a proxy's own 401.
     pub fn is_unauthorized(&self) -> bool {
         self.status == 401 && self.code != FOREIGN
@@ -90,6 +116,16 @@ impl Error {
     /// same.
     pub fn is_unanswered(&self) -> bool {
         self.status == 0 || self.code == FOREIGN
+    }
+
+    /// Neither the backend nor anything that speaks for it was reached. A
+    /// proxy that refuses access is something else.
+    pub fn is_down(&self) -> bool {
+        match self.code.as_str() {
+            "network" => true,
+            FOREIGN => matches!(self.status, 404 | 502..=504 | 520..=524 | 530),
+            _ => false,
+        }
     }
 
     /// The backend says that this login cannot see what was asked for.
@@ -126,10 +162,31 @@ async fn answer(sent: &Sent, res: Response) -> Result<Answer, Error> {
 }
 
 async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent, Answer), Error> {
+    send_within(method, path, body, None).await
+}
+
+/// Deletes what is kept if the session has ended, unless someone has signed in
+/// since the request was sent.
+async fn refused(error: Error, asked: u32) -> Error {
+    if error.is_unauthorized() && error.code == "unauthorized" && asked == offline::generation() {
+        offline::forget().await;
+    }
+    error
+}
+
+async fn send_within(
+    method: Method,
+    path: &str,
+    body: Option<String>,
+    timeout_ms: Option<u32>,
+) -> Result<(Sent, Answer), Error> {
     let url = format!("{}{path}", base().await?);
     let sent = sent(method.as_ref(), &url);
+    let asked = offline::generation();
+    let timeout = timeout_ms.map(AbortSignal::timeout_with_u32);
     let builder = RequestBuilder::new(&url)
         .method(method)
+        .abort_signal(timeout.as_ref())
         .cache(RequestCache::NoStore)
         .credentials(RequestCredentials::Include)
         .header("X-Ferrofolio-Csrf", "1");
@@ -146,9 +203,10 @@ async fn send(method: Method, path: &str, body: Option<String>) -> Result<(Sent,
     let answer = answer(&sent, res).await?;
     if ok && !answer.is_page() {
         REACHED.with(|r| r.set(true));
+        offline::set_unreachable(false);
         Ok((sent, answer))
     } else {
-        Err(sent.failure(&answer))
+        Err(refused(sent.failure(&answer), asked).await)
     }
 }
 
@@ -161,8 +219,117 @@ fn encode<B: Serialize>(body: &B) -> Result<String, Error> {
         .map_err(|e| Error::browser(t!("Your input could not be sent."), e.to_string()))
 }
 
+/// Falls back to the last answer kept on this device while the backend cannot
+/// be reached.
 pub async fn get<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
-    decode(send(Method::GET, path, None).await?)
+    let kept = if offline::is_kept(path) {
+        offline::find(path).await
+    } else {
+        None
+    };
+    let usable = || {
+        let kept = kept.as_ref().filter(|kept| kept.is_current())?;
+        let value = serde_json::from_str(&kept.text).ok()?;
+        offline::shown(kept);
+        Some(value)
+    };
+    if offline::is_unreachable() {
+        return usable().ok_or_else(Error::not_kept);
+    }
+    let asked = offline::generation();
+    let timeout = match path {
+        SYSTEM => REACH_TIMEOUT_MS,
+        _ => TIMEOUT_MS,
+    };
+    let mut result = send_within(Method::GET, path, None, kept.as_ref().map(|_| timeout)).await;
+    // Slow is not the same as out of reach.
+    if kept.is_some()
+        && path != SYSTEM
+        && result.as_ref().is_err_and(|e| e.status == 0)
+        && is_reachable().await
+    {
+        result = send(Method::GET, path, None).await;
+    }
+    match result {
+        Ok(answered) => decode_and_keep(path, asked, answered),
+        Err(e) if e.is_down() => match usable() {
+            Some(value) => {
+                offline::set_unreachable(true);
+                Ok(value)
+            }
+            None => Err(e),
+        },
+        Err(e) => {
+            if e.is_out_of_reach() && asked == offline::generation() {
+                offline::drop_kept(path);
+            }
+            Err(e)
+        }
+    }
+}
+
+/// Never answers with what was kept, for decisions that need the present state.
+pub async fn get_live<T: DeserializeOwned>(path: &str) -> Result<T, Error> {
+    let asked = offline::generation();
+    decode_and_keep(path, asked, send(Method::GET, path, None).await?)
+}
+
+fn decode_and_keep<T: DeserializeOwned>(
+    path: &str,
+    asked: u32,
+    answered: (Sent, Answer),
+) -> Result<T, Error> {
+    let text = answered.1.body.clone();
+    let value = decode(answered)?;
+    if offline::is_kept(path) {
+        offline::keep(path, &text, asked);
+    }
+    Ok(value)
+}
+
+/// Ends the session. Never waits long, so it says soon if that failed.
+pub async fn sign_out() -> Result<(), Error> {
+    let body = Some("{}".into());
+    send_within(Method::POST, "/api/v1/auth/logout", body, Some(TIMEOUT_MS))
+        .await
+        .map(|_| ())
+}
+
+/// Keeps the list as it is after portfolios were added or left. `asked` is the
+/// generation before that change.
+pub fn keep_portfolios(list: &[Portfolio], asked: u32) {
+    if let Ok(text) = serde_json::to_string(list) {
+        offline::keep(PORTFOLIOS, &text, asked);
+    }
+}
+
+/// Who is signed in. Asks again if someone has signed in through another window
+/// in the meantime, because the answer may be about the user before.
+pub async fn me() -> Result<User, Error> {
+    loop {
+        let asked = offline::generation();
+        let result = get(ME).await;
+        let overtaken = asked != offline::generation()
+            // A refusal changes the generation itself, but leaves no owner.
+            && (result.is_ok() || offline::has_owner());
+        if !overtaken {
+            return result;
+        }
+    }
+}
+
+/// Keeps what the app needs to open without a connection. The page loads both
+/// before a login, when nothing is kept yet.
+pub async fn keep_session() {
+    let _ = get::<SystemInfo>(SYSTEM).await;
+    let _ = get::<User>(ME).await;
+    let _ = get::<Vec<Portfolio>>(PORTFOLIOS).await;
+}
+
+pub async fn is_reachable() -> bool {
+    send_within(Method::GET, SYSTEM, None, Some(REACH_TIMEOUT_MS))
+        .await
+        .is_ok()
 }
 
 pub async fn post<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> Result<T, Error> {
@@ -181,10 +348,6 @@ pub async fn patch<B: Serialize, T: DeserializeOwned>(path: &str, body: &B) -> R
 }
 
 /// For endpoints that answer 204 No Content.
-pub async fn post_empty(path: &str) -> Result<(), Error> {
-    send(Method::POST, path, Some("{}".into())).await.map(|_| ())
-}
-
 pub async fn delete(path: &str) -> Result<(), Error> {
     send(Method::DELETE, path, None).await.map(|_| ())
 }
@@ -203,6 +366,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
     use wasm_bindgen::JsCast;
     let url = format!("{}{path}", base().await?);
     let sent = sent("GET", &url);
+    let asked = offline::generation();
     let res = RequestBuilder::new(&url)
         .method(Method::GET)
         .cache(RequestCache::NoStore)
@@ -217,7 +381,7 @@ pub async fn download(path: &str, filename: &str) -> Result<(), Error> {
         .get("content-type")
         .is_some_and(|t| t.starts_with("text/html"));
     if !res.ok() || is_page {
-        return Err(sent.failure(&answer(&sent, res).await?));
+        return Err(refused(sent.failure(&answer(&sent, res).await?), asked).await);
     }
     let bytes = res
         .binary()

@@ -22,7 +22,6 @@ use wasm_bindgen::JsCast;
 
 use super::banking::sleep;
 use super::detail::segmented_with;
-use crate::api;
 use crate::format::{
     example, parse_amount, percent as percent_text, short_amount, short_money, short_totals, symbol,
 };
@@ -31,6 +30,7 @@ use crate::ui::{
     Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input, Label, Select,
     Separator,
 };
+use crate::{api, offline};
 
 /// Between two tries to reach the server.
 const RETRY_MS: i32 = 5000;
@@ -304,6 +304,15 @@ impl Sync {
         (self.waiting.len() < before).then_some(reason)
     }
 
+    /// Shows what this device kept. Whether a change was saved is only decided
+    /// on what the server has now.
+    fn store_kept(&mut self, stored: State) {
+        if self.waiting.is_empty() {
+            self.stored = stored;
+        }
+        self.stale = true;
+    }
+
     /// Drops the changes that only made sense after one that failed.
     fn drop_followers(&mut self, failed: &Write) {
         let mut without = self.stored.clone();
@@ -442,12 +451,21 @@ impl Savings {
 
     /// Takes over what the server has. Changes on their way stay visible.
     pub fn replace(self, summary: Summary) {
+        self.take(summary, offline::is_shown());
+    }
+
+    fn take(self, summary: Summary, kept: bool) {
         if let Some(sync) = self.sync.try_get_value() {
             let stored = State {
                 accounts: summary.accounts.into_iter().map(sorted).collect(),
                 goals: summary.savings_goals.into_iter().map(|s| s.goal).collect(),
             };
-            let dropped = sync.borrow_mut().store(stored);
+            let dropped = if kept {
+                sync.borrow_mut().store_kept(stored);
+                None
+            } else {
+                sync.borrow_mut().store(stored)
+            };
             self.show(&sync.borrow());
             if let Some(reason) = dropped {
                 let _ = self.error.try_set(Some((self.pid, reason)));
@@ -597,7 +615,7 @@ impl Savings {
     /// Reads what the server has, once.
     async fn refresh(self) -> Result<(), api::Error> {
         let uri = format!("/api/v1/portfolios/{}/summary", self.pid);
-        self.replace(self.latest(async || api::get(&uri).await).await?);
+        self.take(self.latest(async || api::get_live(&uri).await).await?, false);
         Ok(())
     }
 
@@ -1998,6 +2016,26 @@ mod tests {
             (linked(&open.stored), linked(&open.shown())),
             (vec![1, 2], vec![1, 2])
         );
+    }
+
+    #[test]
+    fn a_kept_answer_does_not_decide_about_a_change() {
+        let mut open = sync(&[1], &[]);
+        open.push(link(&[1, 2]));
+        open.store_kept(sync(&[1, 2], &[]).stored);
+        assert!(open.stale);
+        assert_eq!((linked(&open.stored), open.waiting.len()), (vec![1], 1));
+    }
+
+    #[test]
+    fn a_change_made_on_a_kept_answer_waits_for_the_server() {
+        let mut open = sync(&[1], &[]);
+        open.store_kept(sync(&[1, 2], &[]).stored);
+        assert_eq!(linked(&open.shown()), [1, 2]);
+        open.push(link(&[1]));
+        assert!(open.stale);
+        open.store(sync(&[2], &[]).stored);
+        assert!(matches!(open.next(), Some(Next::Dropped)));
     }
 
     #[test]

@@ -20,7 +20,7 @@ use crate::ui::{
     Badge, BadgeVariant, Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
     DeleteButton, ErrorAlert, Field, Input, PasswordInput, ProblemAlert, Select,
 };
-use crate::{Session, api, passkey};
+use crate::{Session, api, offline, passkey};
 
 #[component]
 pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
@@ -45,6 +45,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 <Show when=move || is_admin>
                     <Invitations />
                 </Show>
+                <offline::OfflineCard />
                 <super::about::AboutCard />
             </div>
         </div>
@@ -717,12 +718,14 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
     let portfolios = expect_context::<Portfolios>();
     let remove = move |uid: uuid::Uuid| {
         spawn_local(async move {
+            let asked = offline::generation();
             match api::delete(&format!("/api/v1/portfolios/{pid}/members/{uid}")).await {
                 Ok(()) if Some(uid) == me => {
                     // Left it: it is gone from the switcher, show another one.
                     portfolios.list.update(|l| l.retain(|p| p.id != pid));
                     let next = portfolios.list.with_untracked(|l| l.first().map(|p| p.id));
                     portfolios.selected.set(next);
+                    portfolios.list.with_untracked(|l| api::keep_portfolios(l, asked));
                 }
                 Ok(()) => members.update(|m| m.retain(|x| x.user.id != uid)),
                 Err(e) => error.set(Some(e.into())),

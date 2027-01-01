@@ -76,6 +76,8 @@ jobs:
         run: cargo test --workspace --exclude ferrofolio-web --locked
       - if: needs.changes.outputs.web == 'true'
         run: cargo test -p ferrofolio-web --locked
+      - if: needs.changes.outputs.web == 'true'
+        run: node --test web/tests/*.test.mjs
 
   # Also builds the web UI, with the same command as the web image.
   demo:
