@@ -12,7 +12,7 @@ use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
     CardTitle, ErrorAlert, Field, Input, Logo, ProblemAlert,
 };
-use crate::{Session, ThemeToggle, api};
+use crate::{Session, ThemeToggle, api, offline};
 
 /// The pages of the signed-in area. Each has its own URL fragment, so the
 /// browser's back button and bookmarks work.
@@ -374,21 +374,38 @@ pub fn Shell() -> impl IntoView {
         session.language.track();
         logout_error.set(None);
     });
-    let logout = Callback::new(move |_| {
-        let ask = t!("Some changes are not saved yet. Sign out anyway?");
-        if savings.unsaved() && !window().confirm_with_message(ask).unwrap_or(true) {
-            return;
-        }
-        spawn_local(async move {
-            // Only show the login page once the server has ended the session
-            // (or it had already expired); otherwise the cookie still works.
-            match api::post_empty("/api/v1/auth/logout").await {
-                Ok(()) => session.signed_out(),
-                Err(e) if e.is_unauthorized() => session.signed_out(),
-                Err(e) => logout_error.set(Some(Problem::from(e).prefixed(t!("Signing out failed")))),
+    let logout =
+        Callback::new(move |_| {
+            let ask = t!("Some changes are not saved yet. Sign out anyway?");
+            if savings.unsaved() && !window().confirm_with_message(ask).unwrap_or(true) {
+                return;
             }
+            spawn_local(async move {
+                // Only show the login page once the server has ended the session
+                // (or it had already expired); otherwise the cookie still works.
+                // What is kept goes first: without a connection the rest fails.
+                offline::forget().await;
+                let result = api::sign_out().await;
+                // Answers that arrived in between.
+                let deleted = offline::forget().await;
+                match result {
+                    Err(e) if !e.is_unauthorized() => {
+                        let prefix = if deleted {
+                            t!("Signing out failed; only the data stored on this device was deleted")
+                        } else {
+                            t!("Signing out failed, and the data stored on this device could not be deleted")
+                        };
+                        logout_error.set(Some(Problem::from(e).prefixed(prefix)));
+                    }
+                    _ => {
+                        session.farewell.set((!deleted).then(|| {
+                            Problem::from(offline::not_deleted()).prefixed(t!("You are signed out"))
+                        }));
+                        session.signed_out();
+                    }
+                }
+            });
         });
-    });
 
     let user_name = move || session.user.get().map(|u| u.display_name).unwrap_or_default();
     let nav = move |target: Section| {
@@ -560,11 +577,13 @@ pub fn CreatePortfolioCard(#[prop(optional)] first: bool) -> impl IntoView {
             base_currency: None,
         };
         spawn_local(async move {
+            let asked = offline::generation();
             match api::post::<_, Portfolio>("/api/v1/portfolios", &req).await {
                 Ok(p) => {
                     portfolios.selected.set(Some(p.id));
                     portfolios.list.update(|l| l.push(p));
                     name.set(String::new());
+                    portfolios.list.with_untracked(|l| api::keep_portfolios(l, asked));
                 }
                 Err(e) => error.set(Some(e.into())),
             }

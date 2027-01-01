@@ -50,7 +50,9 @@ use crate::app::AppState;
 use crate::auth::{CurrentUser, begin_immediate, new_token};
 use crate::error::{ApiResult, AppError, JsonBody, Quoted};
 use crate::portfolios::{authorize, base_currency};
-use crate::util::{MAX_FIGURE, from_db, is_plausible, now, parse_uuid, to_db};
+use crate::util::{
+    MAX_FIGURE, Timestamp, day_to_db, decimal_to_db, from_db, is_plausible, parse_uuid, to_db,
+};
 
 /// How long the user has to finish the login at the bank.
 const PENDING_SECS: i64 = 3600;
@@ -142,10 +144,6 @@ fn upstream(e: EbError) -> AppError {
 fn hash(s: &str) -> String {
     let digest = Sha256::digest(s.as_bytes());
     digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn timestamp(secs: Option<i64>) -> Option<DateTime<Utc>> {
-    secs.and_then(|s| DateTime::from_timestamp(s, 0))
 }
 
 /// The user at the keyboard, from the request headers.
@@ -253,9 +251,9 @@ type ConnectionRow = (
     String,
     String,
     String,
-    Option<i64>,
-    Option<i64>,
-    Option<i64>,
+    Option<Timestamp>,
+    Option<Timestamp>,
+    Option<Timestamp>,
     Option<String>,
 );
 
@@ -277,7 +275,7 @@ async fn load_connections(db: &sqlx::SqlitePool, portfolio_id: Uuid) -> ApiResul
     .bind(portfolio_id.to_string())
     .fetch_all(db)
     .await?;
-    let now = now();
+    let now = Timestamp::now();
     rows.into_iter()
         .map(
             |(id, provider, bank_name, bank_country, status, valid_until, last_sync, paused, last_error)| {
@@ -306,9 +304,9 @@ async fn load_connections(db: &sqlx::SqlitePool, portfolio_id: Uuid) -> ApiResul
                     bank_name,
                     bank_country,
                     status,
-                    valid_until: timestamp(valid_until),
-                    last_sync_at: timestamp(last_sync),
-                    paused_until: timestamp(paused.filter(|p| *p > now)),
+                    valid_until: valid_until.map(Into::into),
+                    last_sync_at: last_sync.map(Into::into),
+                    paused_until: paused.filter(|p| *p > now).map(Into::into),
                     last_error,
                 })
             },
@@ -346,7 +344,14 @@ fn callback_url(state: &AppState) -> ApiResult<String> {
     ))
 }
 
-type AppRow = (String, Option<String>, Option<String>, String, Option<bool>, i64);
+type AppRow = (
+    String,
+    Option<String>,
+    Option<String>,
+    String,
+    Option<bool>,
+    Timestamp,
+);
 
 fn app_view(redirect_url: &str, row: AppRow) -> EnableBankingApp {
     let (app_id, name, environment, redirect_urls, active, checked_at) = row;
@@ -357,7 +362,7 @@ fn app_view(redirect_url: &str, row: AppRow) -> EnableBankingApp {
         environment,
         active,
         redirect_registered: urls.iter().any(|u| u == redirect_url),
-        checked_at: timestamp(Some(checked_at)).unwrap_or_else(Utc::now),
+        checked_at: checked_at.into(),
     }
 }
 
@@ -392,6 +397,10 @@ pub async fn get_app(
     Ok(Json(EnableBankingSetup { redirect_url, app }))
 }
 
+/// An 8192-bit key takes about 6400 bytes. Signing takes about eight times as
+/// long with each doubling, so a huge key could keep the server busy.
+const MAX_KEY_LEN: usize = 8 * 1024;
+
 /// Saves the current user's Enable Banking application. Enable Banking is
 /// asked first which application the id and key open; a refused pair
 /// changes nothing. Without a key, the saved one is checked again.
@@ -425,6 +434,9 @@ pub async fn save_app(
         .map(|k| k.trim().replace("\r\n", "\n"))
         .filter(|k| !k.is_empty())
     {
+        Some(key) if key.len() > MAX_KEY_LEN => {
+            return Err(AppError::invalid("private key: the key is too large"));
+        }
         Some(key) => key,
         None => {
             let saved: Option<(String,)> =
@@ -446,7 +458,7 @@ pub async fn save_app(
         ),
         other => upstream(other),
     })?;
-    let checked_at = now();
+    let checked_at = Timestamp::now();
     let saved = sqlx::query(
         "INSERT INTO enable_banking_apps
              (user_id, app_id, private_key, name, environment, redirect_urls, active, checked_at)
@@ -587,7 +599,7 @@ pub async fn start_connection(
         .await
         .map_err(upstream)?;
     sqlx::query("DELETE FROM bank_connections WHERE status = 'pending' AND created_at < ?")
-        .bind(now() - PENDING_SECS)
+        .bind(Timestamp::now().plus_secs(-PENDING_SECS))
         .execute(&state.db)
         .await?;
     let connection_id = Uuid::now_v7();
@@ -613,7 +625,7 @@ pub async fn start_connection(
             .map_err(anyhow::Error::from)?,
     )
     .bind(user.id.to_string())
-    .bind(now())
+    .bind(Timestamp::now())
     .bind(user.id.to_string())
     .bind(&app_id)
     .execute(&state.db)
@@ -686,7 +698,7 @@ pub async fn callback(
          RETURNING id, portfolio_id, return_to",
     )
     .bind(hash(token))
-    .bind(now() - PENDING_SECS)
+    .bind(Timestamp::now().plus_secs(-PENDING_SECS))
     .fetch_optional(&state.db)
     .await?;
     let Some((connection_id, portfolio_id, return_to)) = pending else {
@@ -788,7 +800,7 @@ async fn link(
         .access
         .as_ref()
         .and_then(|a| a.valid_until)
-        .map(|v| v.timestamp());
+        .map(Timestamp::from);
     sqlx::query(
         "UPDATE bank_connections SET status = 'active', session_id = ?, valid_until = ?, return_to = NULL
          WHERE id = ?",
@@ -1018,17 +1030,17 @@ pub(crate) struct Consent {
     bank_name: String,
     session_id: String,
     status: String,
-    valid_until: Option<i64>,
+    valid_until: Option<Timestamp>,
 }
 
 impl Consent {
     /// What to tell the user when it could not be ended: nothing if it ran
     /// out or was revoked before.
     fn left_open(self) -> Option<OpenConsent> {
-        let over = self.status == "expired" || self.valid_until.is_some_and(|v| v <= now());
+        let over = self.status == "expired" || self.valid_until.is_some_and(|v| v <= Timestamp::now());
         (!over).then(|| OpenConsent {
             bank_name: self.bank_name,
-            valid_until: timestamp(self.valid_until),
+            valid_until: self.valid_until.map(Into::into),
         })
     }
 }
@@ -1225,8 +1237,8 @@ async fn record_history(
         )
         .bind(Uuid::now_v7().to_string())
         .bind(account_id)
-        .bind(day_text(*day))
-        .bind(amount.normalize().to_string())
+        .bind(day_to_db(*day))
+        .bind(decimal_to_db(*amount))
         .execute(&mut *db)
         .await?;
     }
@@ -1348,10 +1360,6 @@ async fn stored_changes(
     Ok(daily_changes(bookings))
 }
 
-fn day_text(d: NaiveDate) -> String {
-    d.format("%Y-%m-%d").to_string()
-}
-
 fn parse_day(s: Option<&str>) -> Option<NaiveDate> {
     s.and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
 }
@@ -1365,11 +1373,11 @@ pub async fn sync_connection(
     type Row = (
         String,
         Option<String>,
-        Option<i64>,
+        Option<Timestamp>,
         String,
         String,
         Option<String>,
-        i64,
+        Timestamp,
     );
     let row: Option<Row> = sqlx::query_as(
         "SELECT status, session_id, valid_until, portfolio_id, created_by, psu_headers, created_at
@@ -1390,7 +1398,7 @@ pub async fn sync_connection(
     }
     let psu = psu.and_then(|p| p.for_bank(required_psu(psu_headers.as_deref()).as_deref()));
     let psu = psu.as_ref();
-    if status == "expired" || valid_until.is_some_and(|v| v <= now()) {
+    if status == "expired" || valid_until.is_some_and(|v| v <= Timestamp::now()) {
         mark(
             state,
             connection_id,
@@ -1412,7 +1420,7 @@ pub async fn sync_connection(
             return Err(e);
         }
     };
-    let just_connected = now() - connected_at < WHOLE_HISTORY_SECS;
+    let just_connected = Timestamp::now().secs_since(connected_at) < WHOLE_HISTORY_SECS;
     match read(state, &eb, connection_id, psu, just_connected).await {
         Ok(report) => {
             sqlx::query(
@@ -1421,7 +1429,7 @@ pub async fn sync_connection(
                      last_error = CASE status WHEN 'expired' THEN last_error END
                  WHERE id = ?",
             )
-            .bind(now())
+            .bind(Timestamp::now())
             .bind(connection_id)
             .execute(&state.db)
             .await?;
@@ -1436,7 +1444,7 @@ pub async fn sync_connection(
                         connection_id,
                         None,
                         Some(&message),
-                        Some(now() + RATE_LIMIT_PAUSE_SECS),
+                        Some(Timestamp::now().plus_secs(RATE_LIMIT_PAUSE_SECS)),
                     )
                     .await?
                 }
@@ -1457,7 +1465,7 @@ async fn mark(
     connection_id: &str,
     status: Option<&str>,
     error: Option<&str>,
-    paused_until: Option<i64>,
+    paused_until: Option<Timestamp>,
 ) -> ApiResult<()> {
     sqlx::query(
         "UPDATE bank_connections SET status = COALESCE(?, status), last_error = ?,
@@ -1545,8 +1553,8 @@ async fn read(
             )
             .bind(Uuid::now_v7().to_string())
             .bind(&account_id)
-            .bind(day_text(day))
-            .bind(amount.normalize().to_string())
+            .bind(day_to_db(day))
+            .bind(decimal_to_db(amount))
             .bind(&link_id)
             .bind(&account_id)
             .execute(&mut *tx)
@@ -1557,7 +1565,7 @@ async fn read(
             // The bank's balance already contains that day's bookings.
             sqlx::query("UPDATE bookings SET balance_applied = 0 WHERE account_id = ? AND day = ?")
                 .bind(&account_id)
-                .bind(day_text(day))
+                .bind(day_to_db(day))
                 .execute(&mut *tx)
                 .await?;
             tx.commit().await?;
@@ -1598,7 +1606,7 @@ async fn read(
                  history_complete = MAX(history_complete, ?)
              WHERE id = ? AND account_id = ?",
         )
-        .bind(latest.map(day_text))
+        .bind(latest.map(day_to_db))
         .bind(closing.is_some())
         .bind(complete)
         .bind(&link_id)
@@ -1633,8 +1641,8 @@ async fn read(
             .bind(Uuid::now_v7().to_string())
             .bind(&account_id)
             .bind(to_db(&b.kind))
-            .bind(day_text(b.day))
-            .bind(b.amount.abs().to_string())
+            .bind(day_to_db(b.day))
+            .bind(decimal_to_db(b.amount.abs()))
             .bind(&b.note)
             .bind(&b.id)
             .bind(&b.counterparty)
@@ -1654,7 +1662,7 @@ async fn read(
                 let last: Option<String> =
                     sqlx::query_scalar("SELECT MAX(as_of) FROM balances WHERE account_id = ? AND as_of < ?")
                         .bind(&account_id)
-                        .bind(day_text(day))
+                        .bind(day_to_db(day))
                         .fetch_one(&mut *tx)
                         .await?;
                 let last = parse_day(last.as_deref());
@@ -1669,10 +1677,12 @@ async fn read(
     Ok(report)
 }
 
-/// When a row was stored, in seconds, by the time in its id.
-fn stored_at(id: &str) -> ApiResult<Option<i64>> {
+/// When a row was stored, by the time in its id.
+fn stored_at(id: &str) -> ApiResult<Option<Timestamp>> {
     let timestamp = parse_uuid(id)?.get_timestamp();
-    Ok(timestamp.and_then(|t| i64::try_from(t.to_unix().0).ok()))
+    Ok(timestamp
+        .and_then(|t| DateTime::from_timestamp(i64::try_from(t.to_unix().0).ok()?, 0))
+        .map(Timestamp::from))
 }
 
 /// Works out earlier balances of accounts connected by a version that did
@@ -1683,7 +1693,7 @@ pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
         String,
         Option<String>,
         Option<String>,
-        Option<i64>,
+        Option<Timestamp>,
         String,
         String,
         String,
@@ -1727,7 +1737,7 @@ pub async fn backfill_history(db: &sqlx::SqlitePool) -> ApiResult<()> {
             last_sync_at.is_some_and(|at| read_at <= at) || last_booking.is_some_and(|id| id > balance_id);
         // Bookings stored much later were not part of the balance yet.
         let outdated = match last_until_then {
-            Some(id) => stored_at(&id)?.is_none_or(|at| at > read_at + BOOKINGS_FOLLOW_SECS),
+            Some(id) => stored_at(&id)?.is_none_or(|at| at > read_at.plus_secs(BOOKINGS_FOLLOW_SECS)),
             None => false,
         };
         if !bookings_read || outdated {
@@ -1762,7 +1772,7 @@ pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {
          WHERE status IN ('active', 'error') AND session_id IS NOT NULL
            AND (paused_until IS NULL OR paused_until <= ?)",
     )
-    .bind(now())
+    .bind(Timestamp::now())
     .fetch_all(&state.db)
     .await?;
     let mut ok = 0;
@@ -1817,8 +1827,16 @@ mod tests {
             status: "active".into(),
             valid_until,
         };
-        assert!(consent(Some(now() - 1)).left_open().is_none());
-        assert!(consent(Some(now() + 60)).left_open().is_some());
+        assert!(
+            consent(Some(Timestamp::now().plus_secs(-1)))
+                .left_open()
+                .is_none()
+        );
+        assert!(
+            consent(Some(Timestamp::now().plus_secs(60)))
+                .left_open()
+                .is_some()
+        );
         assert!(consent(None).left_open().is_some());
     }
 

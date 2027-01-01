@@ -17,8 +17,8 @@ use crate::api;
 use crate::format::{date_format, day_format, edit_amount, example, money, number, parse_amount, percent};
 use crate::problem::Problem;
 use crate::ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, DeleteButton, ErrorAlert, Field, Input, LongList, Select,
+    AmountInput, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription,
+    CardHeader, CardTitle, DeleteButton, ErrorAlert, Field, Input, LongList, Select,
 };
 
 /// The inline forms of the master data, interest and bookings cards, kept at
@@ -262,7 +262,7 @@ fn InterestForm(
     };
     view! {
         <form class="bg-muted/40 grid gap-3 rounded-md border p-3 sm:grid-cols-2 sm:items-end" on:submit=submit>
-            <Field label=t!("Interest rate (% p.a.)") r#for="int_rate"><Input id="int_rate" value=rate placeholder=example("2.75") required=true /></Field>
+            <Field label=t!("Interest rate (% p.a.)") r#for="int_rate"><AmountInput id="int_rate" value=rate placeholder=example("2.75") required=true /></Field>
             <Field label=t!("Credited") r#for="int_interval"><Select id="int_interval" value=interval options=options /></Field>
             <div class="grid gap-1 sm:col-span-2">
                 {checkbox("int_auto", t!("Book interest automatically"), auto)}
@@ -492,9 +492,9 @@ fn BookingForm(
         <form class="bg-muted/40 mb-2 grid gap-3 rounded-md border p-3 sm:grid-cols-4 sm:items-end" on:submit=submit>
             <Field label=t!("Type") r#for="bk_kind"><Select id="bk_kind" value=kind options=options /></Field>
             <Field label=t!("Date (empty = today)") r#for="bk_date"><Input id="bk_date" kind="date" value=date /></Field>
-            <Field label=t!("Amount ({currency})", currency) r#for="bk_amount"><Input id="bk_amount" value=total placeholder=example("42.17") required=true /></Field>
+            <Field label=t!("Amount ({currency})", currency) r#for="bk_amount"><AmountInput id="bk_amount" value=total placeholder=example("42.17") required=true /></Field>
             <Show when=is_interest fallback=|| view! { <div class="hidden sm:block"></div> }>
-                <Field label=t!("Taxes") r#for="bk_taxes"><Input id="bk_taxes" value=taxes placeholder="0" /></Field>
+                <Field label=t!("Taxes") r#for="bk_taxes"><AmountInput id="bk_taxes" value=taxes placeholder="0" /></Field>
             </Show>
             <div class="sm:col-span-2"><Field label=t!("Note") r#for="bk_note"><Input id="bk_note" value=note /></Field></div>
             <div class="sm:col-span-2">{checkbox("bk_update", t!("Adjust the balance"), update)}</div>

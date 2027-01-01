@@ -3,10 +3,12 @@
 mod api;
 mod format;
 mod i18n;
+mod offline;
 mod pages;
 mod passkey;
 mod problem;
 mod ui;
+mod update;
 
 use ferrofolio_types::SystemInfo;
 use ferrofolio_types::auth::User;
@@ -31,6 +33,8 @@ pub struct Session {
     pub user: RwSignal<Option<User>>,
     pub system: RwSignal<Option<(String, SystemInfo)>>,
     pub language: LanguageChoice,
+    /// Shown on the login page after signing out.
+    pub farewell: RwSignal<Option<Problem>>,
 }
 
 impl Session {
@@ -41,6 +45,7 @@ impl Session {
     /// Called when the backend says the session is gone.
     pub fn signed_out(&self) {
         self.user.set(None);
+        offline::reset_shown();
     }
 }
 
@@ -69,11 +74,13 @@ fn App() -> impl IntoView {
         user: RwSignal::new(None),
         system: RwSignal::new(None),
         language: LanguageChoice::load(),
+        farewell: RwSignal::new(None),
     };
     provide_context(session);
     let (state, set_state) = signal(Loading::Pending);
 
     spawn_local(async move {
+        offline::return_from_sign_in().await;
         let system: Result<SystemInfo, api::Error> = api::get("/api/v1/system").await;
         let base = api::base().await;
         match (system, base) {
@@ -83,8 +90,11 @@ fn App() -> impl IntoView {
                 return;
             }
         }
-        match api::get::<User>("/api/v1/auth/me").await {
-            Ok(user) => session.user.set(Some(user)),
+        match api::me().await {
+            Ok(user) => {
+                offline::claim(user.id).await;
+                session.user.set(Some(user));
+            }
             Err(e) if e.is_unauthorized() => {}
             Err(e) => {
                 set_state.set(Loading::Failed(e.title, e.into()));
@@ -96,6 +106,7 @@ fn App() -> impl IntoView {
 
     view! {
         <div class="min-h-screen">
+            <offline::OfflineNotice />
             {move || match state.get() {
                 Loading::Pending => view! { <Centered title=t!("Connecting to the backend …") /> }.into_any(),
                 Loading::Failed(title, problem) => view! { <Centered title problem /> }.into_any(),
@@ -108,6 +119,7 @@ fn App() -> impl IntoView {
                     </Show>
                 }.into_any(),
             }}
+            <update::UpdateNotice />
         </div>
     }
 }
