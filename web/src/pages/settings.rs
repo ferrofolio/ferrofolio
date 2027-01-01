@@ -26,6 +26,10 @@ use crate::{Session, api, offline, passkey};
 pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
     let session = Session::get();
     let is_admin = session.user.get_untracked().is_some_and(|u| u.is_admin);
+    let demo = session
+        .system
+        .get_untracked()
+        .is_some_and(|(_, info)| info.demo.is_some());
     let passkeys = session
         .system
         .get_untracked()
@@ -44,6 +48,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 <CreatePortfolioCard />
                 <Show when=move || is_admin>
                     <Invitations />
+                    {(!demo).then(|| view! { <super::backups::BackupsCard /> })}
                 </Show>
                 <offline::OfflineCard />
                 <super::about::AboutCard />

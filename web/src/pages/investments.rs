@@ -134,10 +134,22 @@ pub fn source_label(source: &str) -> &str {
 
 /// `18 Dec 17:35` in the browser's time zone.
 pub fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+    let local = in_browser_zone(t);
+    format!("{} {}", local.format(day_format()), local.format("%H:%M"))
+}
+
+/// `18 Dec 2026, 17:35` in the browser's time zone.
+pub fn local_date_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+    let local = in_browser_zone(t);
+    format!("{}, {}", local.format(date_format()), local.format("%H:%M"))
+}
+
+fn in_browser_zone(
+    t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>,
+) -> ferrofolio_types::DateTime<ferrofolio_types::Utc> {
     let offset = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t.timestamp_millis() as f64))
         .get_timezone_offset();
-    let local = *t - chrono::TimeDelta::minutes(offset as i64);
-    format!("{} {}", local.format(day_format()), local.format("%H:%M"))
+    *t - chrono::TimeDelta::minutes(offset as i64)
 }
 
 fn refresh_error(e: &str) -> String {

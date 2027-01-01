@@ -418,7 +418,7 @@ fn without_query(url: &str) -> &str {
     url.split(['?', '#']).next().unwrap_or_default()
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     text.split(|c: char| c.is_whitespace() || c.is_control())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
@@ -496,6 +496,14 @@ pub fn backend_message(message: &str) -> Problem {
         (
             "this account has no password",
             t!("This account has no password."),
+        ),
+        (
+            "a backup is already being made",
+            t!("A backup is already being made."),
+        ),
+        (
+            "an in-memory database cannot be backed up",
+            t!("This database is only kept in memory and cannot be backed up."),
         ),
         (
             "viewers can only read this portfolio",
