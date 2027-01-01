@@ -3549,6 +3549,33 @@ async fn admins_list_and_make_backups() {
 }
 
 #[tokio::test]
+async fn only_one_backup_is_made_at_a_time() {
+    const PATH: &str = "/api/v1/admin/backups";
+    let s = TestServer::new(&[]).await;
+    let admin = s.user("alice", None).await;
+    let dir = s.dir.join("backups");
+    std::fs::create_dir(&dir).unwrap();
+    // Keeps the backup that is admitted from finishing.
+    let lock = std::fs::File::create(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let mut first = std::pin::pin!(s.post(PATH, Some(&admin), json!({})));
+    let mut second = std::pin::pin!(s.post(PATH, Some(&admin), json!({})));
+    let (refused, admitted) = tokio::select! {
+        res = &mut first => (res, second),
+        res = &mut second => (res, first),
+    };
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(refused.body["message"], "a backup is already being made");
+    lock.unlock().unwrap();
+    let made = admitted.await;
+    assert_eq!(made.status, 201, "{}", made.body);
+
+    let list = s.get(PATH, &admin).await.body;
+    assert_eq!(list["backups"], json!([made.body]));
+    assert_eq!(list["last_failure"], Value::Null);
+}
+
+#[tokio::test]
 async fn a_demo_or_a_database_in_memory_has_no_backups() {
     const PATH: &str = "/api/v1/admin/backups";
     let s = TestServer::new(&[("DATABASE_URL", "sqlite::memory:")]).await;

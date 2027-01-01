@@ -78,7 +78,14 @@ pub fn BackupsCard() -> impl IntoView {
             return;
         }
         match result {
-            Ok(b) => state.set(Some(b)),
+            Ok(b) => {
+                let reported = state.with_untracked(|s| s.as_ref().and_then(|s| s.last_failure.clone()));
+                // The list now says why the attempt failed.
+                if b.last_failure.is_some() && b.last_failure != reported {
+                    error.set(None);
+                }
+                state.set(Some(b));
+            }
             Err(e) => error.update(|shown| {
                 shown.get_or_insert(e.into());
             }),
