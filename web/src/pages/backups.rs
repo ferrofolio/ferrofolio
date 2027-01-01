@@ -68,16 +68,20 @@ pub fn BackupsCard() -> impl IntoView {
     let busy = RwSignal::new(false);
     let done = RwSignal::new(false);
     let shown = RwSignal::new(FIRST_ROWS);
+    // Counts requests, so only the answer to the latest one is shown.
+    let generation = RwSignal::new(0_u32);
     let load = move || async move {
-        match api::get::<Backups>(PATH).await {
-            Ok(b) => {
-                let _ = state.try_set(Some(b));
-            }
-            Err(e) => {
-                error.try_update(|shown| {
-                    shown.get_or_insert(e.into());
-                });
-            }
+        generation.update(|g| *g += 1);
+        let asked = generation.get_untracked();
+        let result = api::get::<Backups>(PATH).await;
+        if generation.try_get_untracked() != Some(asked) {
+            return;
+        }
+        match result {
+            Ok(b) => state.set(Some(b)),
+            Err(e) => error.update(|shown| {
+                shown.get_or_insert(e.into());
+            }),
         }
     };
     spawn_local(load());
@@ -91,7 +95,10 @@ pub fn BackupsCard() -> impl IntoView {
                 return;
             }
             match res {
-                Ok(_) => done.set(true),
+                Ok(_) => {
+                    error.set(None);
+                    done.set(true);
+                }
                 Err(e) => error.set(Some(e.into())),
             }
             busy.set(false);
