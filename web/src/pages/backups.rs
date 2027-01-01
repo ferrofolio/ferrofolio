@@ -9,6 +9,7 @@ use super::investments::local_date_time;
 use super::login::focus;
 use super::settings::{CurrentPassword, CurrentPasswordField, existing_passkey, focus_later};
 use crate::format::decimal_text;
+use crate::offline::{self, not_deleted};
 use crate::problem::{Problem, one_line};
 use crate::ui::{
     Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
@@ -80,6 +81,7 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
     let shown = RwSignal::new(FIRST_ROWS);
     let chosen = RwSignal::new(None::<Backup>);
     let restored = RwSignal::new(false);
+    let not_forgotten = RwSignal::new(false);
     // Counts requests, so only the answer to the latest one is shown.
     let generation = RwSignal::new(0_u32);
     let load = move || async move {
@@ -163,6 +165,7 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
                     {move || restored.get().then(|| view! {
                         <div class="grid justify-items-start gap-3 text-sm">
                             <p>{t!("The backup has been restored. Everyone was signed out. Sign in again with the username and password or passkey from that time.")}</p>
+                            {not_forgotten.get_untracked().then(|| view! { <p>{not_deleted()}</p> })}
                             <Button on_click=Callback::new(|_| { let _ = window().location().reload(); })>{t!("Go to sign-in")}</Button>
                         </div>
                     })}
@@ -184,7 +187,7 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
                         </div>
                     }.into_any()
                 })}
-                {move || chosen.get().map(|backup| view! { <RestoreForm backup chosen busy=restoring restored /> })}
+                {move || chosen.get().map(|backup| view! { <RestoreForm backup chosen busy=restoring restored not_forgotten /> })}
                 <ErrorAlert message=error.into() />
                 <div class="flex flex-wrap items-center gap-3">
                     <Button disabled=Signal::derive(move || busy.get() || restoring.get()) on_click=Callback::new(create)>
@@ -235,6 +238,7 @@ fn RestoreForm(
     chosen: RwSignal<Option<Backup>>,
     busy: RwSignal<bool>,
     restored: RwSignal<bool>,
+    not_forgotten: RwSignal<bool>,
 ) -> impl IntoView {
     let username = Session::get()
         .user
@@ -285,12 +289,15 @@ fn RestoreForm(
                 }
             };
             let res = api::post::<_, ()>(&path, &req).await;
+            // What is kept offline comes from the replaced data.
+            let forgotten = res.is_err() || offline::forget().await;
             if busy.is_disposed() {
                 return;
             }
             busy.set(false);
             match res {
                 Ok(()) => {
+                    not_forgotten.set(!forgotten);
                     restored.set(true);
                     focus_later(RESTORED);
                 }
