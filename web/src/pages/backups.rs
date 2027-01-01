@@ -70,7 +70,7 @@ pub fn BackupsCard() -> impl IntoView {
     let shown = RwSignal::new(FIRST_ROWS);
     // Counts requests, so only the answer to the latest one is shown.
     let generation = RwSignal::new(0_u32);
-    let load = move || async move {
+    let load = move |attempt_failed: bool| async move {
         generation.update(|g| *g += 1);
         let asked = generation.get_untracked();
         let result = api::get::<Backups>(PATH).await;
@@ -81,7 +81,7 @@ pub fn BackupsCard() -> impl IntoView {
             Ok(b) => {
                 let reported = state.with_untracked(|s| s.as_ref().and_then(|s| s.last_failure.clone()));
                 // The list now says why the attempt failed.
-                if b.last_failure.is_some() && b.last_failure != reported {
+                if attempt_failed && b.last_failure.is_some() && b.last_failure != reported {
                     error.set(None);
                 }
                 state.set(Some(b));
@@ -91,7 +91,7 @@ pub fn BackupsCard() -> impl IntoView {
             }),
         }
     };
-    spawn_local(load());
+    spawn_local(load(false));
     let create = move |_| {
         error.set(None);
         done.set(false);
@@ -101,6 +101,8 @@ pub fn BackupsCard() -> impl IntoView {
             if busy.is_disposed() {
                 return;
             }
+            // A refusal made no attempt, so a failure in the list is not about it.
+            let attempt_failed = res.as_ref().is_err_and(|e| e.status == 500);
             match res {
                 Ok(_) => {
                     error.set(None);
@@ -109,7 +111,7 @@ pub fn BackupsCard() -> impl IntoView {
                 Err(e) => error.set(Some(e.into())),
             }
             busy.set(false);
-            load().await;
+            load(attempt_failed).await;
         });
     };
     view! {
