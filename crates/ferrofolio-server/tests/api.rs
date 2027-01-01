@@ -3565,7 +3565,10 @@ async fn only_one_backup_is_made_at_a_time() {
         res = &mut second => (res, first),
     };
     assert_eq!(refused.status, 409, "{}", refused.body);
-    assert_eq!(refused.body["message"], "a backup is already being made");
+    assert_eq!(
+        refused.body["message"],
+        "a backup is already being made or restored"
+    );
     lock.unlock().unwrap();
     let made = admitted.await;
     assert_eq!(made.status, 201, "{}", made.body);
