@@ -74,19 +74,30 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
     let shown = RwSignal::new(FIRST_ROWS);
     let chosen = RwSignal::new(None::<Backup>);
     let restored = RwSignal::new(false);
-    let load = move || async move {
-        match api::get::<Backups>(PATH).await {
+    // Counts requests, so only the answer to the latest one is shown.
+    let generation = RwSignal::new(0_u32);
+    let load = move |attempt_failed: bool| async move {
+        generation.update(|g| *g += 1);
+        let asked = generation.get_untracked();
+        let result = api::get::<Backups>(PATH).await;
+        if generation.try_get_untracked() != Some(asked) {
+            return;
+        }
+        match result {
             Ok(b) => {
-                let _ = state.try_set(Some(b));
+                let reported = state.with_untracked(|s| s.as_ref().and_then(|s| s.last_failure.clone()));
+                // The list now says why the attempt failed.
+                if attempt_failed && b.last_failure.is_some() && b.last_failure != reported {
+                    error.set(None);
+                }
+                state.set(Some(b));
             }
-            Err(e) => {
-                error.try_update(|shown| {
-                    shown.get_or_insert(e.into());
-                });
-            }
+            Err(e) => error.update(|shown| {
+                shown.get_or_insert(e.into());
+            }),
         }
     };
-    spawn_local(load());
+    spawn_local(load(false));
     let create = move |_| {
         error.set(None);
         done.set(false);
@@ -96,12 +107,17 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
             if busy.is_disposed() {
                 return;
             }
+            // A refusal made no attempt, so a failure in the list is not about it.
+            let attempt_failed = res.as_ref().is_err_and(|e| e.status == 500);
             match res {
-                Ok(_) => done.set(true),
+                Ok(_) => {
+                    error.set(None);
+                    done.set(true);
+                }
                 Err(e) => error.set(Some(e.into())),
             }
             busy.set(false);
-            load().await;
+            load(attempt_failed).await;
         });
     };
     let row = move |backup: Backup| {
