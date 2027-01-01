@@ -102,7 +102,7 @@ pub fn BackupsCard() -> impl IntoView {
                 return;
             }
             // A refusal made no attempt, so a failure in the list is not about it.
-            let attempt_failed = res.as_ref().is_err_and(|e| e.status == 500);
+            let attempt_failed = res.as_ref().is_err_and(|e| e.code == "internal");
             match res {
                 Ok(_) => {
                     error.set(None);
