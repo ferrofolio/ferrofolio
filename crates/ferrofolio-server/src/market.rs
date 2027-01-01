@@ -28,6 +28,7 @@ use crate::config::{MAX_HISTORY_DAYS, QuotesConfig};
 use crate::error::{ApiResult, AppError};
 use crate::maintenance::Gate;
 use crate::portfolios::authorize;
+use crate::util::{Timestamp, day_to_db, decimal_to_db};
 
 /// After this many failures in a row the schedule asks for an instrument only
 /// every [`RETRY_AFTER`].
@@ -173,7 +174,7 @@ struct TargetRow {
     name: Option<String>,
     provider_symbols: String,
     currency: Option<String>,
-    last_success: Option<String>,
+    last_success: Option<Timestamp>,
     history_loaded: bool,
     history_from: Option<String>,
     first_trade: Option<String>,
@@ -241,17 +242,17 @@ async fn targets(
     .bind(only)
     .bind(include_failing)
     .bind(MAX_ERRORS)
-    .bind(stamp(Utc::now() - RETRY_AFTER))
+    .bind(Timestamp::from(Utc::now() - RETRY_AFTER))
     .fetch_all(db)
     .await?;
-    let fresh_since = stamp(Utc::now() - min_age);
+    let fresh_since = Timestamp::from(Utc::now() - min_age);
     let mut fresh = 0;
     let mut due = Vec::new();
     for r in rows {
         let load_history_from = r.load_history_from(history_days);
         // A trade recorded since the last refresh can need older prices.
         let extend = r.history_loaded && load_history_from.is_some();
-        if !extend && r.last_success.as_ref().is_some_and(|t| *t >= fresh_since) {
+        if !extend && r.last_success.is_some_and(|t| t >= fresh_since) {
             fresh += 1;
             continue;
         }
@@ -279,10 +280,6 @@ async fn targets(
         });
     }
     Ok((due, fresh))
-}
-
-fn stamp(t: DateTime<Utc>) -> String {
-    t.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// Refreshes every due instrument, then FX rates.
@@ -392,7 +389,7 @@ pub async fn refresh_instrument(db: &SqlitePool, market: &Market, instrument: Uu
 }
 
 async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(), String> {
-    let now = stamp(Utc::now());
+    let now = Timestamp::now();
     let result = market.registry.latest(&t.lookup).await;
     if let Err(failure) = &result
         && !failure.paused.is_empty()
@@ -405,7 +402,7 @@ async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(),
          ON CONFLICT (instrument_id) DO UPDATE SET last_attempt = excluded.last_attempt",
     )
     .bind(&t.id)
-    .bind(&now)
+    .bind(now)
     .execute(db)
     .await
     .map_err(|e| e.to_string())?;
@@ -420,7 +417,7 @@ async fn refresh_one(db: &SqlitePool, market: &Market, t: &Target) -> Result<(),
                 "UPDATE quote_sync_state SET last_success = ?, errors = 0, last_error = NULL, last_source = ?
                  WHERE instrument_id = ?",
             )
-            .bind(&now)
+            .bind(now)
             .bind(fetched.source)
             .bind(&t.id)
             .execute(db)
@@ -473,7 +470,7 @@ async fn load_history(
             let _ = sqlx::query(
                 "UPDATE quote_sync_state SET history_loaded = 1, history_from = ? WHERE instrument_id = ?",
             )
-            .bind(from.format("%Y-%m-%d").to_string())
+            .bind(day_to_db(from))
             .bind(&t.id)
             .execute(db)
             .await;
@@ -485,7 +482,7 @@ async fn load_history(
 async fn store(db: &SqlitePool, instrument: &str, fetched: &Fetched) -> Result<(), sqlx::Error> {
     let mut tx = db.begin().await?;
     for q in &fetched.quotes {
-        let s = |d: Option<Decimal>| d.map(|d| d.to_string());
+        let s = |d: Option<Decimal>| d.map(decimal_to_db);
         sqlx::query(
             "INSERT INTO quotes (instrument_id, day, source, close, currency, time, open, high, low, volume, fetched_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -497,16 +494,16 @@ async fn store(db: &SqlitePool, instrument: &str, fetched: &Fetched) -> Result<(
              WHERE excluded.time >= quotes.time",
         )
         .bind(instrument)
-        .bind(q.day.format("%Y-%m-%d").to_string())
+        .bind(day_to_db(q.day))
         .bind(fetched.source)
-        .bind(q.close.to_string())
+        .bind(decimal_to_db(q.close))
         .bind(&q.currency)
-        .bind(stamp(q.time))
+        .bind(Timestamp::from(q.time))
         .bind(s(q.open))
         .bind(s(q.high))
         .bind(s(q.low))
         .bind(s(q.volume))
-        .bind(stamp(Utc::now()))
+        .bind(Timestamp::now())
         .execute(&mut *tx)
         .await?;
     }
@@ -557,7 +554,7 @@ async fn refresh_fx(db: &SqlitePool, market: &Market) -> anyhow::Result<()> {
     let latest: Option<String> = sqlx::query_scalar("SELECT MAX(day) FROM fx_rates")
         .fetch_one(db)
         .await?;
-    let today = Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let today = day_to_db(Utc::now().date_naive());
     if latest.as_deref() == Some(today.as_str()) {
         return Ok(());
     }
@@ -565,9 +562,9 @@ async fn refresh_fx(db: &SqlitePool, market: &Market) -> anyhow::Result<()> {
     let mut tx = db.begin().await?;
     for r in rates {
         sqlx::query("INSERT OR REPLACE INTO fx_rates (day, currency, rate, source) VALUES (?, ?, ?, 'ecb')")
-            .bind(r.day.format("%Y-%m-%d").to_string())
+            .bind(day_to_db(r.day))
             .bind(&r.currency)
-            .bind(r.rate.to_string())
+            .bind(decimal_to_db(r.rate))
             .execute(&mut *tx)
             .await?;
     }

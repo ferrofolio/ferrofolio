@@ -1,11 +1,13 @@
-// Tells preview builds apart in the browser tab: on a branch other than
-// main, the page title becomes "ferrofolio · PR 26 · <PR title>" (or the
-// branch name when no open pull request is found). Production keeps
+// Tells preview builds apart in the browser tab and on the home screen: on a
+// branch other than main, the page title and the name of the installed app
+// become "ferrofolio · PR 26 · <PR title>" (or the branch name when no open
+// pull request is found), and the icon is labelled "PR 26". Production keeps
 // "ferrofolio".
 //
 // Usage: node preview-title.mjs <index.html>
 
 import { readFile, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 
 const BASE = "ferrofolio";
 const repo = process.env.FERROFOLIO_GITHUB_REPO ?? "ferrofolio/ferrofolio";
@@ -45,4 +47,11 @@ const html = await readFile(file, "utf8");
 const updated = html.replace(/<title>[^<]*<\/title>/, () => `<title>${escapeHtml(title)}</title>`);
 if (updated === html) throw new Error(`No <title> found in ${file}`);
 await writeFile(file, updated);
+
+const manifestFile = join(dirname(file), "manifest.webmanifest");
+const manifest = JSON.parse(await readFile(manifestFile, "utf8"));
+manifest.name = title;
+manifest.short_name = pr ? `PR ${pr.number}` : branch;
+await writeFile(manifestFile, JSON.stringify(manifest, null, 2));
+
 console.log(`Page title: ${title}`);

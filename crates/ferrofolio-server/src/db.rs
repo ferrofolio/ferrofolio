@@ -489,6 +489,113 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    /// Older databases kept some times as Unix seconds, ids without hyphens
+    /// and amounts with trailing zeros.
+    #[tokio::test]
+    async fn older_values_get_the_uniform_form_and_nothing_is_lost() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        MIGRATIONS.run_to(14, &pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name) VALUES ('u', 'u', 'U');
+             INSERT INTO portfolios (id, name) VALUES ('p', 'Mine');
+             INSERT INTO accounts (id, portfolio_id, name, kind, currency, interest_rate) VALUES
+                 ('a', 'p', 'Giro', 'checking', 'EUR', '2.50');
+             INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES
+                 ('s', 'u', 1798731298, 1798731299, 1801323298),
+                 ('endless', 'u', 1798731298, 1798731299, 9223372036854775807);
+             INSERT INTO invitations (id, token_hash, expires_at, used_at, created_at) VALUES
+                 ('open', 'i1', 1799336098, NULL, 1798731298),
+                 ('used', 'i2', 1799336098, 1798731300, 1798731298);
+             INSERT INTO enable_banking_apps (user_id, app_id, private_key, checked_at) VALUES
+                 ('u', 'app', 'key', 1798731298);
+             INSERT INTO bank_connections (id, portfolio_id, bank_name, bank_country, status, created_by, created_at,
+                                           valid_until, last_sync_at, paused_until) VALUES
+                 ('c', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 4070908800, 1798731300, NULL),
+                 ('d', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, NULL, NULL, 1798731300),
+                 ('e', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 9223372036854775807, NULL, NULL);
+             INSERT INTO bank_accounts (id, connection_id, uid, account_id) VALUES ('b', 'c', 'uid', 'a');
+             INSERT INTO instruments (id, key, isin) VALUES
+                 ('0123456789abcdef0123456789abcdef', 'IE00B4L5Y983', 'IE00B4L5Y983'),
+                 ('01a2ccbd-785c-756b-8c5a-da0ddda44551', 'DE0008404005', 'DE0008404005');
+             INSERT INTO holdings (id, account_id, name, isin, asset_class, quantity, instrument_id) VALUES
+                 ('h', 'a', 'World', 'IE00B4L5Y983', 'etf', '10.00', '0123456789abcdef0123456789abcdef'),
+                 ('h2', 'a', 'Allianz', 'DE0008404005', 'stock', '100', '01a2ccbd-785c-756b-8c5a-da0ddda44551');
+             INSERT INTO quotes (instrument_id, day, source, close, currency, time) VALUES
+                 ('0123456789abcdef0123456789abcdef', '2026-12-30', 'yahoo', '100.10', 'EUR', '2026-12-30T13:06:01.000Z');
+             INSERT INTO quote_sync_state (instrument_id) VALUES ('0123456789abcdef0123456789abcdef');
+             INSERT INTO balances (id, account_id, as_of, amount) VALUES ('n', 'a', '2026-12-30', '-0.50');
+             INSERT INTO savings_goals (id, portfolio_id, name, priority, target_amount, target_currency) VALUES
+                 ('g', 'p', 'Goal', 1, '0.00', 'EUR');
+             INSERT INTO transactions (id, holding_id, kind, day, amount, note, source) VALUES
+                 ('t1', 'h', 'buy', '2026-12-30', '1000', 'Anfangsbestand', 'opening'),
+                 ('t2', 'h', 'buy', '2026-12-30', '1000', 'Anfangsbestand', 'manual');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        MIGRATIONS.run(&pool).await.unwrap();
+
+        for (sql, expected) in [
+            (
+                "SELECT created_at || ' ' || last_seen_at || ' ' || expires_at FROM sessions ORDER BY token_hash DESC",
+                "2026-12-31T15:34:58.000Z 2026-12-31T15:34:59.000Z 2027-01-30T15:34:58.000Z",
+            ),
+            (
+                "SELECT expires_at FROM sessions WHERE token_hash = 'endless'",
+                "9999-12-31T23:59:59.000Z",
+            ),
+            (
+                "SELECT group_concat(id || ' ' || expires_at || ' ' || COALESCE(used_at, '-') || ' ' || created_at, ' ')
+                 FROM invitations",
+                "open 2027-01-07T15:34:58.000Z - 2026-12-31T15:34:58.000Z \
+                 used 2027-01-07T15:34:58.000Z 2026-12-31T15:35:00.000Z 2026-12-31T15:34:58.000Z",
+            ),
+            ("SELECT checked_at FROM enable_banking_apps", "2026-12-31T15:34:58.000Z"),
+            (
+                "SELECT valid_until || ' ' || last_sync_at || ' ' || COALESCE(paused_until, '-') || ' ' || created_at
+                 FROM bank_connections WHERE id = 'c'",
+                "2099-01-01T00:00:00.000Z 2026-12-31T15:35:00.000Z - 2026-12-31T15:34:58.000Z",
+            ),
+            (
+                "SELECT group_concat(COALESCE(valid_until, '-') || ' ' || COALESCE(paused_until, '-'), ' ')
+                 FROM bank_connections WHERE id <> 'c'",
+                "- 2026-12-31T15:35:00.000Z 9999-12-31T23:59:59.000Z -",
+            ),
+            ("SELECT connection_id FROM bank_accounts", "c"),
+            (
+                "SELECT i.id FROM instruments i JOIN holdings h ON h.instrument_id = i.id
+                 JOIN quotes q ON q.instrument_id = i.id JOIN quote_sync_state s ON s.instrument_id = i.id
+                 WHERE h.id = 'h'",
+                "01234567-89ab-cdef-0123-456789abcdef",
+            ),
+            (
+                "SELECT instrument_id FROM holdings WHERE id = 'h2'",
+                "01a2ccbd-785c-756b-8c5a-da0ddda44551",
+            ),
+            ("SELECT group_concat(quantity, ' ') FROM holdings", "10 100"),
+            ("SELECT close FROM quotes", "100.1"),
+            ("SELECT amount FROM balances", "-0.5"),
+            ("SELECT target_amount FROM savings_goals", "0"),
+            ("SELECT interest_rate FROM accounts", "2.5"),
+            (
+                "SELECT group_concat(id || COALESCE(note, ''), ' ') FROM transactions",
+                "t1 t2Anfangsbestand",
+            ),
+        ] {
+            let value: String = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+            assert_eq!(value, expected, "{sql}");
+        }
+        let broken: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(broken.is_empty(), "{broken:?}");
+    }
+
     /// Reserves used to split an account by rules; 0014 turns them into
     /// savings goals.
     #[tokio::test]
@@ -546,7 +653,7 @@ mod tests {
         .await
         .unwrap();
 
-        MIGRATIONS.run(&pool).await.unwrap();
+        MIGRATIONS.run_to(14, &pool).await.unwrap();
 
         let new: Vec<String> = sqlx::query_scalar("SELECT id FROM savings_goals WHERE name LIKE '%(USD)'")
             .fetch_all(&pool)

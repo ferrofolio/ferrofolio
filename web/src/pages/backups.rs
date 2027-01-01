@@ -80,7 +80,9 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
                 let _ = state.try_set(Some(b));
             }
             Err(e) => {
-                let _ = error.try_set(Some(e.into()));
+                error.try_update(|shown| {
+                    shown.get_or_insert(e.into());
+                });
             }
         }
     };
@@ -95,13 +97,11 @@ pub fn BackupsCard(restoring: RwSignal<bool>) -> impl IntoView {
                 return;
             }
             match res {
-                Ok(_) => {
-                    load().await;
-                    let _ = done.try_set(true);
-                }
+                Ok(_) => done.set(true),
                 Err(e) => error.set(Some(e.into())),
             }
-            let _ = busy.try_set(false);
+            busy.set(false);
+            load().await;
         });
     };
     let row = move |backup: Backup| {

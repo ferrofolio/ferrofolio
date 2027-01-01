@@ -24,7 +24,10 @@ use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::{authorize, base_currency};
 use crate::savings_goals::{load_goals, load_weights};
-use crate::util::{check_figure, clean_name, clean_optional, day_or_today, from_db, parse_uuid, to_db};
+use crate::util::{
+    check_figure, clean_name, clean_optional, day_or_today, day_to_db, decimal_to_db, from_db, parse_uuid,
+    to_db,
+};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -281,7 +284,7 @@ fn booked_until(
             terms.interval.period_start(today).pred_opt()?
         }
     };
-    Some(until.format("%Y-%m-%d").to_string())
+    Some(day_to_db(until))
 }
 
 /// Accounts of a portfolio with their latest balance.
@@ -338,7 +341,7 @@ pub async fn create_account(
     .bind(currency.as_str())
     .bind(clean_optional("institution", req.institution.as_deref(), 100)?)
     .bind(clean_iban(req.iban.as_deref())?)
-    .bind(interest.map(|t| t.rate.to_string()))
+    .bind(interest.map(|t| decimal_to_db(t.rate)))
     .bind(interest.map(|t| to_db(&t.interval)))
     .bind(interest.is_some_and(|t| t.auto_book))
     .bind(booked_until(interest, false, None))
@@ -449,7 +452,7 @@ pub async fn update_account(
                  interest_booked_until = ?
              WHERE id = ?",
         )
-        .bind(interest.map(|t| t.rate.to_string()))
+        .bind(interest.map(|t| decimal_to_db(t.rate)))
         .bind(interest.map(|t| to_db(&t.interval)))
         .bind(interest.is_some_and(|t| t.auto_book))
         .bind(booked_until(interest, old_auto, until))
@@ -560,11 +563,11 @@ pub async fn record_balance(
     )
     .bind(balance_id.to_string())
     .bind(account_id.to_string())
-    .bind(as_of.format("%Y-%m-%d").to_string())
-    .bind(amount.to_string())
+    .bind(day_to_db(as_of))
+    .bind(decimal_to_db(amount))
     .execute(&mut *tx)
     .await?;
-    unapply_bookings(&mut tx, account_id, &as_of.format("%Y-%m-%d").to_string()).await?;
+    unapply_bookings(&mut tx, account_id, &day_to_db(as_of)).await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,

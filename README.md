@@ -46,6 +46,11 @@
   statements, with a preview, column detection in German and English, and no
   duplicates when a file is imported twice. Every account, and the whole
   portfolio, can be exported as CSV for Excel, and imported again.
+- **Installable web app.** Over HTTPS, the web UI can be added to a phone's home
+  screen and opens in its own window. Without a connection it shows the figures
+  loaded last. For that it keeps them unencrypted on the device until you sign
+  out; a switch in the settings turns that off, and in a browser tab it is off
+  unless you turn it on.
 - **Multi-user.** Many users, many portfolios, each with one owner who can
   share it. Login with passkeys, password, or OIDC (e.g. Pocket-ID).
 - **English and German.** The web UI follows the language of the device and falls

@@ -758,6 +758,10 @@ pub fn backend_message(message: &str) -> Problem {
         ("enter the application id", t!("Please enter the application ID.")),
         ("add the private key", t!("Please add the private key (.pem).")),
         (
+            "private key: the key is too large",
+            t!("The private key is too large. Use the .pem file from Enable Banking."),
+        ),
+        (
             "private key:",
             t!("The private key is not valid. Use the .pem file from Enable Banking."),
         ),
@@ -995,6 +999,17 @@ mod tests {
             content_type: "text/html".into(),
             redirected_to: None,
             body: body.into(),
+        }
+    }
+
+    #[test]
+    fn only_a_server_out_of_reach_makes_way_for_kept_figures() {
+        assert!(system().unanswered("Failed to fetch", false).is_down());
+        for status in [404, 502, 504, 521, 530] {
+            assert!(system().foreign(&html(status, "")).is_down(), "{status}");
+        }
+        for status in [200, 401, 403, 500] {
+            assert!(!system().foreign(&html(status, "")).is_down(), "{status}");
         }
     }
 
@@ -1239,6 +1254,10 @@ mod tests {
             ("fees is too large", "Die Gebühren sind zu hoch."),
             ("taxes is too large", "Die Steuern sind zu hoch."),
             ("the request is too large", "Die Anfrage ist zu groß."),
+            (
+                "private key: the key is too large",
+                "Der private Schlüssel ist zu groß. Nimm die .pem-Datei von Enable Banking.",
+            ),
             (
                 "note is longer than 500 characters",
                 "Notiz: Höchstens 500 Zeichen sind möglich.",

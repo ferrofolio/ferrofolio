@@ -4,7 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
@@ -290,7 +290,12 @@ fn until_due(backups: &[Backup], now: DateTime<Utc>, every: Duration) -> Duratio
 }
 
 /// Makes the scheduled backup if it is due and returns how long to wait.
-pub async fn run_due(pool: &SqlitePool, config: &Config, every: Duration) -> anyhow::Result<Duration> {
+pub async fn run_due(
+    pool: &SqlitePool,
+    config: &Config,
+    status: &Status,
+    every: Duration,
+) -> anyhow::Result<Duration> {
     let wait = || anyhow::Ok(until_due(&list(config)?, Utc::now(), every));
     if !wait()?.is_zero() {
         return wait();
@@ -301,6 +306,7 @@ pub async fn run_due(pool: &SqlitePool, config: &Config, every: Duration) -> any
         return wait();
     }
     let backup = create_locked(pool, config, Kind::Scheduled).await?;
+    status.succeeded();
     info!(backup = backup.name(), bytes = backup.size, "database backed up");
     prune_or_warn(config, &backup);
     Ok(every)
@@ -318,7 +324,7 @@ pub fn spawn_scheduler(state: AppState) {
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_secs(45)).await;
         loop {
-            let wait = match run_due(&state.db, &state.config, every).await {
+            let wait = match run_due(&state.db, &state.config, &state.backups, every).await {
                 Ok(wait) => wait.min(CHECK_EVERY),
                 Err(e) => {
                     state.backups.failed(&e);
@@ -340,25 +346,27 @@ pub struct Status {
     /// Held while an admin's request makes or restores a backup. One that waits
     /// for the other's file lock would keep the gate from closing.
     running: tokio::sync::Mutex<()>,
-    last_failure: RwLock<Option<BackupFailure>>,
+    last_failure: Mutex<Option<BackupFailure>>,
 }
 
 impl Status {
     pub fn failed(&self, error: &anyhow::Error) {
-        *self.last_failure.write().unwrap_or_else(|e| e.into_inner()) = Some(BackupFailure {
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(BackupFailure {
             at: Utc::now(),
             cause: format!("{error:#}"),
         });
     }
 
-    /// `None` once a backup succeeded after it.
+    pub fn succeeded(&self) {
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// Also forgets the failure if another process has made a backup since.
     fn last_failure(&self, backups: &[Backup]) -> Option<BackupFailure> {
-        let failure = self
-            .last_failure
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()?;
-        backups.iter().all(|b| b.created < failure.at).then_some(failure)
+        let mut failure = self.last_failure.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Utc::now();
+        failure.take_if(|f| backups.iter().any(|b| (f.at..=now).contains(&b.created)));
+        failure.clone()
     }
 }
 
@@ -423,7 +431,10 @@ pub async fn create_backup(
         let _running = state.backups.running.try_lock().ok()?;
         let created = create(&state.db, &state.config, Kind::Manual).await;
         match &created {
-            Ok(backup) => info!(backup = backup.name(), "database backed up by an admin"),
+            Ok(backup) => {
+                state.backups.succeeded();
+                info!(backup = backup.name(), "database backed up by an admin");
+            }
             Err(e) => state.backups.failed(e),
         }
         Some(created)
@@ -510,6 +521,7 @@ async fn restore_running(state: AppState, user: CurrentUser, proof: Proof, backu
         ensure_still_proven(&mut *state.db.acquire().await?, user.session(), &proof).await?;
         ensure_still_admin(&state, &user).await?;
         let current = create_locked(&state.db, &state.config, Kind::Restore).await?;
+        state.backups.succeeded();
         db::replace_data(&state.config, &copy).await?;
         info!(
             backup = backup.name(),
@@ -837,5 +849,28 @@ mod tests {
             until_due(&[scheduled("2027-06-01T00:00:00Z")], now, day),
             Duration::ZERO
         );
+    }
+
+    #[test]
+    fn a_failure_is_reported_until_a_later_backup_succeeds() {
+        let status = Status::default();
+        let reported = |backups: &[Backup]| status.last_failure(backups).is_some();
+        let made = |age: i64| Backup {
+            created: Utc::now() - chrono::Duration::seconds(age),
+            ..at("2026-12-30T12:00:00Z", Kind::Manual)
+        };
+        // Made while the clock was wrong.
+        let future = made(-3600);
+        assert!(!reported(&[]));
+        status.failed(&anyhow::anyhow!("disk full"));
+        assert!(reported(&[]));
+        assert!(reported(&[future, made(60)]));
+        // Another process made it, such as `ferrofolio backup create`.
+        assert!(!reported(&[made(0)]));
+        assert!(!reported(&[]), "its file may be deleted");
+
+        status.failed(&anyhow::anyhow!("disk full"));
+        status.succeeded();
+        assert!(!reported(&[]));
     }
 }

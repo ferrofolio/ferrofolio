@@ -36,7 +36,7 @@ use super::{
 use crate::Config;
 use crate::app::AppState;
 use crate::error::{ApiResult, AppError, JsonBody};
-use crate::util::{clean_optional, from_db, now, parse_uuid};
+use crate::util::{Timestamp, clean_optional, from_db, parse_uuid};
 
 const CHALLENGE_TTL: Duration = Duration::from_secs(5 * 60);
 
@@ -398,7 +398,7 @@ pub async fn ensure_still_proven(
              (SELECT 1 FROM credentials o WHERE o.user_id = s.user_id AND o.kind = 'oidc')))",
     )
     .bind(session)
-    .bind(now())
+    .bind(Timestamp::now())
     .bind(hash)
     .bind(id)
     .fetch_optional(conn)
