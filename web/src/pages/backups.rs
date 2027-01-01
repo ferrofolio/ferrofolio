@@ -74,7 +74,9 @@ pub fn BackupsCard() -> impl IntoView {
                 let _ = state.try_set(Some(b));
             }
             Err(e) => {
-                let _ = error.try_set(Some(e.into()));
+                error.try_update(|shown| {
+                    shown.get_or_insert(e.into());
+                });
             }
         }
     };
@@ -88,12 +90,12 @@ pub fn BackupsCard() -> impl IntoView {
             if busy.is_disposed() {
                 return;
             }
-            load().await;
             match res {
-                Ok(_) => drop(done.try_set(true)),
-                Err(e) => drop(error.try_set(Some(e.into()))),
+                Ok(_) => done.set(true),
+                Err(e) => error.set(Some(e.into())),
             }
-            let _ = busy.try_set(false);
+            busy.set(false);
+            load().await;
         });
     };
     view! {
