@@ -16,6 +16,8 @@ use tower::ServiceExt;
 
 use ferrofolio_server::{Config, app, db, enable_banking};
 
+mod stored;
+
 const IBAN: &str = "DE89370400440532013000";
 
 #[derive(Default)]
@@ -777,7 +779,7 @@ impl Server {
             "DELETE FROM balances WHERE source = 'calculated'",
             "DELETE FROM bookings WHERE note = 'Erste Buchung'",
             "UPDATE bank_accounts SET history_done = 0, history_complete = 0",
-            "UPDATE bank_connections SET created_at = created_at - 7200",
+            "UPDATE bank_connections SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '-2 hours')",
         ] {
             sqlx::query(sql).execute(&self.db).await.unwrap();
         }
@@ -905,6 +907,17 @@ async fn the_first_sync_loads_the_whole_history() {
         [None, Some(days_ago(9))],
         "later syncs only read what is new"
     );
+    stored::assert_uniform(
+        &s.db,
+        &[
+            "enable_banking_apps",
+            "bank_connections",
+            "bank_accounts",
+            "bookings",
+            "balances",
+        ],
+    )
+    .await;
 }
 
 #[tokio::test]
@@ -934,8 +947,8 @@ async fn an_account_without_recent_bookings_keeps_syncing() {
     for (sql, value) in [
         ("UPDATE bank_accounts SET synced_until = ?", &synced_until),
         (
-            "UPDATE bank_connections SET created_at = created_at - ?",
-            &"7200".to_owned(),
+            "UPDATE bank_connections SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, ?)",
+            &"-2 hours".to_owned(),
         ),
     ] {
         sqlx::query(sql).bind(value).execute(&s.db).await.unwrap();
@@ -1855,7 +1868,7 @@ async fn an_expired_consent_does_not_keep_a_portfolio() {
     let c = s.customer().await;
     let t = Some(c.token.as_str());
     s.connect_bank(&m, &c).await;
-    sqlx::query("UPDATE bank_connections SET valid_until = 1")
+    sqlx::query("UPDATE bank_connections SET valid_until = '1970-01-01T00:00:01.000Z'")
         .execute(&s.db)
         .await
         .unwrap();

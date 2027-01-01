@@ -3,6 +3,7 @@ use leptos::attr::custom::custom_attribute;
 use leptos::prelude::*;
 
 use super::cn;
+use crate::format::{Unclear, amount, number, unclear_amount};
 use crate::i18n::inside;
 
 const INPUT: &str = "file:text-foreground placeholder:text-muted-foreground selection:bg-primary selection:text-primary-foreground dark:bg-input/30 border-input h-9 w-full min-w-0 rounded-md border bg-transparent px-3 py-1 text-base shadow-xs transition-[color,box-shadow] outline-none disabled:pointer-events-none disabled:cursor-not-allowed disabled:opacity-50 md:text-sm focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] aria-invalid:ring-destructive/20 aria-invalid:border-destructive";
@@ -46,6 +47,48 @@ pub fn Input(
             prop:value=move || value.get()
             on:input=move |ev| value.set(event_target_value(&ev))
         />
+    }
+}
+
+/// Input for an amount. Says how it reads an amount like `15.000`, which is
+/// another one in another language.
+#[component]
+pub fn AmountInput(
+    value: RwSignal<String>,
+    #[prop(into)] id: String,
+    #[prop(optional, into)] placeholder: String,
+    #[prop(optional, into)] invalid: Signal<bool>,
+    #[prop(optional, into)] described_by: MaybeProp<String>,
+    #[prop(optional)] required: bool,
+) -> impl IntoView {
+    let unclear = Memo::new(move |_| value.with(|v| unclear_amount(v)));
+    let hint_id = format!("{id}-reading");
+    let describing = hint_id.clone();
+    view! {
+        <div class="grid gap-1">
+            <Input
+                id=id
+                value=value
+                placeholder=placeholder
+                invalid=invalid
+                described_by=Signal::derive(move || {
+                    let ids = [described_by.get(), unclear.get().map(|_| describing.clone())];
+                    let ids = ids.into_iter().flatten().collect::<Vec<_>>().join(" ");
+                    (!ids.is_empty()).then_some(ids)
+                })
+                required=required
+            />
+            <p id=hint_id aria-live="polite" class="text-xs text-amber-700 empty:hidden dark:text-amber-400">
+                {move || unclear.get().map(|u| match u {
+                    Unclear::Thousands(v, other) => {
+                        t!("Read as {value}. If you mean decimals, type {other}.", value = amount(v), other)
+                    }
+                    Unclear::Decimals(v, other) => {
+                        t!("Read as {value}. If you mean thousands, type {other}.", value = number(v), other)
+                    }
+                })}
+            </p>
+        </div>
     }
 }
 

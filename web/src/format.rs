@@ -154,11 +154,7 @@ pub fn example(value: &str) -> String {
 /// can only be read one way is read that way in every language; `1.234` and
 /// `1,234` depend on the language.
 pub fn parse_amount(input: &str) -> Option<Decimal> {
-    let text: String = input
-        .chars()
-        .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£'))
-        .map(|c| if c == '−' { '-' } else { c })
-        .collect();
+    let text = without_symbols(input);
     let (sign, digits) = text.split_at(usize::from(text.starts_with(['+', '-'])));
     let last = digits.rfind(['.', ',']).and_then(|i| digits[i..].chars().next());
     let plain = match last {
@@ -180,6 +176,41 @@ pub fn parse_amount(input: &str) -> Option<Decimal> {
         }
     };
     format!("{sign}{plain}").parse().ok()
+}
+
+fn without_symbols(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !c.is_whitespace() && !matches!(c, '€' | '$' | '£'))
+        .map(|c| if c == '−' { '-' } else { c })
+        .collect()
+}
+
+/// How an amount was read that would be another one in the other language.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Unclear {
+    /// `15,000` in English. Holds how to type the decimal number.
+    Thousands(Decimal, String),
+    /// `15.000` in English. Holds how to type the thousands.
+    Decimals(Decimal, String),
+}
+
+/// `None` if the input is no amount or can only be read one way.
+pub fn unclear_amount(input: &str) -> Option<Unclear> {
+    let value = parse_amount(input)?;
+    let text = without_symbols(input);
+    let digits = text.trim_start_matches(['+', '-']);
+    let separator = digits.chars().find(|c| matches!(c, '.' | ','))?;
+    if digits.matches(separator).count() > 1 {
+        return None;
+    }
+    ungrouped(digits, separator)?;
+    let thousand = Decimal::ONE_THOUSAND;
+    Some(if separator == separators().group {
+        Unclear::Thousands(value, number(value / thousand))
+    } else {
+        Unclear::Decimals(value, number(value.checked_mul(thousand)?))
+    })
 }
 
 /// `15.000` or `1.250.000` without the separators, if they can only be
@@ -283,6 +314,39 @@ mod tests {
         assert_eq!(parse_amount("15.000"), Some(d("15000")));
         assert_eq!(parse_amount("+15.000"), Some(d("15000")));
         assert_eq!(parse_amount("15,000"), Some(d("15")));
+    }
+
+    #[test]
+    fn amounts_with_two_readings_say_how_to_type_the_other() {
+        let thousands = |v, other: &str| Some(Unclear::Thousands(d(v), other.to_owned()));
+        let decimals = |v, other: &str| Some(Unclear::Decimals(d(v), other.to_owned()));
+        Language::English.make_current();
+        assert_eq!(unclear_amount("15,000"), thousands("15000", "15"));
+        assert_eq!(unclear_amount("€ 1,234"), thousands("1234", "1.234"));
+        assert_eq!(unclear_amount("-15.000"), decimals("-15.000", "-15000"));
+        Language::German.make_current();
+        assert_eq!(unclear_amount("15.000"), thousands("15000", "15"));
+        assert_eq!(unclear_amount("1,234"), decimals("1.234", "1234"));
+        for language in Language::ALL {
+            language.make_current();
+            for clear in [
+                "",
+                "x",
+                "15000",
+                "12,5",
+                "12.50",
+                "0.125",
+                "0,125",
+                "1.234,56",
+                "1,234,567",
+                "1234.567",
+                "1.0e28",
+                "1,0e28",
+                "1.2e03",
+            ] {
+                assert_eq!(unclear_amount(clear), None, "{clear}");
+            }
+        }
     }
 
     #[test]

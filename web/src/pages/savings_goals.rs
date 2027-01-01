@@ -27,8 +27,8 @@ use crate::format::{
 };
 use crate::problem::Problem;
 use crate::ui::{
-    Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input, Label, Select,
-    Separator,
+    AmountInput, Button, ButtonVariant, Card, CardContent, CardHeader, CardTitle, ErrorAlert, Field, Input,
+    Label, Select, Separator,
 };
 use crate::{api, offline};
 
@@ -1340,7 +1340,7 @@ fn GoalEditor(
             </Field>
             <div class="grid gap-2">
                 <Label r#for=field_id("target", id)>{target_label}</Label>
-                <Input
+                <AmountInput
                     id=field_id("target", id)
                     value=form.target
                     placeholder=short_amount(Decimal::ONE_THOUSAND)
