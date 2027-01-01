@@ -4,7 +4,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::RwLock;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
@@ -334,30 +334,27 @@ pub fn spawn_scheduler(state: AppState) {
 pub struct Status {
     /// Held while an admin's request makes a backup.
     running: tokio::sync::Mutex<()>,
-    last_failure: RwLock<Option<BackupFailure>>,
+    last_failure: Mutex<Option<BackupFailure>>,
 }
 
 impl Status {
     pub fn failed(&self, error: &anyhow::Error) {
-        *self.last_failure.write().unwrap_or_else(|e| e.into_inner()) = Some(BackupFailure {
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = Some(BackupFailure {
             at: Utc::now(),
             cause: format!("{error:#}"),
         });
     }
 
     pub fn succeeded(&self) {
-        *self.last_failure.write().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.last_failure.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// `None` also once another process has made a backup after it.
+    /// Also forgets the failure if another process has made a backup since.
     fn last_failure(&self, backups: &[Backup]) -> Option<BackupFailure> {
-        let failure = self
-            .last_failure
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()?;
-        let since = failure.at..=Utc::now();
-        (!backups.iter().any(|b| since.contains(&b.created))).then_some(failure)
+        let mut failure = self.last_failure.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Utc::now();
+        failure.take_if(|f| backups.iter().any(|b| (f.at..=now).contains(&b.created)));
+        failure.clone()
     }
 }
 
@@ -716,6 +713,9 @@ mod tests {
         assert!(reported(&[future, made(60)]));
         // Another process made it, such as `ferrofolio backup create`.
         assert!(!reported(&[made(0)]));
+        assert!(!reported(&[]), "its file may be deleted");
+
+        status.failed(&anyhow::anyhow!("disk full"));
         status.succeeded();
         assert!(!reported(&[]));
     }
