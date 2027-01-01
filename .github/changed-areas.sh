@@ -18,7 +18,6 @@ while IFS= read -r file; do
   case "$file" in
     */Cargo.toml) backend=true web=true demo=true docker=true ;;
     crates/ferrofolio-server/tests/*) backend=true ;;
-    crates/ferrofolio-server/*) backend=true demo=true ;;
     crates/*) backend=true web=true demo=true ;;
     web/Trunk.toml) web=true demo=true docker=true ;;
     web/*) web=true demo=true ;;
@@ -28,7 +27,7 @@ while IFS= read -r file; do
     rustfmt.toml) backend=true ;;
     docs/* | scripts/screenshots.mjs | LICENSE | .gitignore | docker-compose.example.yml) ;;
     release-please-config.json | .release-please-manifest.json) ;;
-    .github/workflows/pr-title.yml | .github/workflows/release.yml) ;;
+    .github/workflows/codeql.yml | .github/workflows/pr-title.yml | .github/workflows/release.yml) ;;
     */*) backend=true web=true demo=true docker=true ;;
     *.md) ;;
     *) backend=true web=true demo=true docker=true ;;
