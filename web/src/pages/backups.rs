@@ -6,7 +6,7 @@ use leptos::task::spawn_local;
 
 use super::investments::local_date_time;
 use crate::format::decimal_text;
-use crate::problem::Problem;
+use crate::problem::{Problem, one_line};
 use crate::ui::{
     Badge, BadgeVariant, Button, Card, CardContent, CardDescription, CardHeader, CardTitle, ErrorAlert,
     LongList, ProblemAlert,
@@ -61,6 +61,12 @@ fn schedule(interval_seconds: Option<u64>, keep: u32) -> String {
     )
 }
 
+/// Whether the answer to a request named this cause, so it is shown only once.
+fn has_cause(problem: &Problem, cause: &str) -> bool {
+    let named = problem.details.as_deref().and_then(|d| d.lines().last());
+    named == Some(one_line(cause).as_str())
+}
+
 #[component]
 pub fn BackupsCard() -> impl IntoView {
     let state = RwSignal::new(None::<Backups>);
@@ -70,7 +76,7 @@ pub fn BackupsCard() -> impl IntoView {
     let shown = RwSignal::new(FIRST_ROWS);
     // Counts requests, so only the answer to the latest one is shown.
     let generation = RwSignal::new(0_u32);
-    let load = move |attempt_failed: bool| async move {
+    let load = move || async move {
         generation.update(|g| *g += 1);
         let asked = generation.get_untracked();
         let result = api::get::<Backups>(PATH).await;
@@ -79,10 +85,10 @@ pub fn BackupsCard() -> impl IntoView {
         }
         match result {
             Ok(b) => {
-                let reported = state.with_untracked(|s| s.as_ref().and_then(|s| s.last_failure.clone()));
-                // The list now says why the attempt failed.
-                if attempt_failed && b.last_failure.is_some() && b.last_failure != reported {
-                    error.set(None);
+                if let Some(failure) = &b.last_failure {
+                    error.update(|shown| {
+                        shown.take_if(|p| has_cause(p, &failure.cause));
+                    });
                 }
                 state.set(Some(b));
             }
@@ -91,7 +97,7 @@ pub fn BackupsCard() -> impl IntoView {
             }),
         }
     };
-    spawn_local(load(false));
+    spawn_local(load());
     let create = move |_| {
         error.set(None);
         done.set(false);
@@ -101,8 +107,6 @@ pub fn BackupsCard() -> impl IntoView {
             if busy.is_disposed() {
                 return;
             }
-            // A refusal made no attempt, so a failure in the list is not about it.
-            let attempt_failed = res.as_ref().is_err_and(|e| e.code == "internal");
             match res {
                 Ok(_) => {
                     error.set(None);
@@ -111,7 +115,7 @@ pub fn BackupsCard() -> impl IntoView {
                 Err(e) => error.set(Some(e.into())),
             }
             busy.set(false);
-            load(attempt_failed).await;
+            load().await;
         });
     };
     view! {
@@ -178,6 +182,18 @@ mod tests {
         assert_eq!(size(431_000_000), "431 MB");
         Language::German.make_current();
         assert_eq!(size(2_450_000), "2,5 MB");
+    }
+
+    #[test]
+    fn only_the_same_cause_counts_as_shown() {
+        let problem = |details: Option<&str>| Problem {
+            message: "An error occurred".into(),
+            details: details.map(Into::into),
+        };
+        let failed = problem(Some("POST /backups: HTTP 500\ncannot write: disk full"));
+        assert!(has_cause(&failed, "cannot write:\ndisk full"));
+        assert!(!has_cause(&failed, "disk full"));
+        assert!(!has_cause(&problem(None), "disk full"));
     }
 
     #[test]
