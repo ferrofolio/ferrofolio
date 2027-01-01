@@ -239,8 +239,14 @@ async fn an_unusable_backup_changes_nothing() {
     let file = s.dir.join("backups").join(&damaged);
     let bytes = std::fs::read(&file).unwrap();
     std::fs::write(&file, &bytes[..bytes.len() / 2]).unwrap();
+    let incomplete = s.backup(&admin).await;
+    std::fs::write(s.dir.join("backups").join(format!("{incomplete}-wal")), "x").unwrap();
 
-    for (name, reason) in [(&damaged, "damaged"), (&without_accounts, "no accounts")] {
+    for (name, reason) in [
+        (&damaged, "damaged"),
+        (&without_accounts, "no accounts"),
+        (&incomplete, "was not closed"),
+    ] {
         let (status, body) = s.restore(&admin, name).await;
         assert_eq!(status, 422, "{body}");
         assert!(body["message"].as_str().unwrap().contains(reason), "{body}");
@@ -348,6 +354,26 @@ async fn the_server_stays_open_while_another_process_backs_up() {
     drop(other);
     let (status, body) = restore.await.unwrap();
     assert_eq!(status, 204, "{body}");
+}
+
+#[tokio::test]
+async fn the_copy_of_another_server_stays_while_it_restores() {
+    let s = server().await;
+    let (admin, name) = changed_since_backup(&s).await;
+    let copy = s.dir.join("ferrofolio.db.restoring-live");
+    std::fs::write(&copy, "theirs").unwrap();
+    let other = std::fs::File::create(s.dir.join("ferrofolio.db.restore.lock")).unwrap();
+    other.lock().unwrap();
+
+    ferrofolio_server::backup::clean_up(&s.state.config);
+    let (status, body) = s.restore(&admin, &name).await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "theirs");
+
+    drop(other);
+    ferrofolio_server::backup::clean_up(&s.state.config);
+    assert_untouched(&s, &admin).await;
+    assert_eq!(s.restore(&admin, &name).await.0, 204);
 }
 
 #[tokio::test]

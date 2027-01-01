@@ -2,7 +2,7 @@
 //! command line. Each is a complete SQLite file in `backups` inside the data
 //! directory and holds everything the database does, bank keys included.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -35,6 +35,8 @@ pub(crate) const RESTORING: &str = ".restoring";
 /// The same for a restore under the running server. Other commands delete the
 /// first kind when they start, but must leave this one alone.
 const RESTORING_LIVE: &str = ".restoring-live";
+/// Held by the process that owns the copy above.
+const RESTORE_LOCK: &str = ".restore.lock";
 const STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
@@ -173,6 +175,15 @@ pub async fn verify(path: &Path) -> anyhow::Result<i64> {
 }
 
 async fn open_checked(path: &Path) -> anyhow::Result<SqliteConnection> {
+    ensure_closed(path)?;
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .immutable(true);
+    Ok(SqliteConnection::connect_with(&options).await?)
+}
+
+fn ensure_closed(path: &Path) -> anyhow::Result<()> {
     ensure!(path.is_file(), "{} is not a file", path.display());
     // Changes may still be waiting in there, and nothing below reads them.
     for sidecar in ["-wal", "-journal"] {
@@ -183,11 +194,7 @@ async fn open_checked(path: &Path) -> anyhow::Result<SqliteConnection> {
             sidecar.display()
         );
     }
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .read_only(true)
-        .immutable(true);
-    Ok(SqliteConnection::connect_with(&options).await?)
+    Ok(())
 }
 
 async fn check(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
@@ -502,6 +509,14 @@ async fn restore_running(state: AppState, user: CurrentUser, proof: Proof, backu
         .running
         .try_lock()
         .map_err(|_| AppError::Conflict(RUNNING.into()))?;
+    let owner = db::open_lock(&with_suffix(&database, RESTORE_LOCK))?;
+    match owner.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(AppError::Conflict(RUNNING.into())),
+        Err(TryLockError::Error(e)) => {
+            warn!(error = %e, "cannot lock the restore; do not restore from two servers at once");
+        }
+    }
     let copy = with_suffix(&database, RESTORING_LIVE);
     let restored = async {
         prepare(&backup.path, &copy).await.map_err(|e| {
@@ -555,6 +570,8 @@ async fn ensure_still_admin(state: &AppState, user: &CurrentUser) -> ApiResult<(
 /// Checks a copy of the backup and brings it up to date, so that whatever is
 /// wrong with it shows before the data is touched.
 pub(crate) async fn prepare(backup: &Path, copy: &Path) -> anyhow::Result<()> {
+    // The copy leaves behind what is not in the file itself.
+    ensure_closed(backup)?;
     remove_copy(copy);
     let (from, to) = (backup.to_owned(), copy.to_owned());
     tokio::task::spawn_blocking(move || {
@@ -572,10 +589,24 @@ pub(crate) async fn prepare(backup: &Path, copy: &Path) -> anyhow::Result<()> {
     db::upgrade_copy(copy).await
 }
 
-/// Removes what a server that stopped during a restore left behind.
+/// Removes what a server that stopped during a restore left behind, unless
+/// another one is restoring right now.
 pub fn clean_up(config: &Config) {
-    if let Ok(Some(database)) = db::file(config) {
-        remove_copy(&with_suffix(&database, RESTORING_LIVE));
+    let Ok(Some(database)) = db::file(config) else {
+        return;
+    };
+    let copy = with_suffix(&database, RESTORING_LIVE);
+    if !copy.exists() {
+        return;
+    }
+    let locked = db::open_lock(&with_suffix(&database, RESTORE_LOCK))
+        .and_then(|lock| lock.try_lock().map(|()| lock).map_err(Into::into));
+    match locked {
+        Ok(_lock) => remove_copy(&copy),
+        Err(e) => warn!(
+            error = format!("{e:#}"),
+            "the copy of a backup being restored stays"
+        ),
     }
 }
 
