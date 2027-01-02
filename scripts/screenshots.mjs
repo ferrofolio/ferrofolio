@@ -9,6 +9,8 @@
 //   sed -i -e '/QUOTES_PROVIDERS:/s|boerse_frankfurt,yahoo|yahoo|' \
 //     -e '/QUOTES_PROVIDERS:/a\      FERROFOLIO_QUOTES_YAHOO_URL: http://host.docker.internal:8090' \
 //     -e '/^  backend:/a\    extra_hosts: ["host.docker.internal:host-gateway"]' docker-compose.yml
+//   # The pictures show the current main, not the last release.
+//   sed -i -e '/image: ghcr.io\/ferrofolio\//s|:latest$|:edge|' docker-compose.yml
 //   mkdir secrets && openssl rand -base64 48 > secrets/master_key.txt
 //   docker compose up -d
 //
