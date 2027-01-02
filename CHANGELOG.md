@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.5.0](https://github.com/ferrofolio/ferrofolio/compare/v0.4.0...v0.5.0) (2027-01-02)
+
+
+### ⚠ BREAKING CHANGES
+
+* switch to English and add German as a translation ([#112](https://github.com/ferrofolio/ferrofolio/issues/112))
+
+### Features
+
+* back up the database automatically and restore it ([#86](https://github.com/ferrofolio/ferrofolio/issues/86)) ([8f11b62](https://github.com/ferrofolio/ferrofolio/commit/8f11b62ad16814d110fd80d8cae59330baff7cd2a6f49b94c4c1a972deb74fb7))
+* list and make backups in the web UI ([#107](https://github.com/ferrofolio/ferrofolio/issues/107)) ([f65347e](https://github.com/ferrofolio/ferrofolio/commit/f65347e4c44d1ea8dc2a7edc966b0999be99b3bf7446de6319a6fa945f555de0))
+* restore backups in the web UI while the server runs ([#118](https://github.com/ferrofolio/ferrofolio/issues/118)) ([f24d149](https://github.com/ferrofolio/ferrofolio/commit/f24d149349ceff3187be638c203f893f38e5d5c3f6352578cccbb0420d6f29ce))
+* switch to English and add German as a translation ([#112](https://github.com/ferrofolio/ferrofolio/issues/112)) ([19134de](https://github.com/ferrofolio/ferrofolio/commit/19134de30ca485faa10a82dda34df4248f1ebe70a4a894f2fa61689bd14ca783))
+* **web:** make the web UI installable and readable without a connection ([#104](https://github.com/ferrofolio/ferrofolio/issues/104)) ([e8855d7](https://github.com/ferrofolio/ferrofolio/commit/e8855d7f9fd59956d9ad732fff8ba421715a774eaf82d496d190840c79494dfd))
+
+
+### Bug fixes
+
+* **server:** refuse oversized Enable Banking keys ([#109](https://github.com/ferrofolio/ferrofolio/issues/109)) ([b462460](https://github.com/ferrofolio/ferrofolio/commit/b462460160dcda74bb0e1e188f409818a817cb0efe592067c392887655eaa1b9))
+* store every value in one format and settle ambiguous numbers and dates ([#115](https://github.com/ferrofolio/ferrofolio/issues/115)) ([52b86dd](https://github.com/ferrofolio/ferrofolio/commit/52b86ddcc3a26b689b2d8a0bff6efe382451665ee6a9381689f35486e3b2ac2a))
+* update rsa to close a timing side channel ([#106](https://github.com/ferrofolio/ferrofolio/issues/106)) ([538e8d5](https://github.com/ferrofolio/ferrofolio/commit/538e8d5e8bd845d3062ed59f6df68729eb35753adfac6774c8edf5b3986d7a36))
+
 ## [0.4.0](https://github.com/ferrofolio/ferrofolio/compare/v0.3.0...v0.4.0) (2026-12-30)
 
 
