@@ -374,8 +374,9 @@ tests of `ferrofolio-web` list missing and unused translations, and messages of
 the backend that the web UI does not translate. A new language takes such a file
 and an entry in `web/src/i18n.rs` and `web/src/format.rs`.
 
-The screenshots in this README come from the demo data:
-`node scripts/screenshots.mjs` retakes them (instructions in the script).
+The screenshots in this README show a normal install with a made-up household:
+`node scripts/screenshots.mjs` fills a new, empty one and takes them
+(instructions in the script).
 
 ### Repository layout
 
