@@ -2,27 +2,29 @@
 //! command line. Each is a complete SQLite file in `backups` inside the data
 //! directory and holds everything the database does, bank keys included.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use axum::Json;
-use axum::extract::State;
-use axum::http::StatusCode;
+use axum::extract::{Path as UrlPath, State};
+use axum::http::{HeaderValue, StatusCode, header};
 use chrono::{DateTime, NaiveDateTime, Utc};
 pub use ferrofolio_types::backup::BackupKind as Kind;
-use ferrofolio_types::backup::{BackupFailure, Backups};
+use ferrofolio_types::backup::{BackupFailure, Backups, RestoreRequest};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{Connection, SqlitePool};
+use tokio::time::Instant;
 use tracing::{error, info, warn};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::app::AppState;
-use crate::auth::{CurrentUser, deny_in_demo};
-use crate::error::{ApiResult, AppError};
+use crate::auth::passkeys::{Proof, confirm_identity, ensure_still_proven};
+use crate::auth::{CurrentUser, deny_in_demo, no_session_cookie};
+use crate::error::{ApiResult, AppError, JsonBody};
 use crate::{Config, db};
 
 const PREFIX: &str = "ferrofolio-";
@@ -30,17 +32,23 @@ const SUFFIX: &str = ".db";
 const PARTIAL: &str = ".partial";
 /// A backup on its way to replace the database.
 pub(crate) const RESTORING: &str = ".restoring";
+/// The same for a restore under the running server. Other commands delete the
+/// first kind when they start, but must leave this one alone.
+const RESTORING_LIVE: &str = ".restoring-live";
+/// Held by the process that owns the copy above.
+const RESTORE_LOCK: &str = ".restore.lock";
 const STAMP: &str = "%Y%m%dT%H%M%S%.3fZ";
 /// What SQLite may keep next to a database file.
 const SIDECARS: [&str; 3] = ["-wal", "-shm", "-journal"];
 const CHECK_EVERY: Duration = Duration::from_secs(3600);
 
-const KINDS: [Kind; 3] = [Kind::Scheduled, Kind::Migration, Kind::Manual];
+const KINDS: [Kind; 4] = [Kind::Scheduled, Kind::Migration, Kind::Restore, Kind::Manual];
 
 fn label(kind: Kind) -> &'static str {
     match kind {
         Kind::Scheduled => "scheduled",
         Kind::Migration => "migration",
+        Kind::Restore => "restore",
         Kind::Manual => "manual",
     }
 }
@@ -122,7 +130,7 @@ async fn create_locked(pool: &SqlitePool, config: &Config, kind: Kind) -> anyhow
     let partial = with_suffix(&path, PARTIAL);
     let written = write(pool, &partial, &path).await;
     if written.is_err() {
-        let _ = fs::remove_file(&partial);
+        remove_copy(&partial);
     }
     let size = written.with_context(|| format!("cannot write the backup {}", path.display()))?;
     // Read the time back as the name keeps it, in milliseconds.
@@ -167,6 +175,15 @@ pub async fn verify(path: &Path) -> anyhow::Result<i64> {
 }
 
 async fn open_checked(path: &Path) -> anyhow::Result<SqliteConnection> {
+    ensure_closed(path)?;
+    let options = SqliteConnectOptions::new()
+        .filename(path)
+        .read_only(true)
+        .immutable(true);
+    Ok(SqliteConnection::connect_with(&options).await?)
+}
+
+fn ensure_closed(path: &Path) -> anyhow::Result<()> {
     ensure!(path.is_file(), "{} is not a file", path.display());
     // Changes may still be waiting in there, and nothing below reads them.
     for sidecar in ["-wal", "-journal"] {
@@ -177,11 +194,7 @@ async fn open_checked(path: &Path) -> anyhow::Result<SqliteConnection> {
             sidecar.display()
         );
     }
-    let options = SqliteConnectOptions::new()
-        .filename(path)
-        .read_only(true)
-        .immutable(true);
-    Ok(SqliteConnection::connect_with(&options).await?)
+    Ok(())
 }
 
 async fn check(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
@@ -197,6 +210,10 @@ async fn check(conn: &mut SqliteConnection) -> anyhow::Result<i64> {
         .context("this is not a ferrofolio database")
 }
 
+/// Whoever looks for the right backup restores several in a row, and only the
+/// first restore backed up the data from before.
+const UNDO_FOR: chrono::Duration = chrono::Duration::days(30);
+
 /// Deletes the oldest backups of a kind beyond the configured number, but
 /// never `latest`.
 fn prune(config: &Config, latest: &Backup) -> anyhow::Result<()> {
@@ -209,6 +226,7 @@ fn prune(config: &Config, latest: &Backup) -> anyhow::Result<()> {
     let mut others: Vec<Backup> = list(config)?
         .into_iter()
         .filter(|b| b.kind == latest.kind && b.path != latest.path)
+        .filter(|b| b.kind != Kind::Restore || latest.created - b.created > UNDO_FOR)
         .collect();
     // Made while the clock was wrong: nobody knows how old these are, and
     // they must not push out the others.
@@ -332,7 +350,8 @@ pub fn spawn_scheduler(state: AppState) {
 /// What the running server remembers about its backups.
 #[derive(Default)]
 pub struct Status {
-    /// Held while an admin's request makes a backup.
+    /// Held while an admin's request makes or restores a backup. One that waits
+    /// for the other's file lock would keep the gate from closing.
     running: tokio::sync::Mutex<()>,
     last_failure: Mutex<Option<BackupFailure>>,
 }
@@ -359,7 +378,9 @@ impl Status {
 }
 
 pub fn routes() -> OpenApiRouter<AppState> {
-    OpenApiRouter::new().routes(routes!(list_backups, create_backup))
+    OpenApiRouter::new()
+        .routes(routes!(list_backups, create_backup))
+        .routes(routes!(restore_backup))
 }
 
 fn admit(state: &AppState, user: &CurrentUser) -> ApiResult<()> {
@@ -398,7 +419,7 @@ pub async fn list_backups(State(state): State<AppState>, user: CurrentUser) -> A
     responses(
         (status = 201, description = "Backup made and checked", body = ferrofolio_types::backup::Backup),
         (status = 403, description = "Not an admin, or a demo server", body = ferrofolio_types::ApiError),
-        (status = 409, description = "Another backup is being made, or the database is in memory", body = ferrofolio_types::ApiError)
+        (status = 409, description = "A backup is being made or restored, or the database is in memory", body = ferrofolio_types::ApiError)
     ),
     security(("session" = []))
 )]
@@ -428,8 +449,172 @@ pub async fn create_backup(
     let created = task
         .await
         .map_err(anyhow::Error::from)?
-        .ok_or_else(|| AppError::Conflict("a backup is already being made".into()))??;
+        .ok_or_else(|| AppError::Conflict(RUNNING.into()))??;
     Ok((StatusCode::CREATED, Json(created.to_api())))
+}
+
+const RUNNING: &str = "a backup is already being made or restored";
+
+pub const RESTORE_PATH: &str = "/api/v1/admin/backups/{name}/restore";
+/// How long a restore waits for other backups, requests and jobs that are still
+/// running.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Replace all data with a backup while the server runs (admins only). The
+/// current data is backed up first. Everyone is signed out, and logins are
+/// those of the backup. Accounts with a password send it, others confirm with
+/// an existing passkey (`auth/passkeys/register/confirm`).
+#[utoipa::path(
+    post,
+    path = "/api/v1/admin/backups/{name}/restore",
+    tag = "admin",
+    params(("name" = String, Path, description = "Name of the backup")),
+    request_body = RestoreRequest,
+    responses(
+        (status = 204, description = "Restored; the session has ended"),
+        (status = 401, description = "Current password is wrong", body = ferrofolio_types::ApiError),
+        (status = 403, description = "Not an admin, a demo server, or the confirmation failed", body = ferrofolio_types::ApiError),
+        (status = 404, description = "No such backup", body = ferrofolio_types::ApiError),
+        (status = 409, description = "The server is busy, or a backup is being made or restored", body = ferrofolio_types::ApiError),
+        (status = 422, description = "The backup cannot be used, or the confirmation that applies to this account is missing", body = ferrofolio_types::ApiError),
+        (status = 429, description = "Too many attempts", body = ferrofolio_types::ApiError)
+    ),
+    security(("session" = []))
+)]
+pub async fn restore_backup(
+    State(state): State<AppState>,
+    user: CurrentUser,
+    UrlPath(name): UrlPath<String>,
+    JsonBody(req): JsonBody<RestoreRequest>,
+) -> ApiResult<(StatusCode, [(header::HeaderName, HeaderValue); 1])> {
+    admit(&state, &user)?;
+    let backup = list(&state.config)?
+        .into_iter()
+        .find(|b| b.name() == name)
+        .ok_or(AppError::NotFound("backup"))?;
+    let proof = confirm_identity(&state, &user, req.current_password, req.confirmation).await?;
+    let cookie = no_session_cookie(&state);
+    // On its own, so that it also finishes when the browser goes away.
+    tokio::spawn(async move { restore_running(state, user, proof, backup).await })
+        .await
+        .map_err(anyhow::Error::from)??;
+    Ok((StatusCode::NO_CONTENT, [(header::SET_COOKIE, cookie)]))
+}
+
+async fn restore_running(state: AppState, user: CurrentUser, proof: Proof, backup: Backup) -> ApiResult<()> {
+    let database = db::file(&state.config)?
+        .ok_or_else(|| AppError::Conflict("an in-memory database cannot be restored".into()))?;
+    let _running = state
+        .backups
+        .running
+        .try_lock()
+        .map_err(|_| AppError::Conflict(RUNNING.into()))?;
+    let owner = db::open_lock(&with_suffix(&database, RESTORE_LOCK))?;
+    match owner.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => return Err(AppError::Conflict(RUNNING.into())),
+        Err(TryLockError::Error(e)) => {
+            warn!(error = %e, "cannot lock the restore; do not restore from two servers at once");
+        }
+    }
+    let copy = with_suffix(&database, RESTORING_LIVE);
+    let restored = async {
+        prepare(&backup.path, &copy).await.map_err(|e| {
+            warn!(
+                backup = backup.name(),
+                error = format!("{e:#}"),
+                "a backup cannot be restored"
+            );
+            AppError::invalid(format!("this backup cannot be restored: {e:#}"))
+        })?;
+        let deadline = Instant::now() + PATIENCE;
+        // Before the gate closes: another process may hold it for long.
+        let _lock = tokio::time::timeout_at(deadline, lock_directory(&state.config))
+            .await
+            .map_err(|_| crate::maintenance::busy())??;
+        let _closed = state.gate.close(deadline).await?;
+        ensure_still_proven(&mut *state.db.acquire().await?, user.session(), &proof).await?;
+        ensure_still_admin(&state, &user).await?;
+        let current = create_locked(&state.db, &state.config, Kind::Restore).await?;
+        state.backups.succeeded();
+        db::replace_data(&state.config, &copy).await?;
+        info!(
+            backup = backup.name(),
+            replaced = current.name(),
+            user_id = %user.id,
+            "backup restored"
+        );
+        prune_or_warn(&state.config, &current);
+        if let Err(e) = crate::enable_banking::backfill_history(&state.db).await {
+            error!(error = e.for_log(), "working out earlier bank balances failed");
+        }
+        Ok(())
+    }
+    .await;
+    remove_copy(&copy);
+    restored
+}
+
+async fn ensure_still_admin(state: &AppState, user: &CurrentUser) -> ApiResult<()> {
+    let is_admin: Option<bool> =
+        sqlx::query_scalar("SELECT is_admin FROM users WHERE id = ? AND status = 'active'")
+            .bind(user.id.to_string())
+            .fetch_optional(&state.db)
+            .await?;
+    match is_admin {
+        Some(is_admin) if is_admin || state.config.is_admin_user(&user.username) => Ok(()),
+        _ => Err(AppError::forbidden("admins only")),
+    }
+}
+
+/// Checks a copy of the backup and brings it up to date, so that whatever is
+/// wrong with it shows before the data is touched.
+pub(crate) async fn prepare(backup: &Path, copy: &Path) -> anyhow::Result<()> {
+    // The copy leaves behind what is not in the file itself.
+    ensure_closed(backup)?;
+    remove_copy(copy);
+    let (from, to) = (backup.to_owned(), copy.to_owned());
+    tokio::task::spawn_blocking(move || {
+        std::io::copy(&mut File::open(from)?, &mut create_private_file(&to)?)
+    })
+    .await??;
+    let mut conn = open_checked(copy).await?;
+    let checked = async {
+        check(&mut conn).await?;
+        db::ensure_known_schema(&mut conn).await
+    }
+    .await;
+    let _ = conn.close().await;
+    checked?;
+    db::upgrade_copy(copy).await
+}
+
+/// Removes what a server that stopped during a restore left behind, unless
+/// another one is restoring right now.
+pub fn clean_up(config: &Config) {
+    let Ok(Some(database)) = db::file(config) else {
+        return;
+    };
+    let copy = with_suffix(&database, RESTORING_LIVE);
+    if !copy.exists() {
+        return;
+    }
+    let locked = db::open_lock(&with_suffix(&database, RESTORE_LOCK))
+        .and_then(|lock| lock.try_lock().map(|()| lock).map_err(Into::into));
+    match locked {
+        Ok(_lock) => remove_copy(&copy),
+        Err(e) => warn!(
+            error = format!("{e:#}"),
+            "the copy of a backup being restored stays"
+        ),
+    }
+}
+
+fn remove_copy(copy: &Path) {
+    let _ = fs::remove_file(copy);
+    for sidecar in SIDECARS {
+        let _ = fs::remove_file(with_suffix(copy, sidecar));
+    }
 }
 
 /// A backup by its name in the list, or any file by its path.

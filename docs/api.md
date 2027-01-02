@@ -30,7 +30,11 @@ show both rules before the user submits.
 | CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=en\|de` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position; `accounts=<id>,<id>` limits it to those accounts |
 | Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
-| Admin | `admin/invitations`, `admin/backups` |
+| Admin | `admin/invitations`, `admin/backups`, `admin/backups/{name}/restore` |
+
+Restoring a backup replaces all data and ends every session. It takes the same
+confirmation as adding a passkey, below. Meanwhile every other request gets a
+`503` with the code `maintenance`; try again a little later.
 
 Adding a passkey to an account (`auth/passkeys/register/start`) takes its
 `current_password`: `401` if it is wrong, `429` after too many attempts. An

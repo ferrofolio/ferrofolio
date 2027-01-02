@@ -3,6 +3,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::PasskeyResponse;
+
 #[cfg(feature = "openapi")]
 use utoipa::ToSchema;
 
@@ -14,6 +16,8 @@ pub enum BackupKind {
     Scheduled,
     /// Before an update changed the database.
     Migration,
+    /// Before another backup was restored.
+    Restore,
     Manual,
 }
 
@@ -24,6 +28,19 @@ pub struct Backup {
     pub kind: BackupKind,
     pub created_at: DateTime<Utc>,
     pub size_bytes: u64,
+}
+
+/// Restore a backup. The proof is the same as for
+/// [`PasskeyRegisterRequest`](crate::auth::PasskeyRegisterRequest).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[cfg_attr(feature = "openapi", derive(ToSchema))]
+pub struct RestoreRequest {
+    /// Needed if the account has a password.
+    #[serde(default)]
+    pub current_password: Option<String>,
+    /// Needed if it has none: the answer to `register/confirm`.
+    #[serde(default)]
+    pub confirmation: Option<PasskeyResponse>,
 }
 
 /// The last attempt since the server started, if it failed.

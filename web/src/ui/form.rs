@@ -167,10 +167,12 @@ pub fn Select(
     #[prop(into)] options: Vec<(String, String)>,
     #[prop(optional, into)] id: String,
     #[prop(optional, into)] class: String,
+    #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <select
             id=id
+            disabled=move || disabled.get()
             class=cn(&[INPUT, "pr-8", &class])
             prop:value=move || value.get()
             on:change=move |ev| value.set(event_target_value(&ev))

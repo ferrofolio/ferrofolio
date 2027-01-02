@@ -89,6 +89,11 @@ impl CurrentUser {
         }
     }
 
+    /// The hash that names this session in the database.
+    pub fn session(&self) -> &str {
+        &self.token_hash
+    }
+
     pub fn require_admin(&self) -> ApiResult<()> {
         if self.is_admin {
             Ok(())
@@ -279,6 +284,11 @@ pub async fn start_session_checked(
         user,
     };
     Ok((status, [(header::SET_COOKIE, cookie)], Json(body)).into_response())
+}
+
+/// Takes the session cookie away from the browser.
+pub fn no_session_cookie(state: &AppState) -> HeaderValue {
+    session_cookie(state, "", 0)
 }
 
 fn session_cookie(state: &AppState, value: &str, max_age: i64) -> HeaderValue {

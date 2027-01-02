@@ -26,6 +26,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::config::{MAX_HISTORY_DAYS, QuotesConfig};
 use crate::error::{ApiResult, AppError};
+use crate::maintenance::Gate;
 use crate::portfolios::authorize;
 use crate::util::{Timestamp, day_to_db, decimal_to_db};
 
@@ -92,7 +93,7 @@ pub fn spawn_scheduler(state: AppState) {
         let mut tick = tokio::time::interval(every);
         loop {
             tick.tick().await;
-            let report = refresh_all(&state.db, &state.market, None, SCHEDULED_MIN_AGE, false).await;
+            let report = refresh_scheduled(&state.db, &state.market, &state.gate).await;
             info!(
                 updated = report.updated,
                 skipped = report.skipped,
@@ -305,14 +306,7 @@ pub async fn refresh_all(
             Ok((due, fresh)) => {
                 report.skipped = fresh;
                 for t in due {
-                    match refresh_one(db, market, &t).await {
-                        Ok(()) => report.updated += 1,
-                        Err(error) => report.failed.push(RefreshFailure {
-                            name: t.name.clone(),
-                            isin: t.isin.clone(),
-                            error,
-                        }),
-                    }
+                    refresh_into(&mut report, db, market, t).await;
                 }
             }
             Err(e) => warn!(error = %e, "cannot list instruments to refresh"),
@@ -322,6 +316,54 @@ pub async fn refresh_all(
         warn!(error = %e, "FX rate refresh failed");
     }
     report
+}
+
+/// The same for the schedule, but it lets a restore in between two
+/// instruments. The gate comes before `running`: a request inside the gate
+/// may be waiting for that one.
+pub async fn refresh_scheduled(db: &SqlitePool, market: &Market, gate: &Gate) -> RefreshReport {
+    let due = async |only: Option<&str>| {
+        let days = market.config.history_days;
+        targets(db, None, only, SCHEDULED_MIN_AGE, false, days)
+            .await
+            .unwrap_or_else(|e| {
+                warn!(error = %e, "cannot list instruments to refresh");
+                Default::default()
+            })
+    };
+    let mut report = RefreshReport::default();
+    let (listed, fresh) = {
+        let _inside = gate.enter().await;
+        due(None).await
+    };
+    report.skipped = fresh;
+    for t in listed {
+        let _inside = gate.enter().await;
+        let _guard = market.running.lock().await;
+        // Refreshed or replaced by a restore since it was listed.
+        let (still_due, fresh) = due(Some(&t.id)).await;
+        report.skipped += fresh;
+        for t in still_due {
+            refresh_into(&mut report, db, market, t).await;
+        }
+    }
+    let _inside = gate.enter().await;
+    let _guard = market.running.lock().await;
+    if let Err(e) = refresh_fx(db, market).await {
+        warn!(error = %e, "FX rate refresh failed");
+    }
+    report
+}
+
+async fn refresh_into(report: &mut RefreshReport, db: &SqlitePool, market: &Market, t: Target) {
+    match refresh_one(db, market, &t).await {
+        Ok(()) => report.updated += 1,
+        Err(error) => report.failed.push(RefreshFailure {
+            name: t.name,
+            isin: t.isin,
+            error,
+        }),
+    }
 }
 
 /// First price for a new position, waiting a few seconds at most.

@@ -42,6 +42,8 @@ pub enum AppError {
     /// A service the server depends on failed.
     #[error("{0}")]
     Upstream(Quoted),
+    #[error("a backup is being restored; try again in a moment")]
+    Maintenance,
     #[error(transparent)]
     Internal(#[from] anyhow::Error),
 }
@@ -88,6 +90,7 @@ impl AppError {
             Self::Invalid(_) | Self::Refused(_) => (StatusCode::UNPROCESSABLE_ENTITY, "invalid"),
             Self::WeakPassword => (StatusCode::UNPROCESSABLE_ENTITY, "weak_password"),
             Self::Upstream(_) => (StatusCode::BAD_GATEWAY, "upstream"),
+            Self::Maintenance => (StatusCode::SERVICE_UNAVAILABLE, "maintenance"),
             Self::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal"),
         }
     }

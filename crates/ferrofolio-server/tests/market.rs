@@ -13,7 +13,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 use ferrofolio_server::config::QuotesConfig;
-use ferrofolio_server::market::{Market, refresh_all};
+use ferrofolio_server::maintenance::Gate;
+use ferrofolio_server::market::{Market, refresh_scheduled};
 use ferrofolio_server::{Config, app, db};
 
 mod stored;
@@ -510,7 +511,7 @@ async fn failing(s: &Server, isin: &str, errors: i64, hours: i64) {
 }
 
 async fn scheduled(s: &Server) -> (u32, usize) {
-    let report = refresh_all(&s.db, &s.market, None, chrono::Duration::minutes(10), false).await;
+    let report = refresh_scheduled(&s.db, &s.market, &Gate::default()).await;
     (report.updated, report.failed.len())
 }
 
@@ -557,4 +558,30 @@ async fn an_instrument_that_missed_its_turn_comes_first_the_next_day() {
     .unwrap();
     s.market = Market::new(&s.quotes).unwrap();
     assert_eq!(scheduled(&s).await, (1, 6));
+}
+
+#[tokio::test]
+async fn a_restore_does_not_wait_for_the_whole_schedule() {
+    let s = Server::new().await;
+    failing(&s, WORLD, 0, 24).await;
+    let gate = Gate::default();
+    let soon = || tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+    let first = gate.close(soon()).await.unwrap();
+    let mut schedule = std::pin::pin!(refresh_scheduled(&s.db, &s.market, &gate));
+    let mut restore = std::pin::pin!(gate.close(soon()));
+    // Both wait, the schedule in front.
+    assert!(still_waits(schedule.as_mut()).await);
+    assert!(still_waits(restore.as_mut()).await);
+    drop(first);
+    let closed = tokio::select! {
+        _ = &mut schedule => panic!("the schedule ran to its end first"),
+        closed = &mut restore => closed.unwrap(),
+    };
+    drop(closed);
+    assert_eq!(schedule.await.updated, 1);
+}
+
+/// Polls once and says whether it is still waiting.
+async fn still_waits<F: Future>(mut future: std::pin::Pin<&mut F>) -> bool {
+    std::future::poll_fn(|cx| std::task::Poll::Ready(future.as_mut().poll(cx).is_pending())).await
 }

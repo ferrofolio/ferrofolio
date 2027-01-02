@@ -182,6 +182,7 @@ async fn run_backup(command: BackupCommand, config: &Config) -> anyhow::Result<(
 }
 
 async fn serve(config: Config) -> anyhow::Result<()> {
+    backup::clean_up(&config);
     let pool = db::connect(&config).await?;
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await

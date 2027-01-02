@@ -498,12 +498,34 @@ pub fn backend_message(message: &str) -> Problem {
             t!("This account has no password."),
         ),
         (
-            "a backup is already being made",
-            t!("A backup is already being made."),
+            "a backup is being restored; try again in a moment",
+            t!("A backup is being restored right now. Please try again in a moment."),
+        ),
+        (
+            "the server is busy, for example with a bank sync",
+            t!(
+                "The server is busy, for example with a bank sync. Nothing was changed. Please try again later."
+            ),
+        ),
+        (
+            "backup not found",
+            t!("This backup no longer exists. Reload the page."),
+        ),
+        (
+            "this backup cannot be restored: it has no accounts",
+            t!("This backup has no accounts to sign in with, so it cannot be restored. Nothing was changed."),
+        ),
+        (
+            "a backup is already being made or restored",
+            t!("A backup is already being made or restored."),
         ),
         (
             "an in-memory database cannot be backed up",
             t!("This database is only kept in memory and cannot be backed up."),
+        ),
+        (
+            "an in-memory database cannot be restored",
+            t!("This database is only kept in memory and cannot be replaced."),
         ),
         (
             "viewers can only read this portfolio",
@@ -842,6 +864,23 @@ pub fn backend_message(message: &str) -> Problem {
     }
     if message.starts_with("username must be") {
         return t!("Username: 3 to 32 characters, letters, digits, dots, underscores or hyphens.").into();
+    }
+    if let Some(reason) = message.strip_prefix("this backup cannot be restored: ") {
+        let message = if reason.starts_with("it comes from another version") {
+            t!(
+                "This backup comes from another version of ferrofolio. Restore it with that version. Nothing was changed."
+            )
+        } else if reason.contains("use `ferrofolio backup create`") {
+            t!("This backup was copied from a database in use and is incomplete. Nothing was changed.")
+        } else if reason.contains("the file is damaged") {
+            t!("This backup is damaged and cannot be restored. Nothing was changed.")
+        } else {
+            t!("This backup cannot be restored. Nothing was changed.")
+        };
+        return Problem {
+            message: message.into(),
+            details: Some(excerpt(reason)),
+        };
     }
     let with_details = [
         (
@@ -1245,6 +1284,27 @@ mod tests {
             ),
         ] {
             assert_eq!(backend_message(message).message, text);
+        }
+    }
+
+    #[test]
+    fn a_backup_that_cannot_be_restored_says_why() {
+        for (reason, expected) in [
+            (
+                "it comes from another version of ferrofolio (database version 99); restore it with that version",
+                "Restore it with that version.",
+            ),
+            (
+                "/data/a.db-wal belongs to a database that is in use or was not closed; use `ferrofolio backup create` to copy it",
+                "is incomplete",
+            ),
+            ("the file is damaged or not a database: code 26", "is damaged"),
+            ("its migration failed", "This backup cannot be restored."),
+        ] {
+            let p = backend_message(&format!("this backup cannot be restored: {reason}"));
+            assert!(p.message.contains(expected), "{}", p.message);
+            assert!(p.message.ends_with("Nothing was changed."));
+            assert_eq!(p.details.as_deref(), Some(reason));
         }
     }
 

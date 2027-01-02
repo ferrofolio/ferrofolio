@@ -748,9 +748,10 @@ async fn transactions(
     // Quotes of new positions are fetched afterwards, so a long file does
     // not wait for them; until then the positions show their trade prices.
     if !instruments.is_empty() {
-        let (db, market) = (state.db.clone(), state.market.clone());
+        let (db, market, gate) = (state.db.clone(), state.market.clone(), state.gate.clone());
         tokio::spawn(async move {
             for i in instruments {
+                let _inside = gate.enter().await;
                 crate::market::refresh_instrument(&db, &market, i).await;
             }
         });

@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode};
-use sqlx::{Connection, SqlitePool};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{AssertSqlSafe, Connection, SqlitePool};
 
 use crate::{Config, backup};
 
@@ -127,6 +127,102 @@ pub(crate) fn open_lock(path: &Path) -> anyhow::Result<File> {
         Err(e) => Err(e),
     }
     .with_context(|| format!("cannot open {}", path.display()))
+}
+
+/// Brings a copy of a backup up to this version's schema and refuses one that
+/// nobody could log in to.
+pub(crate) async fn upgrade_copy(copy: &Path) -> anyhow::Result<()> {
+    let options = SqliteConnectOptions::new()
+        .filename(copy)
+        .journal_mode(SqliteJournalMode::Delete)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let upgraded = async {
+        MIGRATIONS.run(&pool).await.context("its migration failed")?;
+        let users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE status = 'active')")
+            .fetch_one(&pool)
+            .await?;
+        // On a server without accounts, whoever comes first becomes admin.
+        ensure!(users, "it has no accounts");
+        anyhow::Ok(())
+    }
+    .await;
+    pool.close().await;
+    upgraded
+}
+
+/// Replaces all data with that of `source`, which has the same schema, in one
+/// transaction: other connections see either all of it or nothing. Nobody
+/// stays signed in, and open invitations end, since they may have been used
+/// or revoked after the backup.
+pub(crate) async fn replace_data(config: &Config, source: &Path) -> anyhow::Result<()> {
+    // Without foreign keys, deleting from one table leaves the others alone.
+    let options = options(config)?.foreign_keys(false);
+    let mut conn = SqliteConnection::connect_with(&options).await?;
+    let replaced = copy_tables(&mut conn, source).await;
+    if replaced.is_ok() {
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut conn)
+            .await;
+    }
+    let _ = conn.close().await;
+    replaced
+}
+
+async fn copy_tables(conn: &mut SqliteConnection, source: &Path) -> anyhow::Result<()> {
+    let source = source.to_str().context("the path is not valid UTF-8")?;
+    sqlx::query("ATTACH DATABASE ? AS restored")
+        .bind(source)
+        .execute(&mut *conn)
+        .await?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let schema = "SELECT type, name, sql FROM {db}.sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_' ORDER BY type, name";
+    let mut schemas: Vec<Vec<(String, String, Option<String>)>> = Vec::new();
+    for db in ["main", "restored"] {
+        let query = AssertSqlSafe(schema.replace("{db}", db));
+        schemas.push(sqlx::query_as(query).fetch_all(&mut *tx).await?);
+    }
+    ensure!(
+        schemas[0] == schemas[1],
+        "the tables of the backup differ from those of the database"
+    );
+    let tables: Vec<String> = schemas
+        .swap_remove(0)
+        .into_iter()
+        .filter(|(kind, _, _)| kind == "table")
+        .map(|(_, name, _)| name)
+        .collect();
+    for name in tables {
+        let table = quote(&name);
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?, 'main')")
+            .bind(&name)
+            .fetch_all(&mut *tx)
+            .await?;
+        let columns = columns.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
+        for statement in [
+            format!("DELETE FROM main.{table}"),
+            format!(
+                "INSERT INTO main.{table} ({columns}) SELECT {columns} FROM restored.{table} ORDER BY rowid"
+            ),
+        ] {
+            sqlx::query(AssertSqlSafe(statement)).execute(&mut *tx).await?;
+        }
+    }
+    for statement in [
+        "DELETE FROM main.sessions",
+        "DELETE FROM main.invitations WHERE used_by IS NULL",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn lock_file(database: &Path) -> anyhow::Result<File> {
@@ -261,6 +357,43 @@ mod tests {
         let config = Config::from_lookup(|k| (k == "FERROFOLIO_DATA_DIR").then(|| dir.clone())).unwrap();
         connect(&config).await.unwrap().close().await;
         assert!(backup::list(&config).unwrap().is_empty());
+        pool.close().await;
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_older_backup_is_brought_up_to_date_before_it_replaces_the_data() {
+        let (base, config, pool) = at_version_13("older").await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name) VALUES ('u', 'alice', 'Alice');
+             INSERT INTO portfolios (id, name) VALUES ('p', 'Mine');
+             INSERT INTO reserves (id, portfolio_id, name, kind, target_amount, target_currency)
+                 VALUES ('r', 'p', 'Holiday', 'instant_access', '5000', 'EUR');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let old = backup::create(&pool, &config, backup::Kind::Manual)
+            .await
+            .unwrap();
+        pool.close().await;
+        let pool = connect(&config).await.unwrap();
+        sqlx::query("DELETE FROM portfolios")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let copy = base.join("copy");
+        backup::prepare(&old.path, &copy).await.unwrap();
+        replace_data(&config, &copy).await.unwrap();
+
+        let goals: Vec<String> = sqlx::query_scalar("SELECT name FROM savings_goals")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(goals, ["Holiday"]);
+        assert_eq!(backup::verify(&old.path).await.unwrap(), 13);
+        assert!(!migration_pending(&pool).await.unwrap());
         pool.close().await;
         std::fs::remove_dir_all(base).unwrap();
     }

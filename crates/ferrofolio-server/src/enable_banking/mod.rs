@@ -723,6 +723,7 @@ pub async fn callback(
             let state = state.clone();
             let psu = psu(&headers);
             tokio::spawn(async move {
+                let _inside = state.gate.enter().await;
                 if let Err(e) = sync_connection(&state, &connection_id, Some(&psu)).await {
                     tracing::warn!(connection = %connection_id, error = %e.for_log(), "first bank sync failed");
                 }
@@ -1777,6 +1778,8 @@ pub async fn sync_all(state: &AppState) -> anyhow::Result<usize> {
     .await?;
     let mut ok = 0;
     for (id,) in ids {
+        // Not for all banks at once, so that a restore does not wait long.
+        let _inside = state.gate.enter().await;
         match sync_connection(state, &id, None).await {
             Ok(_) => ok += 1,
             Err(e) => tracing::warn!(connection = %id, error = %e.for_log(), "bank sync failed"),
