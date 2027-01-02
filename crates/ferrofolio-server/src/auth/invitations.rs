@@ -4,7 +4,6 @@
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
-use chrono::{DateTime, Utc};
 use ferrofolio_types::auth::{CreateInvitationRequest, Invitation, UserRef};
 use sqlx::{SqliteConnection, SqlitePool};
 use utoipa_axum::router::OpenApiRouter;
@@ -14,7 +13,7 @@ use uuid::Uuid;
 use super::{CurrentUser, hash_token, new_token};
 use crate::app::AppState;
 use crate::error::{ApiResult, AppError, JsonBody};
-use crate::util::{clean_optional, now, parse_uuid};
+use crate::util::{Timestamp, clean_optional, parse_uuid};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -33,7 +32,7 @@ pub async fn find_usable(conn: &mut SqliteConnection, token: &str) -> ApiResult<
         "SELECT id, admin FROM invitations WHERE token_hash = ? AND used_by IS NULL AND expires_at > ?",
     )
     .bind(hash_token(token.trim()))
-    .bind(now())
+    .bind(Timestamp::now())
     .fetch_optional(conn)
     .await?;
     row.map(|(id, admin)| Usable { id, admin })
@@ -53,8 +52,8 @@ pub async fn create(
     let note = clean_optional("note", req.note.as_deref(), 200)?;
     let token = new_token()?;
     let id = Uuid::now_v7();
-    let now = now();
-    let expires_at = now + i64::from(days) * 86_400;
+    let now = Timestamp::now();
+    let expires_at = now.plus_secs(i64::from(days) * 86_400);
     sqlx::query(
         "INSERT INTO invitations (id, token_hash, created_by, admin, note, expires_at, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -73,13 +72,9 @@ pub async fn create(
         token: Some(token),
         admin: req.admin,
         note,
-        expires_at: timestamp(expires_at),
+        expires_at: expires_at.into(),
         used_by: None,
     })
-}
-
-fn timestamp(secs: i64) -> DateTime<Utc> {
-    DateTime::<Utc>::from_timestamp(secs, 0).unwrap_or_default()
 }
 
 /// Create an invitation (admins only). The token is shown only in this
@@ -125,7 +120,7 @@ pub async fn list_invitations(
         String,
         bool,
         Option<String>,
-        i64,
+        Timestamp,
         Option<String>,
         Option<String>,
         Option<String>,
@@ -152,7 +147,7 @@ pub async fn list_invitations(
             token: None,
             admin,
             note,
-            expires_at: timestamp(expires_at),
+            expires_at: expires_at.into(),
             used_by,
         });
     }

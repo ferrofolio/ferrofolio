@@ -20,17 +20,23 @@ use crate::ui::{
     Badge, BadgeVariant, Button, ButtonVariant, Card, CardContent, CardDescription, CardHeader, CardTitle,
     DeleteButton, ErrorAlert, Field, Input, PasswordInput, ProblemAlert, Select,
 };
-use crate::{Session, api, passkey};
+use crate::{Session, api, offline, passkey};
 
 #[component]
 pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
     let session = Session::get();
     let is_admin = session.user.get_untracked().is_some_and(|u| u.is_admin);
+    let demo = session
+        .system
+        .get_untracked()
+        .is_some_and(|(_, info)| info.demo.is_some());
     let passkeys = session
         .system
         .get_untracked()
         .is_some_and(|(_, info)| info.auth.passkeys)
         && passkey::supported();
+    // A new language rebuilds the page, which would lose the result.
+    let restoring = RwSignal::new(false);
     view! {
         <h1 class="text-2xl font-semibold tracking-tight">{t!("Settings")}</h1>
         <div class="grid gap-6 lg:grid-cols-2">
@@ -40,11 +46,13 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
                 {portfolio.map(|p| view! { <ExportCard portfolio=p /> })}
             </div>
             <div class="grid content-start gap-6">
-                <LanguageCard />
+                <LanguageCard disabled=restoring />
                 <CreatePortfolioCard />
                 <Show when=move || is_admin>
                     <Invitations />
+                    {(!demo).then(|| view! { <super::backups::BackupsCard restoring /> })}
                 </Show>
+                <offline::OfflineCard />
                 <super::about::AboutCard />
             </div>
         </div>
@@ -54,7 +62,7 @@ pub fn SettingsPage(portfolio: Option<Portfolio>) -> impl IntoView {
 const LANGUAGE: &str = "language";
 
 #[component]
-fn LanguageCard() -> impl IntoView {
+fn LanguageCard(#[prop(into)] disabled: Signal<bool>) -> impl IntoView {
     let language = Session::get().language;
     let code = |l: Language| l.code().to_owned();
     let value = RwSignal::new(language.get_untracked().map_or_else(String::new, code));
@@ -79,7 +87,7 @@ fn LanguageCard() -> impl IntoView {
             </CardHeader>
             <CardContent>
                 <Field label=t!("Language of the web UI") r#for=LANGUAGE>
-                    <Select id=LANGUAGE value options />
+                    <Select id=LANGUAGE value options disabled />
                 </Field>
             </CardContent>
         </Card>
@@ -171,19 +179,19 @@ fn LoginMethods(passkeys: bool) -> impl IntoView {
 }
 
 /// Only once the field or the button is on the page again.
-fn focus_later(id: &'static str) {
+pub(super) fn focus_later(id: &'static str) {
     request_animation_frame(move || focus(id));
 }
 
 #[derive(Clone, Copy)]
-struct CurrentPassword {
-    password: RwSignal<String>,
-    visible: RwSignal<bool>,
-    refused: RwSignal<Option<String>>,
+pub struct CurrentPassword {
+    pub password: RwSignal<String>,
+    pub visible: RwSignal<bool>,
+    pub refused: RwSignal<Option<String>>,
 }
 
 impl CurrentPassword {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             password: RwSignal::new(String::new()),
             visible: RwSignal::new(false),
@@ -199,7 +207,7 @@ impl CurrentPassword {
 }
 
 #[component]
-fn CurrentPasswordField(
+pub fn CurrentPasswordField(
     id: &'static str,
     error_id: &'static str,
     form: CurrentPassword,
@@ -257,15 +265,20 @@ async fn finish_passkey(
     Ok(api::post("/api/v1/auth/passkeys/register/finish", &req).await?)
 }
 
-async fn confirm_with_passkey() -> Result<PasskeyChallenge, Problem> {
+/// Asks for a passkey the account already has.
+pub(super) async fn existing_passkey() -> Result<PasskeyResponse, Problem> {
     let ask: PasskeyChallenge =
         api::post("/api/v1/auth/passkeys/register/confirm", &serde_json::json!({})).await?;
+    Ok(PasskeyResponse {
+        challenge_id: ask.challenge_id,
+        credential: passkey::get(&ask.options).await?,
+        label: None,
+    })
+}
+
+async fn confirm_with_passkey() -> Result<PasskeyChallenge, Problem> {
     let req = PasskeyRegisterRequest {
-        confirmation: Some(PasskeyResponse {
-            challenge_id: ask.challenge_id,
-            credential: passkey::get(&ask.options).await?,
-            label: None,
-        }),
+        confirmation: Some(existing_passkey().await?),
         ..Default::default()
     };
     Ok(api::post("/api/v1/auth/passkeys/register/start", &req).await?)
@@ -717,12 +730,14 @@ fn Sharing(portfolio: Portfolio) -> impl IntoView {
     let portfolios = expect_context::<Portfolios>();
     let remove = move |uid: uuid::Uuid| {
         spawn_local(async move {
+            let asked = offline::generation();
             match api::delete(&format!("/api/v1/portfolios/{pid}/members/{uid}")).await {
                 Ok(()) if Some(uid) == me => {
                     // Left it: it is gone from the switcher, show another one.
                     portfolios.list.update(|l| l.retain(|p| p.id != pid));
                     let next = portfolios.list.with_untracked(|l| l.first().map(|p| p.id));
                     portfolios.selected.set(next);
+                    portfolios.list.with_untracked(|l| api::keep_portfolios(l, asked));
                 }
                 Ok(()) => members.update(|m| m.retain(|x| x.user.id != uid)),
                 Err(e) => error.set(Some(e.into())),

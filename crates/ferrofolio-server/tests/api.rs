@@ -9,6 +9,8 @@ use tower::ServiceExt;
 
 use ferrofolio_server::{Config, app, db};
 
+mod stored;
+
 struct TestServer {
     app: Router,
     dir: std::path::PathBuf,
@@ -157,6 +159,7 @@ async fn first_account_is_admin_and_invitations_gate_sign_up() {
     // Usernames are unique regardless of case.
     let invitation = s.invite(&admin).await;
     assert_eq!(s.signup("BOB", Some(&invitation)).await.status, 409);
+    stored::assert_uniform(&s.db, &["users", "sessions", "invitations"]).await;
 }
 
 #[tokio::test]
@@ -286,19 +289,19 @@ async fn signing_in_clears_away_expired_sessions() {
     s.user("alice", None).await;
     let login = json!({"username": "alice", "password": "correct horse battery"});
     s.post("/api/v1/auth/login", None, login.clone()).await;
-    sqlx::query("UPDATE sessions SET expires_at = 1 WHERE rowid = (SELECT MIN(rowid) FROM sessions)")
+    sqlx::query("UPDATE sessions SET expires_at = '1970-01-01T00:00:01.000Z' WHERE rowid = (SELECT MIN(rowid) FROM sessions)")
         .execute(&s.db)
         .await
         .unwrap();
 
     s.post("/api/v1/auth/login", None, login).await;
 
-    let expiries: Vec<i64> = sqlx::query_scalar("SELECT expires_at FROM sessions")
+    let expiries: Vec<String> = sqlx::query_scalar("SELECT expires_at FROM sessions")
         .fetch_all(&s.db)
         .await
         .unwrap();
     assert_eq!(expiries.len(), 2);
-    assert!(expiries.iter().all(|e| *e > 1));
+    assert!(expiries.iter().all(|e| e.as_str() > "2026"));
 }
 
 #[tokio::test]
@@ -837,6 +840,7 @@ async fn savings_goals_share_accounts_by_priority_and_weight() {
     }
     let res = s.send(Method::PATCH, &uri, Some(&t), Some(card)).await;
     assert_eq!(res.status, 200, "{}", res.body);
+    stored::assert_uniform(&s.db, &["savings_goals", "accounts"]).await;
 }
 
 #[tokio::test]
@@ -1378,6 +1382,7 @@ async fn holdings_savings_plans_and_the_investment_summary() {
             .len(),
         1
     );
+    stored::assert_uniform(&s.db, &["holdings", "instruments"]).await;
 }
 
 #[tokio::test]
@@ -1438,6 +1443,7 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
     let ledger = s.get(&txs, &t).await.body;
     assert_eq!(ledger["transactions"].as_array().unwrap().len(), 3, "{ledger}");
     assert_eq!(ledger["transactions"][2]["source"], "opening");
+    assert_eq!(ledger["transactions"][2]["note"], Value::Null);
     // 600 − 1 fee − 400 average cost.
     assert_eq!(ledger["realized_gain"]["amount"], "199");
     // Net of taxes and fees.
@@ -1605,6 +1611,7 @@ async fn transactions_drive_quantity_and_cost_and_the_histories() {
             .status,
         404
     );
+    stored::assert_uniform(&s.db, &["transactions"]).await;
 }
 
 #[tokio::test]
@@ -2198,6 +2205,7 @@ async fn interest_on_a_savings_account() {
         .await;
     assert_eq!(res.status, 201, "{}", res.body);
     assert_eq!(latest().await, "30000");
+    stored::assert_uniform(&s.db, &["bookings", "balances"]).await;
 }
 
 #[tokio::test]
@@ -2911,6 +2919,100 @@ async fn csv_import_of_broker_and_bank_exports() {
             .any(|b| b["note"] == "=HYPERLINK(\"https://example.com\")"),
         "{list:?}"
     );
+    stored::assert_uniform(&s.db, &["transactions", "bookings"]).await;
+}
+
+#[tokio::test]
+async fn an_import_says_when_values_have_two_readings_and_takes_the_choice() {
+    use base64::Engine;
+
+    let s = TestServer::new(&[]).await;
+    let t = s.user("alice", None).await;
+    let (base, ids) = portfolio_with(&s, &t, &[("Giro", "checking", "0")]).await;
+    let import = format!("{base}/accounts/{}/import", ids[0]);
+    let send = async |csv: &str, more: Value| {
+        let mut body = json!({
+            "target": "bookings",
+            "content": base64::engine::general_purpose::STANDARD.encode(csv),
+            "dry_run": true,
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let res = s.post(&import, Some(&t), body).await;
+        assert_eq!(res.status, 200, "{}", res.body);
+        res.body
+    };
+    let reading = |b: &Value| {
+        [
+            &b["rows"][0]["day"],
+            &b["rows"][0]["amount"],
+            &b["decimal_mark"],
+            &b["date_order"],
+            &b["unclear_numbers"],
+            &b["unclear_dates"],
+        ]
+        .map(Value::clone)
+    };
+
+    let csv = "Date;Amount\n03/05/2026;1.234\n";
+    assert_eq!(
+        json!(reading(&send(csv, json!({})).await)),
+        json!(["2026-05-03", "1234", "comma", "day_first", true, true])
+    );
+    let choice = json!({"decimal_mark": "point", "date_order": "month_first"});
+    assert_eq!(
+        json!(reading(&send(csv, choice.clone()).await)),
+        json!(["2026-03-05", "1.234", "point", "month_first", false, false])
+    );
+    // One value that can only be read one way settles the others.
+    let csv = "Date;Amount\n03/05/2026;1.234\n03/15/2026;0.5\n";
+    assert_eq!(
+        json!(reading(&send(csv, json!({})).await)),
+        json!(["2026-03-05", "1.234", "point", "month_first", false, false])
+    );
+
+    let mut real = choice;
+    real["dry_run"] = json!(false);
+    let done = send("Date;Amount\n03/05/2026;1.234\n", real).await;
+    assert_eq!(done["imported"], 1, "{done}");
+    let stored: (String, String) = sqlx::query_as("SELECT day, amount FROM bookings")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert_eq!(stored, ("2026-03-05".to_owned(), "1.234".to_owned()));
+
+    // Older versions read 0.125 as 125, so the row had the id of that amount.
+    let csv = "Date;Amount\n2026-03-07;0.125\n";
+    let zero = json!({"dry_run": false});
+    assert_eq!(
+        send(csv.replace("0.125", "125").as_str(), zero).await["imported"],
+        1
+    );
+    let again = send(csv, json!({})).await;
+    assert_eq!(again["rows"][0]["amount"], "0.125");
+    assert_eq!(
+        (&again["imported"], &again["imported_otherwise"]),
+        (&json!(1), &json!(1))
+    );
+
+    // The same row read in another way is a new one, so the preview warns.
+    let csv = "Date;Amount\n03/05/2026;1.234\n04/05/2026;1.234\n";
+    let again = send(csv, json!({})).await;
+    assert_eq!(
+        (&again["imported"], &again["imported_otherwise"]),
+        (&json!(2), &json!(1))
+    );
+    let same = json!({"decimal_mark": "point", "date_order": "month_first"});
+    let again = send(csv, same).await;
+    assert_eq!(
+        (
+            &again["imported"],
+            &again["duplicates"],
+            &again["imported_otherwise"]
+        ),
+        (&json!(1), &json!(1), &json!(0))
+    );
 }
 
 #[tokio::test]
@@ -3214,6 +3316,7 @@ async fn demo_login_cannot_be_locked_by_visitors() {
         .await
         .unwrap();
     assert_eq!(alice, 1);
+    stored::assert_uniform(&s.db, &["savings_plans", "savings_goals"]).await;
 }
 
 /// Makes every read of the portfolios fail inside the server.
@@ -3275,7 +3378,7 @@ async fn a_demo_hides_the_cause_from_its_shared_login() {
     for sql in [
         "INSERT INTO users (id, username, display_name, is_admin) VALUES (?1, 'demo', 'Demo', 1)",
         "INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at)
-         VALUES (?2, ?1, 0, 0, 9999999999)",
+         VALUES (?2, ?1, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z', '2286-11-20T17:46:39.000Z')",
     ] {
         sqlx::query(sql)
             .bind("00000000-0000-7000-8000-000000000001")
@@ -3393,4 +3496,105 @@ async fn an_export_corrects_no_price_beyond_what_an_import_takes() {
     let csv = csv.body.as_str().unwrap();
     assert!(csv.contains("100000000000000"), "{csv}");
     assert!(!csv.contains("100000000000001"), "{csv}");
+}
+
+#[tokio::test]
+async fn admins_list_and_make_backups() {
+    const PATH: &str = "/api/v1/admin/backups";
+    let s = TestServer::new(&[("BACKUP_KEEP", "3")]).await;
+    let admin = s.user("alice", None).await;
+    let invitation = s.invite(&admin).await;
+    let bob = s.user("bob", Some(&invitation)).await;
+    assert_eq!(s.get(PATH, "").await.status, 401);
+    assert_eq!(s.get(PATH, &bob).await.status, 403);
+    assert_eq!(s.post(PATH, Some(&bob), json!({})).await.status, 403);
+    assert!(!s.dir.join("backups").exists());
+
+    let empty = s.get(PATH, &admin).await;
+    assert_eq!(empty.status, 200, "{}", empty.body);
+    assert_eq!(
+        empty.body,
+        json!({ "backups": [], "interval_seconds": 86_400, "keep": 3, "last_failure": null })
+    );
+
+    // Something is in the way of the directory.
+    std::fs::write(s.dir.join("backups"), "").unwrap();
+    let failed = s.post(PATH, Some(&admin), json!({})).await;
+    assert_eq!(failed.status, 500);
+    assert!(failed.body["cause"].as_str().unwrap().contains("backups"));
+    std::fs::remove_file(s.dir.join("backups")).unwrap();
+    let list = s.get(PATH, &admin).await.body;
+    assert!(
+        list["last_failure"]["cause"]
+            .as_str()
+            .unwrap()
+            .contains("backups")
+    );
+
+    let made = s.post(PATH, Some(&admin), json!({})).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    assert_eq!(made.body["kind"], "manual");
+    let list = s.get(PATH, &admin).await.body;
+    assert_eq!(list["backups"], json!([made.body]));
+    assert_eq!(list["last_failure"], Value::Null);
+    let file = s.dir.join("backups").join(made.body["name"].as_str().unwrap());
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().len(),
+        made.body["size_bytes"].as_u64().unwrap()
+    );
+    std::fs::remove_file(file).unwrap();
+    let list = s.get(PATH, &admin).await;
+    assert_eq!(list.status, 200, "{}", list.body);
+    assert_eq!(list.body["last_failure"], Value::Null);
+}
+
+#[tokio::test]
+async fn only_one_backup_is_made_at_a_time() {
+    const PATH: &str = "/api/v1/admin/backups";
+    let s = TestServer::new(&[]).await;
+    let admin = s.user("alice", None).await;
+    let dir = s.dir.join("backups");
+    std::fs::create_dir(&dir).unwrap();
+    // Keeps the backup that is admitted from finishing.
+    let lock = std::fs::File::create(dir.join(".lock")).unwrap();
+    lock.lock().unwrap();
+    let mut first = std::pin::pin!(s.post(PATH, Some(&admin), json!({})));
+    let mut second = std::pin::pin!(s.post(PATH, Some(&admin), json!({})));
+    let (refused, admitted) = tokio::select! {
+        res = &mut first => (res, second),
+        res = &mut second => (res, first),
+    };
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(
+        refused.body["message"],
+        "a backup is already being made or restored"
+    );
+    lock.unlock().unwrap();
+    let made = admitted.await;
+    assert_eq!(made.status, 201, "{}", made.body);
+
+    let list = s.get(PATH, &admin).await.body;
+    assert_eq!(list["backups"], json!([made.body]));
+    assert_eq!(list["last_failure"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_demo_or_a_database_in_memory_has_no_backups() {
+    const PATH: &str = "/api/v1/admin/backups";
+    let s = TestServer::new(&[("DATABASE_URL", "sqlite::memory:")]).await;
+    let admin = s.user("alice", None).await;
+    assert_eq!(s.post(PATH, Some(&admin), json!({})).await.status, 409);
+
+    let s = TestServer::new(&[]).await;
+    let admin = s.user("alice", None).await;
+    let demo = TestServer::new(&[
+        ("DEMO", "true"),
+        (
+            "DATABASE_URL",
+            &format!("sqlite://{}/ferrofolio.db", s.dir.display()),
+        ),
+    ])
+    .await;
+    assert_eq!(demo.get(PATH, &admin).await.status, 403);
+    assert_eq!(demo.post(PATH, Some(&admin), json!({})).await.status, 403);
 }

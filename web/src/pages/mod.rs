@@ -1,4 +1,5 @@
 pub mod about;
+pub mod backups;
 pub mod banking;
 pub mod cash;
 pub mod chart;

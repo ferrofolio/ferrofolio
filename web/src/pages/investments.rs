@@ -22,8 +22,8 @@ use crate::api;
 use crate::format::{self, date_format, day_format, edit_amount, example, money, number, parse_amount};
 use crate::problem::Problem;
 use crate::ui::{
-    Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription, CardHeader,
-    CardTitle, DeleteButton, ErrorAlert, Field, Input, Select,
+    AmountInput, Badge, BadgeVariant, Button, ButtonSize, ButtonVariant, Card, CardContent, CardDescription,
+    CardHeader, CardTitle, DeleteButton, ErrorAlert, Field, Input, Select,
 };
 
 pub fn asset_class_label(class: AssetClass) -> &'static str {
@@ -134,10 +134,22 @@ pub fn source_label(source: &str) -> &str {
 
 /// `18 Dec 17:35` in the browser's time zone.
 pub fn local_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+    let local = in_browser_zone(t);
+    format!("{} {}", local.format(day_format()), local.format("%H:%M"))
+}
+
+/// `18 Dec 2026, 17:35` in the browser's time zone.
+pub fn local_date_time(t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>) -> String {
+    let local = in_browser_zone(t);
+    format!("{}, {}", local.format(date_format()), local.format("%H:%M"))
+}
+
+fn in_browser_zone(
+    t: &ferrofolio_types::DateTime<ferrofolio_types::Utc>,
+) -> ferrofolio_types::DateTime<ferrofolio_types::Utc> {
     let offset = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(t.timestamp_millis() as f64))
         .get_timezone_offset();
-    let local = *t - chrono::TimeDelta::minutes(offset as i64);
-    format!("{} {}", local.format(day_format()), local.format("%H:%M"))
+    *t - chrono::TimeDelta::minutes(offset as i64)
 }
 
 fn refresh_error(e: &str) -> String {
@@ -731,16 +743,16 @@ fn PriceForm(pid: Uuid, holding: Holding, open: RwSignal<bool>, reload: Callback
                 }}
             </div>
             <Field label=t!("Price per unit (manual)") r#for=format!("price-{hid}")>
-                <Input id=format!("price-{hid}") value=price placeholder=example("98.45") />
+                <AmountInput id=format!("price-{hid}") value=price placeholder=example("98.45") />
             </Field>
             <Field label=t!("Price date (empty = today)") r#for=format!("pdate-{hid}")>
                 <Input id=format!("pdate-{hid}") kind="date" value=date />
             </Field>
             <Field label=t!("Units") r#for=format!("qty-{hid}")>
-                <Input id=format!("qty-{hid}") value=quantity />
+                <AmountInput id=format!("qty-{hid}") value=quantity />
             </Field>
             <Field label=t!("Total cost basis") r#for=format!("cost-{hid}")>
-                <Input id=format!("cost-{hid}") value=cost />
+                <AmountInput id=format!("cost-{hid}") value=cost />
             </Field>
             <Button submit=true>{t!("Save")}</Button>
             <div class="sm:col-span-5"><ErrorAlert message=error.into() /></div>
@@ -913,9 +925,9 @@ fn AddHolding(
                 </ul>
             </Show>
             <Field label=t!("Asset class") r#for="h_class"><Select id="h_class" value=class options=class_options /></Field>
-            <Field label=t!("Units") r#for="h_qty"><Input id="h_qty" value=quantity required=true placeholder=format::decimal_text("12.5") /></Field>
-            <Field label=t!("Total cost basis (optional)") r#for="h_cost"><Input id="h_cost" value=cost placeholder=example("5000") /></Field>
-            <Field label=t!("Price (empty = automatic)") r#for="h_price"><Input id="h_price" value=price placeholder=example("98.45") /></Field>
+            <Field label=t!("Units") r#for="h_qty"><AmountInput id="h_qty" value=quantity required=true placeholder=format::decimal_text("12.5") /></Field>
+            <Field label=t!("Total cost basis (optional)") r#for="h_cost"><AmountInput id="h_cost" value=cost placeholder=example("5000") /></Field>
+            <Field label=t!("Price (empty = automatic)") r#for="h_price"><AmountInput id="h_price" value=price placeholder=example("98.45") /></Field>
             <div class="sm:col-span-2 lg:col-span-3"><ErrorAlert message=error.into() /></div>
             <div class="sm:col-span-2 lg:col-span-3"><Button submit=true disabled=pending>{t!("Create position")}</Button></div>
         </form>
@@ -1175,7 +1187,7 @@ fn AddPlan(
                     <Field label=t!("Name") r#for="sp_name"><Input id="sp_name" value=name placeholder=t!("e.g. FTSE All-World") /></Field>
                 </div>
             </Show>
-            <Field label=t!("Amount per run") r#for="sp_amount"><Input id="sp_amount" value=amount_text required=true placeholder=example("250") /></Field>
+            <Field label=t!("Amount per run") r#for="sp_amount"><AmountInput id="sp_amount" value=amount_text required=true placeholder=example("250") /></Field>
             <Field label=t!("Interval") r#for="sp_interval"><Select id="sp_interval" value=interval options=interval_options /></Field>
             <Field label=t!("Day of the month") r#for="sp_day"><Select id="sp_day" value=day options=day_options /></Field>
             <div class="sm:col-span-2"><ErrorAlert message=error.into() /></div>

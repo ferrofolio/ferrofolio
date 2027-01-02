@@ -22,7 +22,7 @@ use crate::app::AppState;
 use crate::auth::{CurrentUser, begin_immediate};
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{clean_name, from_db, parse_uuid, to_db};
+use crate::util::{clean_name, decimal_to_db, from_db, parse_uuid, to_db};
 
 /// The split is worked out on every read, and many goals on many accounts take
 /// long.
@@ -255,7 +255,7 @@ pub async fn create_savings_goal(
     .bind(id.to_string())
     .bind(&goal.name)
     .bind(goal.priority)
-    .bind(goal.target.amount.to_string())
+    .bind(decimal_to_db(goal.target.amount))
     .bind(goal.target.currency.as_str())
     .execute(&mut *tx)
     .await?;
@@ -315,7 +315,7 @@ pub async fn update_savings_goal(
     )
     .bind(&goal.name)
     .bind(goal.priority)
-    .bind(goal.target.amount.to_string())
+    .bind(decimal_to_db(goal.target.amount))
     .bind(goal.target.currency.as_str())
     .bind(goal_id.to_string())
     .execute(&mut *tx)

@@ -75,12 +75,12 @@ async fn token(State(p): State<Provider>) -> axum::Json<Value> {
 async fn mock_provider() -> Provider {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let issuer = format!("http://{}", listener.local_addr().unwrap());
-    let private = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+    let private = rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap();
     let public = private.to_public_key();
     let jwk = json!({
         "kty": "RSA", "use": "sig", "alg": "RS256", "kid": "k1",
-        "n": URL_SAFE_NO_PAD.encode(public.n().to_bytes_be()),
-        "e": URL_SAFE_NO_PAD.encode(public.e().to_bytes_be()),
+        "n": URL_SAFE_NO_PAD.encode(public.n_bytes()),
+        "e": URL_SAFE_NO_PAD.encode(public.e_bytes()),
     });
     let provider = Provider {
         issuer,
@@ -778,7 +778,7 @@ impl SoftKey {
     fn new() -> Self {
         Self {
             id: URL_SAFE_NO_PAD.encode(uuid::Uuid::new_v4()),
-            key: SigningKey::new(rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap()),
+            key: SigningKey::new(rsa::PrivateKey::new(&mut rand::rng(), 2048).unwrap()),
             counter: std::cell::Cell::new(0),
         }
     }
@@ -811,9 +811,9 @@ impl SoftKey {
         data.extend(&id);
         // COSE key in CBOR: {1: 3 (RSA), 3: -257 (RS256), -1: n, -2: e}.
         data.extend([0xa4, 0x01, 0x03, 0x03, 0x39, 0x01, 0x00, 0x20, 0x59, 0x01, 0x00]);
-        data.extend(public.n().to_bytes_be());
+        data.extend(public.n_bytes());
         data.extend([0x21, 0x43]);
-        data.extend(public.e().to_bytes_be());
+        data.extend(public.e_bytes());
         // {"fmt": "none", "attStmt": {}, "authData": data}
         let mut attestation = b"\xa3\x63fmt\x64none\x67attStmt\xa0\x68authData\x59".to_vec();
         attestation.extend(u16::try_from(data.len()).unwrap().to_be_bytes());
@@ -1098,4 +1098,32 @@ async fn repeated_wrong_passwords_are_throttled() {
         )
         .await;
     assert_eq!(res.status, 429);
+}
+
+#[tokio::test]
+async fn an_admin_without_a_password_restores_a_backup_with_a_passkey() {
+    let s = passkey_server().await;
+    let key = SoftKey::new();
+    let token = passkey_only_user(&s, "alice", &key).await;
+    let call = async |path: &str, body: Value| {
+        let req = Request::post(path).header(header::AUTHORIZATION, format!("Bearer {token}"));
+        s.send(req, Some(body)).await
+    };
+    let made = call("/api/v1/admin/backups", json!({})).await;
+    assert_eq!(made.status, 201, "{}", made.body);
+    let path = format!(
+        "/api/v1/admin/backups/{}/restore",
+        made.body["name"].as_str().unwrap()
+    );
+    assert_eq!(call(&path, json!({})).await.status, 422);
+
+    let ask = passkeys(&s, "register/confirm", &token, json!({})).await;
+    let confirmed = json!({"confirmation": answer(&ask.body, key.get(&ask.body))});
+    let res = call(&path, confirmed.clone()).await;
+    assert_eq!(res.status, 204, "{}", res.body);
+    assert_eq!(call(&path, confirmed).await.status, 401);
+    let login = passkeys(&s, "login/start", "", json!({"username": "alice"})).await;
+    let body = answer(&login.body, key.get(&login.body));
+    let res = passkeys(&s, "login/finish", "", body).await;
+    assert_eq!(res.status, 200, "{}", res.body);
 }

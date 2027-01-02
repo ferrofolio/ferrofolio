@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use anyhow::{Context, bail, ensure};
 use sqlx::migrate::Migrator;
-use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode};
-use sqlx::{Connection, SqlitePool};
+use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqliteJournalMode, SqlitePoolOptions};
+use sqlx::{AssertSqlSafe, Connection, SqlitePool};
 
 use crate::{Config, backup};
 
@@ -127,6 +127,102 @@ pub(crate) fn open_lock(path: &Path) -> anyhow::Result<File> {
         Err(e) => Err(e),
     }
     .with_context(|| format!("cannot open {}", path.display()))
+}
+
+/// Brings a copy of a backup up to this version's schema and refuses one that
+/// nobody could log in to.
+pub(crate) async fn upgrade_copy(copy: &Path) -> anyhow::Result<()> {
+    let options = SqliteConnectOptions::new()
+        .filename(copy)
+        .journal_mode(SqliteJournalMode::Delete)
+        .foreign_keys(true);
+    let pool = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let upgraded = async {
+        MIGRATIONS.run(&pool).await.context("its migration failed")?;
+        let users: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM users WHERE status = 'active')")
+            .fetch_one(&pool)
+            .await?;
+        // On a server without accounts, whoever comes first becomes admin.
+        ensure!(users, "it has no accounts");
+        anyhow::Ok(())
+    }
+    .await;
+    pool.close().await;
+    upgraded
+}
+
+/// Replaces all data with that of `source`, which has the same schema, in one
+/// transaction: other connections see either all of it or nothing. Nobody
+/// stays signed in, and open invitations end, since they may have been used
+/// or revoked after the backup.
+pub(crate) async fn replace_data(config: &Config, source: &Path) -> anyhow::Result<()> {
+    // Without foreign keys, deleting from one table leaves the others alone.
+    let options = options(config)?.foreign_keys(false);
+    let mut conn = SqliteConnection::connect_with(&options).await?;
+    let replaced = copy_tables(&mut conn, source).await;
+    if replaced.is_ok() {
+        let _ = sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(&mut conn)
+            .await;
+    }
+    let _ = conn.close().await;
+    replaced
+}
+
+async fn copy_tables(conn: &mut SqliteConnection, source: &Path) -> anyhow::Result<()> {
+    let source = source.to_str().context("the path is not valid UTF-8")?;
+    sqlx::query("ATTACH DATABASE ? AS restored")
+        .bind(source)
+        .execute(&mut *conn)
+        .await?;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
+    let schema = "SELECT type, name, sql FROM {db}.sqlite_master WHERE substr(name, 1, 7) <> 'sqlite_' ORDER BY type, name";
+    let mut schemas: Vec<Vec<(String, String, Option<String>)>> = Vec::new();
+    for db in ["main", "restored"] {
+        let query = AssertSqlSafe(schema.replace("{db}", db));
+        schemas.push(sqlx::query_as(query).fetch_all(&mut *tx).await?);
+    }
+    ensure!(
+        schemas[0] == schemas[1],
+        "the tables of the backup differ from those of the database"
+    );
+    let tables: Vec<String> = schemas
+        .swap_remove(0)
+        .into_iter()
+        .filter(|(kind, _, _)| kind == "table")
+        .map(|(_, name, _)| name)
+        .collect();
+    for name in tables {
+        let table = quote(&name);
+        let columns: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info(?, 'main')")
+            .bind(&name)
+            .fetch_all(&mut *tx)
+            .await?;
+        let columns = columns.iter().map(|c| quote(c)).collect::<Vec<_>>().join(", ");
+        for statement in [
+            format!("DELETE FROM main.{table}"),
+            format!(
+                "INSERT INTO main.{table} ({columns}) SELECT {columns} FROM restored.{table} ORDER BY rowid"
+            ),
+        ] {
+            sqlx::query(AssertSqlSafe(statement)).execute(&mut *tx).await?;
+        }
+    }
+    for statement in [
+        "DELETE FROM main.sessions",
+        "DELETE FROM main.invitations WHERE used_by IS NULL",
+    ] {
+        sqlx::query(statement).execute(&mut *tx).await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn quote(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 fn lock_file(database: &Path) -> anyhow::Result<File> {
@@ -266,6 +362,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_older_backup_is_brought_up_to_date_before_it_replaces_the_data() {
+        let (base, config, pool) = at_version_13("older").await;
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name) VALUES ('u', 'alice', 'Alice');
+             INSERT INTO portfolios (id, name) VALUES ('p', 'Mine');
+             INSERT INTO reserves (id, portfolio_id, name, kind, target_amount, target_currency)
+                 VALUES ('r', 'p', 'Holiday', 'instant_access', '5000', 'EUR');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let old = backup::create(&pool, &config, backup::Kind::Manual)
+            .await
+            .unwrap();
+        pool.close().await;
+        let pool = connect(&config).await.unwrap();
+        sqlx::query("DELETE FROM portfolios")
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let copy = base.join("copy");
+        backup::prepare(&old.path, &copy).await.unwrap();
+        replace_data(&config, &copy).await.unwrap();
+
+        let goals: Vec<String> = sqlx::query_scalar("SELECT name FROM savings_goals")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert_eq!(goals, ["Holiday"]);
+        assert_eq!(backup::verify(&old.path).await.unwrap(), 13);
+        assert!(!migration_pending(&pool).await.unwrap());
+        pool.close().await;
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
     async fn without_a_backup_nothing_is_migrated() {
         let (base, config, pool) = at_version_13("no-backup").await;
         std::fs::write(base.join("backups"), "in the way").unwrap();
@@ -356,6 +489,113 @@ mod tests {
         std::fs::remove_dir_all(base).unwrap();
     }
 
+    /// Older databases kept some times as Unix seconds, ids without hyphens
+    /// and amounts with trailing zeros.
+    #[tokio::test]
+    async fn older_values_get_the_uniform_form_and_nothing_is_lost() {
+        let pool = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        MIGRATIONS.run_to(14, &pool).await.unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO users (id, username, display_name) VALUES ('u', 'u', 'U');
+             INSERT INTO portfolios (id, name) VALUES ('p', 'Mine');
+             INSERT INTO accounts (id, portfolio_id, name, kind, currency, interest_rate) VALUES
+                 ('a', 'p', 'Giro', 'checking', 'EUR', '2.50');
+             INSERT INTO sessions (token_hash, user_id, created_at, last_seen_at, expires_at) VALUES
+                 ('s', 'u', 1798731298, 1798731299, 1801323298),
+                 ('endless', 'u', 1798731298, 1798731299, 9223372036854775807);
+             INSERT INTO invitations (id, token_hash, expires_at, used_at, created_at) VALUES
+                 ('open', 'i1', 1799336098, NULL, 1798731298),
+                 ('used', 'i2', 1799336098, 1798731300, 1798731298);
+             INSERT INTO enable_banking_apps (user_id, app_id, private_key, checked_at) VALUES
+                 ('u', 'app', 'key', 1798731298);
+             INSERT INTO bank_connections (id, portfolio_id, bank_name, bank_country, status, created_by, created_at,
+                                           valid_until, last_sync_at, paused_until) VALUES
+                 ('c', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 4070908800, 1798731300, NULL),
+                 ('d', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, NULL, NULL, 1798731300),
+                 ('e', 'p', 'Bank', 'DE', 'active', 'u', 1798731298, 9223372036854775807, NULL, NULL);
+             INSERT INTO bank_accounts (id, connection_id, uid, account_id) VALUES ('b', 'c', 'uid', 'a');
+             INSERT INTO instruments (id, key, isin) VALUES
+                 ('0123456789abcdef0123456789abcdef', 'IE00B4L5Y983', 'IE00B4L5Y983'),
+                 ('01a2ccbd-785c-756b-8c5a-da0ddda44551', 'DE0008404005', 'DE0008404005');
+             INSERT INTO holdings (id, account_id, name, isin, asset_class, quantity, instrument_id) VALUES
+                 ('h', 'a', 'World', 'IE00B4L5Y983', 'etf', '10.00', '0123456789abcdef0123456789abcdef'),
+                 ('h2', 'a', 'Allianz', 'DE0008404005', 'stock', '100', '01a2ccbd-785c-756b-8c5a-da0ddda44551');
+             INSERT INTO quotes (instrument_id, day, source, close, currency, time) VALUES
+                 ('0123456789abcdef0123456789abcdef', '2026-12-30', 'yahoo', '100.10', 'EUR', '2026-12-30T13:06:01.000Z');
+             INSERT INTO quote_sync_state (instrument_id) VALUES ('0123456789abcdef0123456789abcdef');
+             INSERT INTO balances (id, account_id, as_of, amount) VALUES ('n', 'a', '2026-12-30', '-0.50');
+             INSERT INTO savings_goals (id, portfolio_id, name, priority, target_amount, target_currency) VALUES
+                 ('g', 'p', 'Goal', 1, '0.00', 'EUR');
+             INSERT INTO transactions (id, holding_id, kind, day, amount, note, source) VALUES
+                 ('t1', 'h', 'buy', '2026-12-30', '1000', 'Anfangsbestand', 'opening'),
+                 ('t2', 'h', 'buy', '2026-12-30', '1000', 'Anfangsbestand', 'manual');",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        MIGRATIONS.run(&pool).await.unwrap();
+
+        for (sql, expected) in [
+            (
+                "SELECT created_at || ' ' || last_seen_at || ' ' || expires_at FROM sessions ORDER BY token_hash DESC",
+                "2026-12-31T15:34:58.000Z 2026-12-31T15:34:59.000Z 2027-01-30T15:34:58.000Z",
+            ),
+            (
+                "SELECT expires_at FROM sessions WHERE token_hash = 'endless'",
+                "9999-12-31T23:59:59.000Z",
+            ),
+            (
+                "SELECT group_concat(id || ' ' || expires_at || ' ' || COALESCE(used_at, '-') || ' ' || created_at, ' ')
+                 FROM invitations",
+                "open 2027-01-07T15:34:58.000Z - 2026-12-31T15:34:58.000Z \
+                 used 2027-01-07T15:34:58.000Z 2026-12-31T15:35:00.000Z 2026-12-31T15:34:58.000Z",
+            ),
+            ("SELECT checked_at FROM enable_banking_apps", "2026-12-31T15:34:58.000Z"),
+            (
+                "SELECT valid_until || ' ' || last_sync_at || ' ' || COALESCE(paused_until, '-') || ' ' || created_at
+                 FROM bank_connections WHERE id = 'c'",
+                "2099-01-01T00:00:00.000Z 2026-12-31T15:35:00.000Z - 2026-12-31T15:34:58.000Z",
+            ),
+            (
+                "SELECT group_concat(COALESCE(valid_until, '-') || ' ' || COALESCE(paused_until, '-'), ' ')
+                 FROM bank_connections WHERE id <> 'c'",
+                "- 2026-12-31T15:35:00.000Z 9999-12-31T23:59:59.000Z -",
+            ),
+            ("SELECT connection_id FROM bank_accounts", "c"),
+            (
+                "SELECT i.id FROM instruments i JOIN holdings h ON h.instrument_id = i.id
+                 JOIN quotes q ON q.instrument_id = i.id JOIN quote_sync_state s ON s.instrument_id = i.id
+                 WHERE h.id = 'h'",
+                "01234567-89ab-cdef-0123-456789abcdef",
+            ),
+            (
+                "SELECT instrument_id FROM holdings WHERE id = 'h2'",
+                "01a2ccbd-785c-756b-8c5a-da0ddda44551",
+            ),
+            ("SELECT group_concat(quantity, ' ') FROM holdings", "10 100"),
+            ("SELECT close FROM quotes", "100.1"),
+            ("SELECT amount FROM balances", "-0.5"),
+            ("SELECT target_amount FROM savings_goals", "0"),
+            ("SELECT interest_rate FROM accounts", "2.5"),
+            (
+                "SELECT group_concat(id || COALESCE(note, ''), ' ') FROM transactions",
+                "t1 t2Anfangsbestand",
+            ),
+        ] {
+            let value: String = sqlx::query_scalar(sql).fetch_one(&pool).await.unwrap();
+            assert_eq!(value, expected, "{sql}");
+        }
+        let broken: Vec<(String,)> = sqlx::query_as("SELECT \"table\" FROM pragma_foreign_key_check")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        assert!(broken.is_empty(), "{broken:?}");
+    }
+
     /// Reserves used to split an account by rules; 0014 turns them into
     /// savings goals.
     #[tokio::test]
@@ -413,7 +653,7 @@ mod tests {
         .await
         .unwrap();
 
-        MIGRATIONS.run(&pool).await.unwrap();
+        MIGRATIONS.run_to(14, &pool).await.unwrap();
 
         let new: Vec<String> = sqlx::query_scalar("SELECT id FROM savings_goals WHERE name LIKE '%(USD)'")
             .fetch_all(&pool)

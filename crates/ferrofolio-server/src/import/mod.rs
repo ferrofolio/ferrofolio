@@ -9,7 +9,7 @@
 
 pub mod parse;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -18,8 +18,8 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::NaiveDate;
 use ferrofolio_core::{AccountKind, Action, AssetClass};
 use ferrofolio_types::portfolio::{
-    BookingKind, ColumnMapping, CreateHolding, CreateTransaction, ImportReport, ImportRequest, ImportRow,
-    ImportStatus, ImportTarget, PriceMode, TransactionKind,
+    BookingKind, ColumnMapping, CreateHolding, CreateTransaction, DateOrder, DecimalMark, ImportReport,
+    ImportRequest, ImportRow, ImportStatus, ImportTarget, PriceMode, TransactionKind,
 };
 use rust_decimal::Decimal;
 use sha2::{Digest, Sha256};
@@ -32,7 +32,7 @@ use crate::app::AppState;
 use crate::auth::CurrentUser;
 use crate::error::{ApiResult, AppError, JsonBody};
 use crate::portfolios::authorize;
-use crate::util::{MAX_FIGURE, from_db, to_db};
+use crate::util::{MAX_FIGURE, day_to_db, decimal_to_db, from_db, to_db};
 
 pub fn routes() -> OpenApiRouter<AppState> {
     OpenApiRouter::new()
@@ -85,7 +85,7 @@ impl Row<'_> {
     fn number(&self, column: &Option<String>) -> Result<Option<Decimal>, String> {
         match self.get(column) {
             None => Ok(None),
-            Some(s) => match parse::number(s, self.table.decimal_comma) {
+            Some(s) => match self.table.number(s) {
                 None => Err(format!("{s:?} is not a number")),
                 Some(n) if n.abs() > MAX_FIGURE => Err(format!("{s:?} is too large")),
                 Some(n) => Ok(Some(n)),
@@ -238,8 +238,9 @@ pub async fn import(
     if bytes.len() > MAX_BYTES {
         return Err(AppError::invalid("the file is larger than 5 MB"));
     }
-    let table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
+    let mut table = parse::table(&parse::decode(&bytes)).map_err(AppError::invalid)?;
     let mapping = parse::mapping(&table.headers, req.mapping.as_ref());
+    table.settle(&mapping, req.decimal_mark, req.date_order);
     if req.target == ImportTarget::Transactions
         && kind != AccountKind::Brokerage
         && kind != AccountKind::Other
@@ -254,13 +255,68 @@ pub async fn import(
         preview.problem = Some(problem.to_owned());
         return Ok(Json(preview));
     }
-    let report = match req.target {
-        ImportTarget::Transactions => {
-            transactions(&state, id, account_id, &table, mapping, req.dry_run).await?
+    let run = async |table: &Table, dry_run: bool| {
+        let mapping = mapping.clone();
+        match req.target {
+            ImportTarget::Transactions => transactions(&state, id, account_id, table, mapping, dry_run).await,
+            ImportTarget::Bookings => bookings(&state, account_id, table, mapping, dry_run).await,
         }
-        ImportTarget::Bookings => bookings(&state, account_id, &table, mapping, req.dry_run).await?,
     };
+    let mut report = run(&table, req.dry_run).await?;
+    if req.dry_run {
+        // A row's id comes from its values, so rows imported with another
+        // reading of the file are not recognized as duplicates.
+        let mut otherwise = HashSet::new();
+        for other in other_readings(&table, &mapping) {
+            let lines = run(&other, true).await?.rows;
+            otherwise.extend(
+                lines
+                    .iter()
+                    .filter(|r| r.status == ImportStatus::Duplicate)
+                    .map(|r| r.line),
+            );
+        }
+        report.imported_otherwise = report
+            .rows
+            .iter()
+            .filter(|r| r.status == ImportStatus::New && otherwise.contains(&r.line))
+            .count() as u32;
+    }
     Ok(Json(report))
+}
+
+/// The table with its unclear numbers and dates read in every other way, also
+/// as older versions did.
+fn other_readings(table: &Table, mapping: &ColumnMapping) -> Vec<Table> {
+    let mut marks = vec![table.decimal_mark];
+    let mut zeros = vec![false];
+    if table.has_grouped_zeros(mapping) {
+        zeros.push(true);
+    }
+    if table.has_unclear_numbers(mapping) || zeros.len() > 1 {
+        marks = vec![DecimalMark::Comma, DecimalMark::Point];
+    }
+    let mut orders = vec![table.date_order];
+    if table.has_unclear_dates(mapping) {
+        orders = vec![DateOrder::DayFirst, DateOrder::MonthFirst];
+    }
+    let mut readings = Vec::new();
+    for &decimal_mark in &marks {
+        for &date_order in &orders {
+            for &grouped_zeros in &zeros {
+                if (decimal_mark, date_order, grouped_zeros) != (table.decimal_mark, table.date_order, false)
+                {
+                    readings.push(Table {
+                        decimal_mark,
+                        date_order,
+                        grouped_zeros,
+                        ..table.clone()
+                    });
+                }
+            }
+        }
+    }
+    readings
 }
 
 fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<ImportRow>) -> ImportReport {
@@ -272,6 +328,11 @@ fn report(table: &Table, mapping: ColumnMapping, dry_run: bool, rows: Vec<Import
         duplicates: count(ImportStatus::Duplicate),
         skipped: count(ImportStatus::Skipped),
         errors: count(ImportStatus::Error),
+        decimal_mark: table.decimal_mark,
+        date_order: table.date_order,
+        unclear_numbers: !table.decimal_mark_known && table.has_unclear_numbers(&mapping),
+        unclear_dates: !table.date_order_known && table.has_unclear_dates(&mapping),
+        imported_otherwise: 0,
         mapping,
         rows,
         new_positions: Vec::new(),
@@ -323,7 +384,7 @@ fn read_trade(
     }
     let day = r
         .get(&m.date)
-        .and_then(parse::date)
+        .and_then(|d| parse::date(d, table.date_order))
         .ok_or_else(|| format!("no valid date in {:?}", r.get(&m.date).unwrap_or_default()))?;
     let quantity = r.number(&m.quantity)?;
     let amount = r.number(&m.amount)?;
@@ -370,11 +431,8 @@ fn read_trade(
         &to_db(&t.kind),
         t.isin.as_deref().unwrap_or_default(),
         t.name.as_deref().unwrap_or_default(),
-        &t.quantity.map(|q| q.normalize().to_string()).unwrap_or_default(),
-        &t.amount
-            .or(t.price)
-            .map(|a| a.normalize().to_string())
-            .unwrap_or_default(),
+        &t.quantity.map(decimal_to_db).unwrap_or_default(),
+        &t.amount.or(t.price).map(decimal_to_db).unwrap_or_default(),
     ]);
     Ok(Some(Trade {
         id: ids.next(base),
@@ -690,9 +748,10 @@ async fn transactions(
     // Quotes of new positions are fetched afterwards, so a long file does
     // not wait for them; until then the positions show their trade prices.
     if !instruments.is_empty() {
-        let (db, market) = (state.db.clone(), state.market.clone());
+        let (db, market, gate) = (state.db.clone(), state.market.clone(), state.gate.clone());
         tokio::spawn(async move {
             for i in instruments {
+                let _inside = gate.enter().await;
                 crate::market::refresh_instrument(&db, &market, i).await;
             }
         });
@@ -719,7 +778,10 @@ async fn bookings(
     for (line, fields) in &table.rows {
         let r = Row { table, fields };
         let mut item = row(*line);
-        let Some(day) = r.get(&mapping.date).and_then(parse::date) else {
+        let Some(day) = r
+            .get(&mapping.date)
+            .and_then(|d| parse::date(d, table.date_order))
+        else {
             out.push(error(item, "no valid date"));
             continue;
         };
@@ -781,14 +843,14 @@ async fn bookings(
         // From the whole texts, before they are shortened for storage.
         let id = ids.next(hash(&[
             &day.to_string(),
-            &amount.normalize().to_string(),
+            &decimal_to_db(amount),
             &r.get(&mapping.note)
                 .unwrap_or_default()
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" "),
             r.get(&mapping.counterparty).unwrap_or_default(),
-            &taxes.map(|t| t.normalize().to_string()).unwrap_or_default(),
+            &taxes.map(decimal_to_db).unwrap_or_default(),
         ]));
         let seen =
             sqlx::query("SELECT 1 FROM bookings WHERE account_id = ? AND source = 'csv' AND external_id = ?")
@@ -827,9 +889,9 @@ async fn bookings(
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
             .bind(to_db(&kind))
-            .bind(day.format("%Y-%m-%d").to_string())
-            .bind(amount.abs().normalize().to_string())
-            .bind(taxes.map(|t| t.normalize().to_string()))
+            .bind(day_to_db(day))
+            .bind(decimal_to_db(amount.abs()))
+            .bind(taxes.map(decimal_to_db))
             .bind(&note)
             .bind(&id)
             .bind(&counterparty)
@@ -867,8 +929,8 @@ async fn bookings(
             )
             .bind(Uuid::now_v7().to_string())
             .bind(account.to_string())
-            .bind(day.format("%Y-%m-%d").to_string())
-            .bind(b.normalize().to_string())
+            .bind(day_to_db(*day))
+            .bind(decimal_to_db(*b))
             .execute(&state.db)
             .await?;
             recorded += done.rows_affected() as u32;
@@ -880,7 +942,7 @@ async fn bookings(
                  WHERE account_id = ? AND as_of = ? AND source NOT IN ('csv', 'calculated')",
             )
             .bind(account.to_string())
-            .bind(day.format("%Y-%m-%d").to_string())
+            .bind(day_to_db(*day))
             .fetch_optional(&state.db)
             .await?;
             recorded += u32::from(kept.is_none());

@@ -4,5 +4,5 @@
 [advanced]
 
 [[advanced.headers]]
-source = "/{,index.html,config.json,snippets/**}"
+source = "/{,index.html,config.json,manifest.webmanifest,sw.js,snippets/**}"
 headers = { Cache-Control = "no-store" }

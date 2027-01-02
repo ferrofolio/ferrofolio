@@ -19,8 +19,8 @@ use utoipa_axum::routes;
 use crate::app::AppState;
 use crate::error::reveal_cause;
 use crate::{
-    accounts, auth, bookings, enable_banking, export, history, import, investments, market, performance,
-    portfolios, savings_goals, transactions,
+    accounts, auth, backup, bookings, enable_banking, export, history, import, investments, market,
+    performance, portfolios, savings_goals, transactions,
 };
 
 #[derive(OpenApi)]
@@ -67,6 +67,7 @@ pub fn api() -> (Router<AppState>, utoipa::openapi::OpenApi) {
         .merge(auth::routes())
         .merge(portfolios::routes())
         .merge(accounts::routes())
+        .merge(backup::routes())
         .merge(bookings::routes())
         .merge(enable_banking::routes())
         .merge(investments::routes())
@@ -153,6 +154,10 @@ pub fn routes(state: AppState) -> Router {
     let doc = Arc::new(doc);
     router
         .route("/api/v1/openapi.json", get(move || openapi(doc.clone())))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            crate::maintenance::admit,
+        ))
         .layer(axum::middleware::from_fn(reveal_cause))
         .layer(axum::middleware::from_fn(auth::renew_cookie))
         .layer(axum::middleware::map_response(json_errors))

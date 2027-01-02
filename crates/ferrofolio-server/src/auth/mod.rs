@@ -21,7 +21,6 @@ use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use ferrofolio_types::SignupMode;
 use ferrofolio_types::auth::{ChangePasswordRequest, LoginRequest, Session, SignupRequest, User};
 use sha2::{Digest, Sha256};
@@ -32,7 +31,7 @@ use uuid::Uuid;
 
 use crate::app::AppState;
 use crate::error::{ApiResult, AppError, CauseVisible, JsonBody};
-use crate::util::{clean_optional, now, parse_uuid};
+use crate::util::{Timestamp, clean_optional, parse_uuid};
 
 pub const COOKIE_NAME: &str = "ferrofolio_session";
 pub const CSRF_HEADER: &str = "x-ferrofolio-csrf";
@@ -90,6 +89,11 @@ impl CurrentUser {
         }
     }
 
+    /// The hash that names this session in the database.
+    pub fn session(&self) -> &str {
+        &self.token_hash
+    }
+
     pub fn require_admin(&self) -> ApiResult<()> {
         if self.is_admin {
             Ok(())
@@ -111,8 +115,8 @@ impl FromRequestParts<AppState> for CurrentUser {
             return Err(AppError::forbidden("missing X-Ferrofolio-Csrf header"));
         }
         let token_hash = hash_token(&token);
-        let now = now();
-        let row: Option<(String, String, String, bool, i64)> = sqlx::query_as(
+        let now = Timestamp::now();
+        let row: Option<(String, String, String, bool, Timestamp)> = sqlx::query_as(
             "SELECT u.id, u.username, u.display_name, u.is_admin, s.last_seen_at
              FROM sessions s JOIN users u ON u.id = s.user_id
              WHERE s.token_hash = ? AND s.expires_at > ? AND u.status = 'active'",
@@ -127,10 +131,10 @@ impl FromRequestParts<AppState> for CurrentUser {
         // ones renew after a quarter of their lifetime so they never lapse
         // while in use.
         let ttl = session_ttl_secs(state);
-        if now - last_seen >= (ttl / 4).clamp(1, 60) {
+        if now.secs_since(last_seen) >= (ttl / 4).clamp(1, 60) {
             sqlx::query("UPDATE sessions SET last_seen_at = ?, expires_at = ? WHERE token_hash = ?")
                 .bind(now)
-                .bind(now.saturating_add(ttl))
+                .bind(now.plus_secs(ttl))
                 .bind(&token_hash)
                 .execute(&state.db)
                 .await?;
@@ -238,7 +242,7 @@ pub async fn start_session_checked(
     verified: Option<(&str, Option<&str>)>,
 ) -> ApiResult<Response> {
     let token = new_token()?;
-    let now = now();
+    let now = Timestamp::now();
     let ttl = session_ttl_secs(state);
     let user_agent = headers
         .get(header::USER_AGENT)
@@ -259,7 +263,7 @@ pub async fn start_session_checked(
     .bind(user_id.to_string())
     .bind(now)
     .bind(now)
-    .bind(now.saturating_add(ttl))
+    .bind(now.plus_secs(ttl))
     .bind(user_agent)
     .bind(cred_id)
     .bind(cred_id)
@@ -276,10 +280,15 @@ pub async fn start_session_checked(
     let cookie = session_cookie(state, &token, ttl);
     let body = Session {
         token,
-        expires_at: DateTime::<Utc>::from_timestamp(now.saturating_add(ttl), 0).unwrap_or_default(),
+        expires_at: now.plus_secs(ttl).into(),
         user,
     };
     Ok((status, [(header::SET_COOKIE, cookie)], Json(body)).into_response())
+}
+
+/// Takes the session cookie away from the browser.
+pub fn no_session_cookie(state: &AppState) -> HeaderValue {
+    session_cookie(state, "", 0)
 }
 
 fn session_cookie(state: &AppState, value: &str, max_age: i64) -> HeaderValue {
@@ -412,7 +421,7 @@ impl Admission {
                 "UPDATE invitations SET used_by = ?, used_at = ? WHERE id = ? AND used_by IS NULL",
             )
             .bind(user_id.to_string())
-            .bind(now())
+            .bind(Timestamp::now())
             .bind(&inv.id)
             .execute(conn)
             .await?;

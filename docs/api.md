@@ -30,7 +30,11 @@ show both rules before the user submits.
 | CSV export | `…/accounts/{account_id}/export`, `…/export?view=movements\|positions` (all accounts), each with `locale=en\|de` |
 | Performance | `…/performance?range=1m\|3m\|6m\|ytd\|1y\|3y\|5y\|max`: TTWROR and XIRR in all, per securities account and per position; `accounts=<id>,<id>` limits it to those accounts |
 | Savings goals | `…/savings-goals`, `…/savings-goals/{goal_id}`, `…/accounts/{account_id}/goal-weighting` |
-| Admin | `admin/invitations` |
+| Admin | `admin/invitations`, `admin/backups`, `admin/backups/{name}/restore` |
+
+Restoring a backup replaces all data and ends every session. It takes the same
+confirmation as adding a passkey, below. Meanwhile every other request gets a
+`503` with the code `maintenance`; try again a little later.
 
 Adding a passkey to an account (`auth/passkeys/register/start`) takes its
 `current_password`: `401` if it is wrong, `429` after too many attempts. An
@@ -104,6 +108,12 @@ separated by `;`, `,` or tabs, up to 5 MB). Columns are recognised by their
 German or English headers; `mapping` corrects single columns by header name,
 and an empty name drops a column. If a needed column is not recognised, a
 `dry_run` names it in `problem` and lists the file's `columns` to choose from.
+Whether `1.234` is a thousand or a decimal, and whether `03/05/2026` is in May
+or March, is read off the other values in the file. If none of them tells, the
+answer sets `unclear_numbers` or `unclear_dates`; `decimal_mark` (`comma`,
+`point`) and `date_order` (`day_first`, `month_first`) in the request decide it.
+A `dry_run` counts in `imported_otherwise` the new rows that were imported before
+in another reading and would count twice.
 Transactions need a date and an ISIN or
 name; positions that do not exist yet are created, and their quotes are
 fetched afterwards. A position kept by hand keeps its units as the opening
@@ -125,7 +135,10 @@ row of its own. `locale=en` (default) writes `,`, decimal point and ISO dates;
 BOM) and has German headers. The portfolio export adds the account columns; `view=positions` lists
 what each account holds today, with balances for accounts without positions.
 
-Amounts are decimal strings. The `summary` adds them up per currency. Two things
+Values look the same whatever the language of the user, in the API and in the
+database: amounts are decimal strings with a point and no grouping (`1234.5`),
+days are `YYYY-MM-DD`, times are ISO 8601 in UTC (`2026-12-31T15:34:58.823Z`)
+and currencies are ISO 4217 codes. The `summary` adds them up per currency. Two things
 are converted with stored ECB reference rates. Current figures use the latest
 rate, whatever the day of the quote. The histories and `performance` convert a
 quote with the last rate up to its own day, also where its price still counts on
